@@ -1,6 +1,6 @@
 # Rules table
 
-A rule with nothing behind it that is broken twice moves up a level (architecture → type/check → test → prose) in the same change. Monthly pass: update "last breach", delete dead text.
+A rule with nothing behind it that is broken twice moves up a level (architecture → type/check → test → prose) in the same change. Monthly pass: update "last breach", delete dead text, and delete any check whose trigger no longer fires.
 
 | Rule | Enforced by | Level | Last breach |
 |---|---|---|---|
@@ -14,5 +14,12 @@ A rule with nothing behind it that is broken twice moves up a level (architectur
 | Promises are issues | E8: issue with due date; heartbeat lists overdue | automation | a promised release left untracked |
 | Clean up after yourself | E9: shared audit script, one-week deadline on kept worktrees, size limits before commit/upload | script + check | 533 MB of generated output in a worktree |
 | Server failures are seen | E10: daily failed-unit digest | automation | 17 nights no backup |
+| Every enforcer that blocks prints its rule and the fix | E11: `hooks/lib.js` `block()` is the only exit-2 path; `hooks/test.js` checks the message | test | 19 bare "exit code 2" blocks from an old review hook |
+| Stage by name | E12: `hooks/stage-by-name.js` (proposed) | hook | blanket staging swept in other work; also commits that left out earlier work |
+| PRs go to the owner's fork | E13: `hooks/fork-pr-target.js` (proposed) | hook | PRs opened upstream twice. The owner: "implement a rule to only pr against my fork" |
+| Re-read after a failed edit | E14: `hooks/edit-reread.js` (proposed) | hook | ~80 edits retried with stale text |
+| A question or a Retry is not a go | E15: `hooks/prompt-context.js` (proposed) | hook (context) | "Do not jump to actions: explain first" |
+| Ask with the ask tool, not prose | E16: `hooks/stop-prose-question.js` (opt-in, owner decision) | hook | "you should ask for approval - not end your turn like that" |
+| Subagents resolve their model | settings: pin `model: auto` or a table model; unattended-run preflight | setting + skill | ~70 "custom model not found" starts |
 | Looks and sound: his eye decides | D2 gate: no merge before before/after seen (in force) | prose (judgment) | — |
 | Evidence or label; ask ladder; brief | contracts.md + worker.md | prose (judgment) | — |

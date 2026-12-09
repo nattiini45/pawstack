@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [
+        { "type": "command", "command": "node <pawstack>/hooks/stage-by-name.js" },
+        { "type": "command", "command": "node <pawstack>/hooks/fork-pr-target.js" }
+      ] },
+      { "matcher": "Edit", "hooks": [
+        { "type": "command", "command": "node <pawstack>/hooks/edit-reread.js" }
+      ] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "Edit|Write", "hooks": [
+        { "type": "command", "command": "node <pawstack>/hooks/edit-reread.js" }
+      ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Read", "hooks": [
+        { "type": "command", "command": "node <pawstack>/hooks/edit-reread.js" }
+      ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [
+        { "type": "command", "command": "node <pawstack>/hooks/prompt-context.js" }
+      ] }
+    ]
+  }
+}
