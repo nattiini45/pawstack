@@ -1,0 +1,20 @@
+{
+  "env": {
+    "PYTHONUTF8": "1",
+    "PYTHONIOENCODING": "utf-8"
+  },
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "startup|resume|compact", "hooks": [{ "type": "command", "command": "node \"$PAWSTACK/hooks/claude-code/pawstack-hook.mjs\"", "timeout": 30 }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Bash|PowerShell|Agent|Workflow|Read|Write|Edit|MultiEdit|NotebookEdit|mcp__.*__(apply_migration|execute_sql)", "hooks": [{ "type": "command", "command": "node \"$PAWSTACK/hooks/claude-code/pawstack-hook.mjs\"", "timeout": 20 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "node \"$PAWSTACK/hooks/claude-code/pawstack-hook.mjs\"", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "node \"$PAWSTACK/hooks/claude-code/pawstack-hook.mjs\"", "timeout": 20 }] }
+    ]
+  }
+}
