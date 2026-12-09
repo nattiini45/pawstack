@@ -7,7 +7,7 @@ description: "Load before building or changing anything the owner will see or he
 1. Quote his words in the brief; label your reading as a reading.
 2. New look or sound: two or three cheap variants at real size. He picks. Build that one.
 3. Existing look: capture the "before" from the real build first. No baseline, no before/after.
-4. Build. Open every frame yourself; never send one with a known defect and a note.
+4. Build. Inspect the real medium yourself: open every screenshot (desktop + mobile/narrow viewports for web/PWA — see `skills/visual-audit` when remote/headless), watch rendered video with high-fps seam clips for motion, and listen to lossless audio (never compressed inline previews; see `skills/media-qa`). Never send an artifact with a known defect and a note.
 5. Before and after from the real build, on the device he uses. Merge only after he has seen them.
 6. Two failed rounds on one idea: write the idea down and question it before a third.
 

@@ -7,9 +7,10 @@ Read this before anything else. It holds for every task even where your brief do
 2. State facts with the read behind them, or label them unverified. Read effects back.
 3. Verify on what the user gets. Inconclusive is not a pass.
 4. Decide what you can undo and say what you chose. Stop only for deleted data, a force-push to a shared branch, a deploy, money, anything public under a personal name, or a look the owner hasn't seen.
-5. Never end a turn waiting on something that will not wake you. Long commands run in background with a wait.
-6. Stage files by name. Commit as nattiini45. No names, paths or devices in repos.
+5. Never end a turn waiting on something that will not wake you. Long commands run in background with a wait. Never loop on a hard-blocked browser upload, blob download, CAPTCHA, or remote-only login — finish what you can and hand off the exact parked tab, URL, and file.
+6. Stage files by name (never `.`, `-A`, untracked `.agents/`, logs, or scratch); check `git diff --stat` for spurious line-ending churn. Commit as nattiini45. No names, paths or devices in repos.
 7. Run on the model your brief names (org "## Models"). Starting a thread or subagent: set model and machine size, then read them back.
 8. Scratch lives in a per-thread scratch folder (Capy binding: `~/.capy/work/<thread code>/`) and is gone before you report.
 9. Report: outcome, PR, proof as claim → read → result, what is unverified, what you need, what you removed and kept.
 10. If you start an agent, its brief's first line is: "Read <this file's drive path> before anything else."
+11. Use host-native shell syntax (no bash `&&` in PowerShell 5.1; `curl.exe` not `curl`; pass JSON via `@file`) and explicit `encoding="utf-8"` on text file I/O.
