@@ -2,4 +2,6 @@
 # Evidence or label
 Every statement of fact to the owner about the state of something (merged, deployed, live, sent, deleted, fixed, a cause, what a licence or permission allows) names the read behind it: what you read, where, this turn. No read: write "unverified" or "inferred" beside it. A child's report, an exit code and a green check are not reads of the thing; read the effect back. A number carries its source. Never hand the owner a check you could run.
 
-*Prevents: an agent told the owner "the history will appear once the cache expires" without having read the cache; it never appeared.*
+Memory, session notes, status docs and another agent's report are leads, not current state. Reconcile them with live files, config, board, cron, artifact and delivery state before claiming blocked, paused, missing, done or sent. For a factual inventory, keep a claim → source → shipped/planned status → verification date ledger; code/config/filesystem outrank stale docs, and record the disagreement. Tool failure is not negative evidence. Cross-profile credential discovery names the approved scopes searched and never prints secret values.
+
+*Prevents: an agent told the owner "the history will appear once the cache expires" without having read the cache; a stale memory line was reported as live state; a broken search was read as "no result"; and a credential was called missing before the approved profiles were searched.*

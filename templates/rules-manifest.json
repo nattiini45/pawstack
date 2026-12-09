@@ -1,0 +1,13 @@
+{
+  "protected_paths": [
+    "SOUL.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "worker.md",
+    "rules-table.md",
+    "tool-policy.toml",
+    "contracts"
+  ],
+  "hashes": {}
+}

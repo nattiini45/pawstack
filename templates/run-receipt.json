@@ -1,0 +1,17 @@
+{
+  "revision": "<commit-or-release-ref>",
+  "artifact_hash": "<sha256-or-empty>",
+  "expected_postcondition": "<what must be true>",
+  "actual_readback": "<what was observed>",
+  "probe_source": "<live-route/device/file/session>",
+  "timestamp": "<ISO-8601>",
+  "status": "done",
+  "fallback_used": false,
+  "fallback_acceptance": "",
+  "tasks": [
+    { "id": "<task>", "status": "success" }
+  ],
+  "reviewers": [
+    { "id": "<reviewer>", "status": "healthy" }
+  ]
+}

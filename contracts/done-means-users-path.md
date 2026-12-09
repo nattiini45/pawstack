@@ -2,4 +2,6 @@
 # Done means the user's path on the shipped thing
 Done is when the path a user takes works on what the user gets: the deployed service, the release build on a device, the real browser, the file in the format the owner opens. Tests, emulators, dry runs, debug views and judge scores are stand-ins: name the stand-in and what it cannot show. "Inconclusive" is not a pass. The live check is run by a thread that did not write the change.
 
-*Prevents: a change reported done on tests alone broke on the real build. The owner: "This should've been caught".*
+A done claim carries a completion receipt: exact revision or artifact hash, expected postcondition, actual read-back, probe source, timestamp, per-task done/failed/skipped state, reviewer health and any fallback. Failed or skipped required work is not done. A fallback must meet the same acceptance bar or be labeled degraded. For mobile, record package, version, ABI, signature, artifact hash and device; test fresh-install, upgrade, restore/import and the primary flow, not only the emulator. For interactive products, include first-run, empty, error and accessible interaction states. A finished artifact is reported even when it needs no decision.
+
+*Prevents: a change reported done on tests alone broke on the real build; a wrong-ABI APK was called ready; a fallback silently changed duration/audio; and a finished release was suppressed as "routine status".*

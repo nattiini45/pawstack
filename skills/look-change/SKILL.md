@@ -9,6 +9,7 @@ description: "Load before building or changing anything the owner will see or he
 3. Existing look: capture the "before" from the real build first. No baseline, no before/after.
 4. Build. Open every frame yourself; never send one with a known defect and a note.
 5. Before and after from the real build, on the device he uses. Merge only after he has seen them.
-6. Two failed rounds on one idea: write the idea down and question it before a third.
+6. Two failed rounds on one idea: stop rendering and write a one-page stall diagnosis: goal, owner-fixed constraints, judge modalities/sampling, measured defect, smallest owner-level change and predicted effect. Consult an independent reviewer or research before a third round. If the target is unreachable under fixed constraints, ask for the smallest constraint change or park the work.
+7. Verify interaction semantics as well as appearance: first-run, empty, error, keyboard/focus, tap target and accessible name/state on the real viewport.
 
-**Reply:** variants shown, his pick (quoted), before/after files, merge state read back.
+**Reply:** variants shown, his pick (quoted), before/after files, merge state read back, stall diagnosis if two rounds failed, interaction checks.
