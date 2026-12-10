@@ -27,7 +27,7 @@
     "mode": "hermes_plugin",
     "shim": "hermes_plugin",
     "config_file": "plugins/pawstack-guard/plugin.yaml",
-    "events": ["pre_llm_call"]
+    "events": ["pre_llm_call", "pre_tool_call", "transform_tool_result", "pre_verify"]
   },
   "tokens": {
     "LEAD": "lead agent",

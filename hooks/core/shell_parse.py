@@ -74,6 +74,12 @@ def detect_shell(
             return "bash"
         if "pwsh" in shell_env:
             return "pwsh"
+        if "powershell" in shell_env:
+            return "ps51"
+        # Hermes's local terminal backend runs Git Bash on Windows even when
+        # the parent Python process hosting plugins has SHELL unset.
+        if h == "hermes":
+            return "bash"
         return "ps51"
     return "bash"
 

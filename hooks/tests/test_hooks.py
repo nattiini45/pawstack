@@ -669,12 +669,215 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
 
         hermes_plugin.register(_FakeReg())
         self.assertIn("pre_llm_call", registered)
-        self.assertIn("pre_tool_use", registered)
-        ctx_out = hermes_plugin.pre_llm_call({})
-        self.assertTrue(ctx_out["system_reminders"])
+        self.assertIn("pre_tool_call", registered)
+        self.assertIn("transform_tool_result", registered)
+        self.assertIn("pre_verify", registered)
+        self.assertNotIn("pre_tool_use", registered)
+
+        ctx_out = hermes_plugin.pre_llm_call(is_first_turn=False)
+        self.assertIsInstance(ctx_out, dict)
+        self.assertTrue(ctx_out.get("context"))
+
+        # Live Hermes pre_tool_call signature: (tool_name=..., args=..., session_id=...)
+        res_soul_live = hermes_plugin.pre_tool_call(
+            tool_name="write_file", args={"path": "~/.hermes/SOUL.md"}, session_id="live-1"
+        )
+        self.assertIsInstance(res_soul_live, dict)
+        self.assertEqual(res_soul_live["action"], "block")
+        self.assertIn("E21:protect-rule-files", res_soul_live["message"])
+
+        # Legacy CLI helper stays intact.
         res_soul = hermes_plugin.pre_tool_use({"tool_name": "write_file", "tool_input": {"path": "~/.hermes/SOUL.md"}})
         self.assertFalse(res_soul["allowed"])
         self.assertIn("E21:protect-rule-files", res_soul["rule_id"])
+
+    def test_hermes_live_runtime_contract_and_guards(self) -> None:
+        """Hermes live hook contract: AGENTS.md injection, workdir, bash on win32, delegate_task, pagination, pre_verify."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t_path = Path(tmp)
+            # 1. plugin.yaml declares provides_hooks matching register(ctx) with no unknown entrypoint key.
+            yaml_text = (_HOOKS_ROOT / "shims" / "hermes_plugin" / "plugin.yaml").read_text(encoding="utf-8")
+            self.assertIn("provides_hooks:", yaml_text)
+            self.assertIn("pre_tool_call", yaml_text)
+            self.assertIn("transform_tool_result", yaml_text)
+            self.assertIn("pre_verify", yaml_text)
+            self.assertNotIn("pre_tool_use", yaml_text)
+            self.assertNotIn("entrypoint:", yaml_text)
+
+            # 2. pre_llm_call injects ONLY the PAWSTACK marked block from HERMES_HOME/AGENTS.md on turn 1,
+            #    and falls back to shared hooks root parent when a cloned profile has no local AGENTS.md.
+            shared_home = t_path / "default_home"
+            shared_home.mkdir()
+            (shared_home / "AGENTS.md").write_text(
+                "User prose outside markers.\n"
+                "<!-- PAWSTACK:START -->\n# Evidence or label\nKeep proof.\n<!-- PAWSTACK:END -->\n",
+                encoding="utf-8",
+            )
+            cloned_profile = t_path / "profile_clone"
+            cloned_profile.mkdir()
+            old_hh = os.environ.get("HERMES_HOME")
+            try:
+                os.environ["HERMES_HOME"] = str(shared_home)
+                turn1 = hermes_plugin.pre_llm_call(is_first_turn=True, conversation_history=[])
+                self.assertIn("# Evidence or label", turn1["context"])
+                self.assertNotIn("User prose outside markers", turn1["context"])
+
+                os.environ["HERMES_HOME"] = str(cloned_profile)
+                turn1_clone = hermes_plugin.pre_llm_call(
+                    is_first_turn=True, conversation_history=[], fallback_root=shared_home
+                )
+                self.assertIn("# Evidence or label", turn1_clone["context"])
+            finally:
+                if old_hh is None:
+                    os.environ.pop("HERMES_HOME", None)
+                else:
+                    os.environ["HERMES_HOME"] = old_hh
+
+            # 3. Non-SOUL protected rule edits escalate to Hermes native approval gate; SOUL.md stays hard-blocked.
+            res_agents = hermes_plugin.pre_tool_call(
+                tool_name="write_file", args={"path": str(t_path / "AGENTS.md")}, session_id="live-2"
+            )
+            self.assertEqual(res_agents["action"], "approve")
+            self.assertIn("E21:protect-rule-files", res_agents["message"])
+
+            # 4. Windows Hermes terminal runs git-bash even when parent Python env lacks SHELL.
+            self.assertEqual(detect_shell("terminal", host="hermes", platform="win32", env={}), "bash")
+            res_and = hermes_plugin.pre_tool_call(
+                tool_name="terminal",
+                args={"command": "echo one && echo two", "workdir": str(t_path)},
+                session_id="live-2",
+            )
+            self.assertIsNone(res_and)
+
+            # 5. Bulk git add -A is blocked via pre_tool_call using terminal workdir.
+            res_add = hermes_plugin.pre_tool_call(
+                tool_name="terminal",
+                args={"command": "git add -A", "workdir": str(t_path)},
+                session_id="live-2",
+            )
+            self.assertIsInstance(res_add, dict)
+            self.assertEqual(res_add["action"], "block")
+            self.assertIn("E13:stage-by-name", res_add["message"])
+
+            # 6. Hermes delegate_task has no model parameter; non-spawn actions don't count; >10 tasks escalates.
+            st_dir = t_path / "state"
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="delegate_task",
+                    args={"action": "list"},
+                    session_id="live-del",
+                    state_dir=st_dir,
+                )
+            )
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="delegate_task",
+                    args={"action": "spawn", "tasks": [{"goal": "inspect a"}, {"goal": "inspect b"}]},
+                    session_id="live-del",
+                    state_dir=st_dir,
+                )
+            )
+            res_fan = hermes_plugin.pre_tool_call(
+                tool_name="delegate_task",
+                args={"action": "spawn", "tasks": [{"goal": f"t{i}"} for i in range(9)]},
+                session_id="live-del",
+                state_dir=st_dir,
+            )
+            self.assertIsInstance(res_fan, dict)
+            self.assertEqual(res_fan["action"], "approve")
+            self.assertIn("E17:fan-out", res_fan["message"])
+
+            # 7. read_file pagination and distinct patch edits must NOT false-positive E26:loop-guard;
+            #    3 identical reads MUST still trigger E26:loop-guard.
+            sample = t_path / "sample.py"
+            sample.write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
+            for off in (1, 101, 201):
+                self.assertIsNone(
+                    hermes_plugin.pre_tool_call(
+                        tool_name="read_file",
+                        args={"path": str(sample), "offset": off, "limit": 100},
+                        session_id="live-page",
+                        state_dir=st_dir,
+                    )
+                )
+            for old_s, new_s in (("line1", "line1_a"), ("line2", "line2_a"), ("line3", "line3_a")):
+                self.assertIsNone(
+                    hermes_plugin.pre_tool_call(
+                        tool_name="patch",
+                        args={"path": str(sample), "old_string": old_s, "new_string": new_s},
+                        session_id="live-patch",
+                        state_dir=st_dir,
+                    )
+                )
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="read_file",
+                    args={"path": str(sample), "offset": 1, "limit": 100},
+                    session_id="live-dup",
+                    state_dir=st_dir,
+                )
+            )
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="read_file",
+                    args={"path": str(sample), "offset": 1, "limit": 100},
+                    session_id="live-dup",
+                    state_dir=st_dir,
+                )
+            )
+            res_dup = hermes_plugin.pre_tool_call(
+                tool_name="read_file",
+                args={"path": str(sample), "offset": 1, "limit": 100},
+                session_id="live-dup",
+                state_dir=st_dir,
+            )
+            self.assertIsInstance(res_dup, dict)
+            self.assertEqual(res_dup["action"], "block")
+            self.assertIn("E26:loop-guard", res_dup["message"])
+
+            # 8. transform_tool_result surfaces post-edit BOM warning; pre_verify blocks timed-wait once.
+            bom_file = t_path / "bad.json"
+            bom_file.write_bytes(b"\xef\xbb\xbf{\"a\": 1}\n")
+            transformed = hermes_plugin.transform_tool_result(
+                tool_name="write_file",
+                args={"path": str(bom_file), "content": '{"a": 1}\n'},
+                result='{"success": true}',
+                session_id="live-post",
+                tool_call_id="tc-1",
+            )
+            self.assertIsInstance(transformed, str)
+            self.assertIn("E20:utf8-bom", transformed)
+
+            pv0 = hermes_plugin.pre_verify(
+                session_id="live-pv", attempt=0, final_response="I'll check back in 5 minutes."
+            )
+            self.assertIsInstance(pv0, dict)
+            self.assertEqual(pv0["action"], "continue")
+            self.assertIn("E18", pv0["message"])
+            self.assertIsNone(
+                hermes_plugin.pre_verify(
+                    session_id="live-pv", attempt=1, final_response="I'll check back in 5 minutes."
+                )
+            )
+
+    def test_hermes_install_all_profiles_flag(self) -> None:
+        """`scripts/install.py --host hermes --all-profiles` installs into default home + existing profiles/*."""
+        install_script = _HOOKS_ROOT.parent / "scripts" / "install.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            t_path = Path(tmp)
+            prof_a = t_path / "profiles" / "researcher"
+            prof_a.mkdir(parents=True)
+            res = _run_py(
+                install_script,
+                ["--host", "hermes", "--pack", "core", "--target-dir", str(t_path), "--all-profiles"],
+                cwd=str(_HOOKS_ROOT.parent),
+            )
+            self.assertEqual(res.returncode, 0, f"install --all-profiles failed: {res.stdout} {res.stderr}")
+            self.assertTrue((t_path / "AGENTS.md").is_file())
+            self.assertTrue((t_path / "plugins" / "pawstack-guard" / "plugin.yaml").is_file())
+            self.assertTrue((prof_a / "AGENTS.md").is_file())
+            self.assertTrue((prof_a / "plugins" / "pawstack-guard" / "plugin.yaml").is_file())
+            self.assertTrue((prof_a / ".pawstack-manifest.json").is_file())
 
     def test_cli_gate_subcommands_end_to_end(self) -> None:
         cli = _HOOKS_ROOT / "shims" / "cli_gate.py"

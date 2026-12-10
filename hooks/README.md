@@ -24,7 +24,7 @@ Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical ru
    - `pre-push` / `pre_push.py`: Allowed remote, default-branch block, fresh-commit-only (`--not --remotes`) leak/identity scan, `.pawstack/ci-local` gate.
 3. **`hooks/shims/` — Thin per-harness shims & direct CLI gate:**
    - CLI convention: `python -B "<hooks_dir>/shims/<host>.py" <event_name>` (256 KiB bounded stdin, `isatty()` guard, fail-open outer wrapper).
-   - `claude_code.py` (5 events, incl. warn-only `PreToolUse` `additionalContext`), `antigravity.py` (`toolCall.args.CommandLine` → `decision`/`force_ask`/`continue`/`injectSteps`), `qoder.py` (exit 2 + E11 stderr), `zcode.py` (advisory/gate slot, skips duplicate read-before-edit), `hermes_plugin/` (`plugin.yaml` + `__init__.py` in-process `pre_llm_call` + `pre_tool_use`).
+   - `claude_code.py` (5 events, incl. warn-only `PreToolUse` `additionalContext`), `antigravity.py` (`toolCall.args.CommandLine` → `decision`/`force_ask`/`continue`/`injectSteps`), `qoder.py` (exit 2 + E11 stderr), `zcode.py` (advisory/gate slot, skips duplicate read-before-edit), `hermes_plugin/` (`plugin.yaml` + `__init__.py` in-process `pre_llm_call` + `pre_tool_call` + `transform_tool_result` + `pre_verify`).
    - `cli_gate.py`: Direct zero-`sh.exe` CLI (`pre-commit`, `pre-push`, `pre-pr`, `receipt`, `budget`, `freeze set|clear|show`) for Capy, ZCode, CI, and restricted Windows sandboxes where MSYS2 `sh.exe` cannot run.
 
 ## Optional Per-Repo Config (`.pawstack/`)

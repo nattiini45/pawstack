@@ -380,6 +380,8 @@ def run_install(
     print(f"{prefix}  files tracked: {len(new_ledger_files)}, actions: {len(changed)} changed / {len(actions)} total")
     for line in changed:
         print(f"  - {line}")
+    if host == "hermes":
+        print(f"{prefix}  next: enable plugin via `hermes plugins enable pawstack-guard` (and `hermes -p <name> plugins enable pawstack-guard` per named profile)")
     return 0
 
 
@@ -487,6 +489,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
     parser.add_argument("--uninstall", action="store_true", help="Remove ledger-owned pawstack files & marked blocks")
     parser.add_argument("--status", action="store_true", help="Inspect installation ledger health")
+    parser.add_argument(
+        "--all-profiles",
+        action="store_true",
+        help="For --host hermes, also apply to every existing profile under <target-dir>/profiles/*/",
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
@@ -508,7 +515,16 @@ def main(argv: list[str] | None = None) -> int:
     tdir = Path(args.target_dir) if args.target_dir else default_target_dir(args.host)
     rdir = Path(args.repo_dir) if args.repo_dir else None
     try:
-        return run_install(root, args.host, args.pack, tdir, rdir, dry_run=args.dry_run)
+        rc = run_install(root, args.host, args.pack, tdir, rdir, dry_run=args.dry_run)
+        if rc == 0 and args.all_profiles and args.host == "hermes":
+            profiles_root = tdir.resolve() / "profiles"
+            if profiles_root.is_dir():
+                for child in sorted(profiles_root.iterdir()):
+                    if child.is_dir() and not child.is_symlink() and not child.name.startswith("."):
+                        prof_rc = run_install(root, args.host, args.pack, child, None, dry_run=args.dry_run)
+                        if prof_rc != 0:
+                            rc = prof_rc
+        return rc
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

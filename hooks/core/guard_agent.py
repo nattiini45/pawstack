@@ -93,7 +93,24 @@ def check_agent_spawn(tool_name: str, tool_input: dict[str, Any], ctx: AgentCont
         )
         return int(st.get("agents", delta))
 
-    if tool_name in ("Agent", "Task", "invoke_subagent", "delegate_task"):
+    if tool_name == "delegate_task":
+        # Hermes delegate_task routes subagent models via config.yaml (no per-call `model` param)
+        # and supports non-spawning control actions (`list`, `steer`, `stop`, `continue`).
+        action = str(ti.get("action") or "spawn").strip().lower()
+        if action != "spawn":
+            return allow()
+        tasks = ti.get("tasks")
+        step = len(tasks) if isinstance(tasks, list) and len(tasks) > 0 else 1
+        after = _bump(step)
+        if _crossed_exceeding(after, step, ctx.fanout_limit):
+            return ask(
+                "E17:fan-out",
+                f"This session has exceeded {ctx.fanout_limit} spawned agents (attempt #{after}).",
+                "State `agents × model` and confirm the owner's fan-out cap before spawning more.",
+            )
+        return allow()
+
+    if tool_name in ("Agent", "Task", "invoke_subagent"):
         stype = str(ti.get("subagent_type") or ti.get("SubagentType") or ti.get("name") or "general-purpose")
         model = ti.get("model") or ti.get("Model")
         if stype != "fork" and not model and not _pins(stype):

@@ -92,7 +92,7 @@ def guard_patch(payload: dict[str, Any], platform: str | None = None) -> Verdict
                 content = Path(full).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 content = ""
-            if content and old_str and old_str not in content:
+            if content and old_str and old_str.replace("\r\n", "\n") not in content:
                 return deny(
                     "E26:hermes-patch-stale",
                     f"Patch anchor was not found in `{path_str}` (stale file view).",
@@ -135,7 +135,17 @@ def guard_loop(
         else tool_norm
     )
     norm_target = _norm_path_key(path_str, cwd, platform=platform) if path_str else str(ti.get("query") or ti.get("pattern") or "")
-    fp_raw = f"{canonical_tool}:{norm_target}:{ti.get('start_line', ti.get('StartLine', ''))}:{ti.get('end_line', ti.get('EndLine', ''))}"
+    slice_start = ti.get("start_line", ti.get("StartLine", ti.get("offset", "")))
+    slice_end = ti.get("end_line", ti.get("EndLine", ti.get("limit", "")))
+    extra = ""
+    if canonical_tool == "edit":
+        old_val = str(ti.get("old_string") or ti.get("Target") or "")
+        new_val = str(ti.get("new_string") or ti.get("Replacement") or ti.get("content") or "")
+        if old_val or new_val:
+            extra = hashlib.sha256(f"{old_val}\x00{new_val}".encode("utf-8", errors="replace")).hexdigest()[:12]
+    elif canonical_tool == "search":
+        extra = f"{ti.get('pattern') or ti.get('query') or ''}:{ti.get('file_glob') or ''}"
+    fp_raw = f"{canonical_tool}:{norm_target}:{slice_start}:{slice_end}:{extra}"
     fp = hashlib.sha256(fp_raw.encode("utf-8", errors="replace")).hexdigest()[:16]
 
     def _mutate(st: dict[str, Any]) -> None:
