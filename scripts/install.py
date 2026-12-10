@@ -108,7 +108,11 @@ def strip_marked_block(existing: str, path_label: str) -> str | None:
 def _is_pawstack_hook_entry(entry: Any) -> bool:
     raw = json.dumps(entry)
     return PAWSTACK_HOOK_TAG in raw and (
-        "antigravity.py" in raw or "claude_code.py" in raw or "qoder.py" in raw or "zcode.py" in raw
+        "antigravity.py" in raw
+        or "claude_code.py" in raw
+        or "qoder.py" in raw
+        or "zcode.py" in raw
+        or "workbuddy.py" in raw
     )
 
 
@@ -170,6 +174,12 @@ def strip_hook_settings(existing_raw: str, host: str | None = None) -> dict[str,
 
 def default_target_dir(host: str) -> Path:
     home = Path.home()
+    # WorkBuddy desktop sets WORKBUDDY_CONFIG_DIR (usually ~/.workbuddy-ai); the CLI
+    # falls back to ~/.workbuddy. Honour the env var first so the install lands where
+    # the running app actually reads from.
+    workbuddy_cfg = os.environ.get("WORKBUDDY_CONFIG_DIR", "").strip() or os.environ.get(
+        "CODEBUDDY_CONFIG_DIR", ""
+    ).strip()
     mapping = {
         "claude-code": home / ".claude",
         "antigravity": home / ".gemini" / "config",
@@ -177,6 +187,7 @@ def default_target_dir(host: str) -> Path:
         "qoder": home / ".qoder",
         "zcode": home / ".zcode",
         "capy": home / ".capy" / "pawstack",
+        "workbuddy": Path(workbuddy_cfg) if workbuddy_cfg else home / ".workbuddy-ai",
     }
     return mapping[host]
 
@@ -313,7 +324,7 @@ def run_install(
     # 3. Merge live hook config into settings.json (Claude Code / Qoder) or hooks.json (Antigravity)
     live_hook_cfg_rel: str | None = None
     hook_patch_src: str | None = None
-    if host in ("claude-code", "qoder") and "settings.hooks.json" in bundle:
+    if host in ("claude-code", "qoder", "workbuddy") and "settings.hooks.json" in bundle:
         live_hook_cfg_rel = "settings.json"
         hook_patch_src = "settings.hooks.json"
     elif host == "antigravity" and "hooks.json" in bundle:
@@ -325,7 +336,9 @@ def run_install(
         existing_settings = settings_dest.read_text(encoding="utf-8-sig") if settings_dest.is_file() else None
         patch_cfg = json.loads(bundle[hook_patch_src].decode("utf-8"))
         merged_cfg = merge_hook_settings(existing_settings, patch_cfg, host)
-        merged_bytes = (json.dumps(merged_cfg, indent=2) + "\n").encode("utf-8")
+        # ensure_ascii=False so non-ASCII values already in the user's settings.json
+        # are not rewritten as \uXXXX escapes by the merge.
+        merged_bytes = (json.dumps(merged_cfg, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         if existing_settings is not None and paw_build.normalize_lf(existing_settings).encode("utf-8") == merged_bytes:
             actions.append(f"unchanged hook settings: {live_hook_cfg_rel}")
         else:

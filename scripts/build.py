@@ -9,12 +9,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
-HARNESS_IDS = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode")
+HARNESS_IDS = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode", "workbuddy")
 
 CANONICAL_TOKENS = frozenset({
     "LEAD",
@@ -222,6 +223,28 @@ def load_adapter(root: Path, host: str) -> tuple[dict[str, Any], str]:
     return manifest, quirks
 
 
+def resolve_python_cmd(manifest: dict[str, Any]) -> str:
+    """Pick the interpreter used to wire hooks and the pre-PR gate.
+
+    Harnesses that execute hooks under a POSIX shell on Windows (WorkBuddy forces
+    Git Bash) may not resolve a bare `python`/`python3`, so those adapters can pin
+    an absolute interpreter via `PAWSTACK_PYTHON` or a `shutil.which` lookup.
+    """
+    host = manifest["id"]
+    if host not in ("capy", "hermes", "workbuddy"):
+        return "python"
+    override = os.environ.get("PAWSTACK_PYTHON", "").strip()
+    if override:
+        return override
+    import shutil
+
+    for candidate in ("python3", "python"):
+        found = shutil.which(candidate)
+        if found:
+            return Path(found).as_posix()
+    return "python3" if host in ("capy", "hermes") else "python"
+
+
 def effective_tokens(manifest: dict[str, Any], install_root: Path | None) -> dict[str, str]:
     tokens = dict(manifest["tokens"])
     if install_root is None:
@@ -232,7 +255,7 @@ def effective_tokens(manifest: dict[str, Any], install_root: Path | None) -> dic
     tokens["PATH:quirks"] = f"{root_posix}/{paths['quirks_file']}"
     tokens["PATH:skills"] = f"{root_posix}/{paths['skills_subdir']}"
     tokens["PATH:rules"] = f"{root_posix}/{paths['rules_file']}"
-    py = "python3" if manifest["id"] in ("capy", "hermes") else "python"
+    py = resolve_python_cmd(manifest)
     tokens["PRE_PR_GATE"] = f'{py} -B "{root_posix}/hooks/shims/cli_gate.py" pre-pr'
     return tokens
 
@@ -305,6 +328,7 @@ def render_hook_configs(
     host: str,
     hooks_root_ref: str,
     root: Path,
+    python_cmd: str = "python",
 ) -> dict[str, bytes]:
     """Generate harness-specific hook configs, plugins, or bootstrapper scripts."""
     out: dict[str, bytes] = {}
@@ -452,6 +476,60 @@ python3 -B "$SCRIPT_DIR/../../scripts/install.py" --host capy --target-dir "$DRI
         )
         out["README-install.md"] = guide.encode("utf-8")
 
+    elif host == "workbuddy":
+        # WorkBuddy's hook engine is Claude-Code-compatible: same event names, same
+        # `hooks` top-level key, same matcher/regex semantics. Two differences matter:
+        #   - Hooks run under Git Bash on Windows, so the interpreter must be absolute.
+        #   - Externally edited hooks are snapshotted at startup and require review in
+        #     the `/hooks` panel, so the installer notes that in README-install.md.
+        shim = f"{hooks_root_ref}/shims/workbuddy.py"
+        pre_matcher = "Bash|PowerShell|Agent|Task|Workflow|Read|Write|Edit|MultiEdit|NotebookEdit|SendUserFile|mcp__.*"
+        post_matcher = "Bash|PowerShell|Write|Edit|MultiEdit"
+        cfg = {
+            "env": {
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
+            },
+            "hooks": {
+                "SessionStart": [
+                    {"hooks": [{"type": "command", "command": f'"{python_cmd}" -B "{shim}" SessionStart', "timeout": 10}]}
+                ],
+                "PreToolUse": [
+                    {
+                        "matcher": pre_matcher,
+                        "hooks": [{"type": "command", "command": f'"{python_cmd}" -B "{shim}" PreToolUse', "timeout": 10}],
+                    }
+                ],
+                "PostToolUse": [
+                    {
+                        "matcher": post_matcher,
+                        "hooks": [{"type": "command", "command": f'"{python_cmd}" -B "{shim}" PostToolUse', "timeout": 10}],
+                    }
+                ],
+                "Stop": [
+                    {"hooks": [{"type": "command", "command": f'"{python_cmd}" -B "{shim}" Stop', "timeout": 15}]}
+                ],
+                "PreCompact": [
+                    {"hooks": [{"type": "command", "command": f'"{python_cmd}" -B "{shim}" PreCompact', "timeout": 10}]}
+                ],
+            },
+        }
+        out["settings.hooks.json"] = (json.dumps(cfg, indent=2) + "\n").encode("utf-8")
+        guide = (
+            "# WorkBuddy AI Install\n\n"
+            "1. Install: `python -B scripts/install.py --host workbuddy --pack all`.\n"
+            "2. WorkBuddy snapshots hooks at startup and ignores external edits until they are reviewed.\n"
+            "   Open the `/hooks` panel and approve the five pawstack entries (`SessionStart`, `PreToolUse`,\n"
+            "   `PostToolUse`, `Stop`, `PreCompact`) before expecting enforcement.\n"
+            "3. WorkBuddy only auto-loads `AGENTS.md` from the **project root**. The installed\n"
+            "   `<config>/AGENTS.md` holds the always-on pawstack block; the `SessionStart` hook re-injects it\n"
+            "   into every session so the rules apply globally.\n"
+            "4. Run pre-PR / pre-push checks directly when needed:\n"
+            f'   `{python_cmd} -B "{hooks_root_ref}/shims/cli_gate.py" pre-pr`\n'
+            "5. Preserve any text outside `<!-- PAWSTACK:START -->` / `<!-- PAWSTACK:END -->`.\n"
+        )
+        out["README-install.md"] = guide.encode("utf-8")
+
     return out
 
 
@@ -550,7 +628,7 @@ def build_host_bundle(
 
     # 5. Harness hook config / plugin / bootstrapper
     hooks_root_ref = f"{install_root.resolve().as_posix()}/hooks" if install_root else "./hooks"
-    files.update(render_hook_configs(host, hooks_root_ref, root))
+    files.update(render_hook_configs(host, hooks_root_ref, root, python_cmd=resolve_python_cmd(manifest)))
 
     # 6. Deterministic build manifest (no volatile timestamps)
     manifest_summary = {

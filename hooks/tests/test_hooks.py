@@ -43,6 +43,7 @@ from shims import antigravity as agy_shim
 from shims import claude_code as cc_shim
 from shims import hermes_plugin
 from shims import qoder as qoder_shim
+from shims import workbuddy as wb_shim
 from shims import zcode as zcode_shim
 
 # Dynamic synthetic paths so this test file contains zero literal user-path leaks.
@@ -600,6 +601,115 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             )
             self.assertEqual(r3.returncode, 0)
             self.assertIn("Ledger before compaction", json.loads(r3.stdout)["hookSpecificOutput"]["additionalContext"])
+
+    def test_workbuddy_shim_cli_all_5_events(self) -> None:
+        """WorkBuddy adapter: Claude-compatible events, but Stop blocks via continue=false."""
+        script = _HOOKS_ROOT / "shims" / "workbuddy.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+
+            # PreToolUse deny (PowerShell cmdlet routed through Bash) -> permissionDecision.
+            r1 = _run_py(
+                script,
+                ["PreToolUse"],
+                json.dumps({"cwd": tmp, "tool_name": "Bash", "tool_input": {"command": "Get-ChildItem -Force"}}),
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            out1 = json.loads(r1.stdout)
+            self.assertEqual(out1["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertEqual(out1["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+            # E11 invariant: blocking verdict carries a rule id and a concrete fix.
+            self.assertIn("[pawstack:", out1["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertIn("Fix:", out1["hookSpecificOutput"]["permissionDecisionReason"])
+
+            # Stop must use continue=false, never the deprecated decision="block" field.
+            tr = Path(tmp) / "transcript.jsonl"
+            tr.write_text(
+                json.dumps({"type": "USER_INPUT", "text": "watch CI"}) + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "text": "I'll check back in 3 minutes."}) + "\n",
+                encoding="utf-8",
+            )
+            r2 = _run_py(script, ["Stop"], json.dumps({"cwd": tmp, "transcriptPath": str(tr)}))
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            out2 = json.loads(r2.stdout)
+            self.assertIs(out2.get("continue"), False)
+            self.assertNotIn("decision", out2)
+            self.assertIn("reason", out2)
+
+            # stop_hook_active suppresses the block so it fires at most once per turn.
+            r2b = _run_py(
+                script,
+                ["Stop"],
+                json.dumps({"cwd": tmp, "transcriptPath": str(tr), "stop_hook_active": True}),
+            )
+            self.assertEqual(r2b.returncode, 0, r2b.stderr)
+            self.assertEqual(r2b.stdout.strip(), "")
+
+            # PreCompact writes the ledger and emits summary instructions.
+            r3 = _run_py(script, ["PreCompact"], json.dumps({"cwd": tmp, "session_id": "s_wb", "trigger": "auto"}))
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertIn("owner ruling", r3.stdout)
+
+            # SessionStart re-injects the compaction ledger.
+            r4 = _run_py(
+                script,
+                ["SessionStart"],
+                json.dumps({"cwd": tmp, "session_id": "s_wb", "source": "compact"}),
+                env={"PAWSTACK_NO_START_FETCH": "1"},
+            )
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertIn(
+                "Ledger before compaction",
+                json.loads(r4.stdout)["hookSpecificOutput"]["additionalContext"],
+            )
+
+    def test_workbuddy_shim_injects_global_rules_block(self) -> None:
+        """WorkBuddy only auto-loads project-root AGENTS.md, so SessionStart re-injects the installed block."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config"
+            (cfg / "hooks" / "shims").mkdir(parents=True)
+            (cfg / "hooks" / "core").mkdir(parents=True)
+            (cfg / "hooks" / "shims" / "__init__.py").write_text("", encoding="utf-8")
+            (cfg / "hooks" / "core" / "__init__.py").write_text("", encoding="utf-8")
+            # Copy the real hook engine so the shim imports resolve under the temp config dir.
+            import shutil as _shutil
+
+            for sub in ("core", "shims", "git"):
+                src = _HOOKS_ROOT / sub
+                if src.is_dir():
+                    _shutil.copytree(src, cfg / "hooks" / sub, dirs_exist_ok=True)
+            marker = "<!-- PAWSTACK:START -->"
+            end = "<!-- PAWSTACK:END -->"
+            (cfg / "AGENTS.md").write_text(
+                f"{marker}\n# Worker sheet\nAlways-on rule body.\n{end}\n",
+                encoding="utf-8",
+            )
+
+            payload = json.dumps({"cwd": tmp, "session_id": "s_rules", "source": "startup"})
+            proc = subprocess.run(
+                [sys.executable, "-B", str(cfg / "hooks" / "shims" / "workbuddy.py"), "SessionStart"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=_clean_env({"PAWSTACK_NO_START_FETCH": "1"}),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            ctx = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Always-on rule body.", ctx)
+
+            # A rules file without the pawstack markers must not be injected wholesale.
+            (cfg / "AGENTS.md").write_text("# Some unrelated user rules\n", encoding="utf-8")
+            proc2 = subprocess.run(
+                [sys.executable, "-B", str(cfg / "hooks" / "shims" / "workbuddy.py"), "SessionStart"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=_clean_env({"PAWSTACK_NO_START_FETCH": "1"}),
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertNotIn("unrelated user rules", proc2.stdout)
 
     def test_antigravity_shim_cli_events(self) -> None:
         script = _HOOKS_ROOT / "shims" / "antigravity.py"
