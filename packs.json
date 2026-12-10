@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "default_packs": [
+    "core"
+  ],
+  "packs": {
+    "core": {
+      "description": "Default 12 cross-harness engineering playbooks (pickup, hand-off, commit, review, merge, ship, visual, unattended, swarm, ops, cleanup, safety).",
+      "default": true,
+      "hosts": null,
+      "skills": [
+        "pickup",
+        "hand-off",
+        "commit",
+        "review",
+        "merge-train",
+        "ship-deploy",
+        "look-change",
+        "unattended-run",
+        "fanout-and-swarm",
+        "ops-change",
+        "cleanup",
+        "safety-guard"
+      ]
+    },
+    "design-and-plan": {
+      "description": "Pre-code decision locking, architecture sketching, codebase archaeology, and prose unslopping.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "decision-lock",
+        "architect",
+        "why-and-how",
+        "unslop"
+      ]
+    },
+    "verify-and-qa": {
+      "description": "App verification harnesses, scientific bug diagnosis, metric hillclimbing, DB migrations, and real-device passes.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "verify-app",
+        "diagnose",
+        "hillclimb",
+        "db-change",
+        "device-pass"
+      ]
+    },
+    "ops-and-platform": {
+      "description": "Windows PowerShell/CRLF hygiene, metered spend caps, heavy-run throttling, and browser handoffs.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "windows-host",
+        "paid-spend",
+        "heavy-run",
+        "browser-handoff"
+      ]
+    },
+    "meta-and-specialized": {
+      "description": "Session learning and rule promotion, blinded skill/rule evals, and secret-handling procedures.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "session-learn",
+        "eval-blind",
+        "secret-handling"
+      ]
+    },
+    "game-and-media": {
+      "description": "Real-medium audio/video QA and headless game-engine/render/physics smoke verification.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "media-qa",
+        "game-headless-qa"
+      ]
+    },
+    "mobile-and-store": {
+      "description": "App Store/Play Console operations, local-first mobile security, and clean-install cold-start verification.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "store-console-ops",
+        "local-first-mobile-security",
+        "content-cold-start"
+      ]
+    },
+    "hermes-ops": {
+      "description": "Hermes-specific gateway lifecycle safety, provider failover, review automation, and memory migration.",
+      "default": false,
+      "hosts": [
+        "hermes"
+      ],
+      "skills": [
+        "gateway-lifecycle-safety",
+        "provider-route-failover",
+        "review-automation",
+        "memory-migration"
+      ]
+    }
+  },
+  "manual_only": [
+    "safety-guard",
+    "ship-deploy",
+    "merge-train",
+    "cleanup",
+    "paid-spend",
+    "session-learn",
+    "eval-blind",
+    "store-console-ops",
+    "gateway-lifecycle-safety",
+    "memory-migration"
+  ]
+}

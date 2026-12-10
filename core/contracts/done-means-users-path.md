@@ -1,0 +1,4 @@
+<!-- Adapted from pstack (MIT); see THIRD_PARTY.md. -->
+# Done means the user's path on the shipped thing
+Done matches the artifact: runtime passes the user path on the shipped/live build with a non-author check; docs-only is opened/rendered with valid links and diff (note no live check); config/migrations have applied read-back and rollback checks. Run >=1 unmocked E2E slice under real defaults matching owner browser, device, and form factor (tablet is not a phone). Name every stand-in (tests, mocks, emulators, stale images, CI subsets, desktop web builds, client 200, judge scores) and what it hides. Author inspects too. "Inconclusive", failed, or skipped required tasks are not done; emit `templates/run-receipt.json`.
+*Prevents: mocked or tablet checks passing while the real build breaks.*

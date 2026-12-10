@@ -1,0 +1,51 @@
+{
+  "id": "antigravity",
+  "display_name": "Antigravity",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "enforced",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "GEMINI.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/antigravity.md",
+    "skills_subdir": "skills",
+    "scratch": "<appDataDir>/brain/<conversation-id>/scratch/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "keep_fields": ["name", "description"],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "hooks_json",
+    "shim": "antigravity.py",
+    "config_file": "hooks.json",
+    "events": ["SessionStart", "PreToolUse", "Stop"]
+  },
+  "tokens": {
+    "LEAD": "coordinator",
+    "TOOL:ask": "ask_question",
+    "TOOL:shell": "run_command",
+    "TOOL:read": "read_file",
+    "TOOL:edit": "edit_file",
+    "TOOL:write": "write_file",
+    "TOOL:spawn": "invoke_subagent",
+    "TOOL:message": "post_message",
+    "TOOL:schedule": "schedule",
+    "PATH:worker": "~/.gemini/config/worker.md",
+    "PATH:scratch": "<appDataDir>/brain/<conversation-id>/scratch/",
+    "PATH:quirks": "~/.gemini/config/bindings/antigravity.md",
+    "PATH:skills": "~/.gemini/config/skills",
+    "PATH:rules": "~/.gemini/config/GEMINI.md",
+    "PRE_PR_GATE": "python -B \"~/.gemini/config/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Enforced (Antigravity):** Wired via `hooks.json` (`PreToolUse`, `Stop`, `SessionStart`) with bounded stdin and fail-closed `/freeze`.",
+    "CAPABILITY:hook_runtime": "Native `hooks.json` (`antigravity.py` on `PreToolUse`, `Stop`, `SessionStart`) + per-repo git hooks + `cli_gate.py`."
+  }
+}

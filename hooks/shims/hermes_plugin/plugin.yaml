@@ -1,0 +1,7 @@
+name: pawstack-guard
+version: 2.0.0
+description: In-process pawstack guardrails for Hermes (pre_llm_call reminder + PreToolUse patch/loop/rules/careful/freeze/git/shell checks)
+entrypoint: __init__.py
+hooks:
+  - pre_llm_call
+  - pre_tool_use

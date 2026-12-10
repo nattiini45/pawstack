@@ -1,12 +1,16 @@
 ---
 name: pickup
-description: "Load when continuing work another agent started or after a long pause."
+description: Load to resume work after a pause or compaction. Rebuild state from git, PRs, jobs and live systems, and verify inherited claims first.
+pack: core
 ---
-<!-- Adapted in part from pstack (MIT), github.com/cursor/plugins/tree/faa9c56d0f8034ef75948c7f0dc411ff2d950251/pstack. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Pickup
-1. Rebuild state from git, PRs, issues and production, not from notes.
-2. Diff done against planned; name the resume point. Don't redo finished work.
-3. Verify inherited claims on the real thing. A prior self-report is not proof.
-4. Route the rest to the matching playbook.
+1. Read `{{PATH:worker}}`, `{{PATH:quirks}}`, `DECISIONS.md`/`OWNER.md` and the newest handoff. Notes, memory and status docs are leads, not state.
+2. Rebuild state from the source: `git fetch`, branch against upstream, `git worktree list`, companion repos, open PRs and their heads, issues, running jobs and agents, the live service or build.
+3. List what is in flight: agents and their callbacks, background jobs and their output paths, uncommitted files and whose they are. Leave a running worker's tree alone.
+4. Verify inherited claims on the real thing. Check "completed" and "failed" alike against artifacts. A green check on an old head proves nothing about this head.
+5. Before querying a state database, read its live schema. Before calling a credential or integration missing, name the approved scopes searched and run a read-only probe; never print the value.
+6. Diff done against planned and name the resume point. Don't redo finished work. Supersede another agent's report with a note; never rewrite it.
+7. Route the rest to the matching skill.
 
-**Reply:** where it stopped, what you inherited, what you re-verified, the resume point.
+**Reply:** where it stopped, what you inherited, what is in flight, what you re-verified (claim → read → result), the resume point.

@@ -1,0 +1,51 @@
+{
+  "id": "capy",
+  "display_name": "Capy.ai",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "advisory",
+    "git_hooks_bypassed_by_pr_tool": true
+  },
+  "paths": {
+    "rules_file": "AGENTS.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/capy.md",
+    "skills_subdir": "skills",
+    "scratch": "~/.capy/work/<thread-id>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "keep_fields": ["name", "description"],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "advisory",
+    "shim": "cli_gate.py",
+    "config_file": null,
+    "events": []
+  },
+  "tokens": {
+    "LEAD": "Captain",
+    "TOOL:ask": "request_decision",
+    "TOOL:shell": "tools.capy.bash",
+    "TOOL:read": "read_file",
+    "TOOL:edit": "edit_file",
+    "TOOL:write": "write_file",
+    "TOOL:spawn": "subagent.start",
+    "TOOL:message": "message_agent",
+    "TOOL:schedule": "Capy automation / wait",
+    "PATH:worker": "<drive>/worker.md",
+    "PATH:scratch": "~/.capy/work/<thread-id>/",
+    "PATH:quirks": "<drive>/bindings/capy.md",
+    "PATH:skills": "<drive>/skills",
+    "PATH:rules": "<drive>/AGENTS.md",
+    "PRE_PR_GATE": "python3 -B \"<drive>/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Advisory (Capy.ai):** Capy has no native PreToolUse hook API; `/careful` and `/freeze` are advisory here. Run `cli_gate.py pre-pr` before every PR and rely on CI checks.",
+    "CAPABILITY:hook_runtime": "Advisory skill rules + per-repo git hooks + mandatory `cli_gate.py pre-pr` (Capy PR tools may bypass local git hooks)."
+  }
+}

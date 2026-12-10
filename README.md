@@ -1,39 +1,76 @@
 # pawstack
 
-Working rules for AI coding agents that work for one owner through a lead agent (a "Captain") and its crew. Short on purpose: five contracts, one worker sheet, seven playbooks, and a table saying what enforces each rule.
+Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **six harnesses**: **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, and **ZCode**.
 
-## The failure classes it answers
+Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`.
 
-| Failure | Answered by |
+## Failure classes answered
+
+| Failure class | Answered by |
 |---|---|
-| Claims stated as fact with nothing read behind them ("it will appear once the cache expires") | [contracts/evidence-or-label.md](contracts/evidence-or-label.md) |
-| "Done" on tests, emulators or dry runs while the real build is broken | [contracts/done-means-users-path.md](contracts/done-means-users-path.md) |
-| Visual or audio changes shipped that the owner never saw | [contracts/looks-and-sound.md](contracts/looks-and-sound.md) |
-| Too many questions, or acting on a remark as if it were a go | [contracts/ask-ladder.md](contracts/ask-ladder.md) |
-| Briefs without a failing done check, scope or proof, so agents widen or drift | [contracts/the-brief.md](contracts/the-brief.md) |
-| Agents skipping the basics (model, scratch, staging, report shape) | [worker.md](worker.md) |
-| Rules that exist only as prose and keep being broken | [rules-table.md](rules-table.md) |
+| Unverified claims, stale audits, unproved "flaky", silent skips | [core/contracts/evidence-or-label.md](core/contracts/evidence-or-label.md) |
+| Stand-in "done", mocked defaults, tablet-only mobile checks, zero-run-green | [core/contracts/done-means-users-path.md](core/contracts/done-means-users-path.md), [scripts/gate_diff.py](scripts/gate_diff.py) |
+| Unseen UI/audio changes, GIF/compressed previews, oscillating visual loops | [core/contracts/looks-and-sound.md](core/contracts/looks-and-sound.md), [skills/look-change/SKILL.md](skills/look-change/SKILL.md) |
+| Acting on remarks/questions/Retry as a go, unquoted spend, permission drift | [core/contracts/ask-ladder.md](core/contracts/ask-ladder.md), [skills/decision-lock/SKILL.md](skills/decision-lock/SKILL.md) |
+| Unscoped briefs, drift, missing caps, unreadable reports | [core/contracts/the-brief.md](core/contracts/the-brief.md) |
+| Secret leaks in chat/repos/PRs, prompt injection from untrusted inputs | [core/contracts/security-and-secrets.md](core/contracts/security-and-secrets.md), [hooks/core/guard_privacy.py](hooks/core/guard_privacy.py) |
+| Destructive shell commands, out-of-scope edits, bulk `git add`, CI burn, PS 5.1/UTF-8 traps, unwakened waits, 24 KB rule truncation | [core/worker.md](core/worker.md), [core/rules-table.md](core/rules-table.md), [hooks/README.md](hooks/README.md) |
 
-## Layout
+## Repository layout
 
-- `contracts/` — one file per contract. Load all five into the agent's always-on instructions.
-- `worker.md` — the one-page sheet every worker agent reads before anything else.
-- `skills/<name>/SKILL.md` — seven playbooks (cleanup, look-change, merge-train, ops-change, pickup, ship-deploy, unattended-run), loaded only when the work matches. Standard skill format (YAML `name` + `description` frontmatter), so any harness that reads a skills folder can use them.
-- `rules-table.md` — each rule, what enforces it (E1–E10), and its last breach.
-- `THIRD_PARTY.md` — pstack's MIT notice and which pieces were adapted.
+- `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E26` + `D2` registry (`core/rules-table.md`), and `core/models.example.md`.
+- `packs.json` & `skills/<name>/SKILL.md` — **37 playbooks across 8 packs**:
+  - **Core Pack (`core`, default on all 6 hosts — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
+  - **General opt-in packs (4 packs — 16 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `eval-blind`, `secret-handling`).
+  - **Domain & harness opt-in packs (3 packs — 9 skills):**
+    - `game-and-media` (all hosts — 2 skills): `media-qa`, `game-headless-qa`.
+    - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
+    - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
+- `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py` and `hermes_plugin/`), and `hooks/tests/test_hooks.py`.
+- `adapters/<harness>/` — Declarative `manifest.json` + <= 500 B `quirks.md` for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, and `zcode`.
+- `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
+- `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
+- `dist/` — Gitignored compiled per-harness bundles.
 
-## Adopting it
+## Quickstart (build, verify, install)
 
-**Capy.** Paste `contracts/*.md` into the org (or Captain) `AGENTS.md`, copy `skills/*` into the drive's `skills/` folder, and put `worker.md` in the drive with a line in `AGENTS.md`: "Every crew thread and subagent reads worker.md first." Tool names in the text such as `message_agent` and `request_decision` are the Capy binding.
+Requires **Python 3.10+** (standard library only; no `npm`, `node`, or `bun` required).
 
-**Claude Code.** Put the contracts in `CLAUDE.md` (or `@import` them), copy `skills/*` to `.claude/skills/` (project) or `~/.claude/skills/` (user), and reference `worker.md` from `CLAUDE.md` for subagents.
+```sh
+# 1. Compile Core (12 skills) or host-compatible All (37 on hermes, 33 on the other 5 hosts)
+python -B scripts/build.py --host all --pack core
+python -B scripts/build.py --host all --pack all
 
-**Hermes / other harnesses.** Load the contracts as system instructions, point the skills loader at `skills/`, and give spawned agents `worker.md` as the first line of their brief. Map "Captain" to whatever lead agent your setup has.
+# 2. Verify determinism, token resolution, and context budgets across all 6 harnesses
+python -B scripts/build.py --host all --pack all --check
+python -B scripts/check_budgets.py
+
+# 3. Run the hook & regression test suite
+python -B -m unittest discover -s hooks/tests -v
+
+# 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
+python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (33 skills)
+python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude (12 skills)
+python -B scripts/install.py --host hermes --pack all                       # default: $HERMES_HOME / ~/.hermes (37 skills)
+python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder (12 skills)
+python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode (12 skills)
+python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Capy.ai drive
+```
+
+`--pack` accepts `core`, `all` (automatically filters host-scoped packs so `hermes-ops` installs only on `hermes`), or a comma-separated list (e.g. `--pack core,verify-and-qa,game-and-media`). Requesting an incompatible host-scoped pack fails fast with a clear error.
+
+Set commit identity per machine or repo via `PAWSTACK_COMMIT_IDENTITY` or `.pawstack/identity` (never hardcode personal names in shared repos).
+
+## Context budgets (CI-enforced)
+
+- Compiled always-on (`core/contracts/*` + `core/worker.md` + `adapters/<host>/quirks.md`): **<= 7.5 KB target / 10.0 KB hard cap** (leaving >= 14 KB headroom below Antigravity's 24 KB truncation ceiling).
+- Core Pack passive frontmatter (12 skills): **<= 2.5 KB target / 4.0 KB hard cap**; every skill `description` <= 160 chars with a <= 57-char trigger-first lead (Hermes `SKILL_PROMPT_DESC_LIMIT=60`).
+- Every skill body: **<= 3.0 KB target / 8.0 KB hard cap**.
 
 ## Proposing a change
 
-Branch, edit, open a PR. Every rule change names the failure it prevents and what enforces it; see [CONTRIBUTING.md](CONTRIBUTING.md). After a change merges, the maintainers sync the installed copies from this repo; the repo is the source.
+Branch, edit canonical source (never `dist/`), run `build.py --check`, `check_budgets.py`, and `unittest`, and open a PR. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Adapted pstack parts: [THIRD_PARTY.md](THIRD_PARTY.md).
+MIT, see [LICENSE](LICENSE). Adapted `pstack` and `gstack` notices: [THIRD_PARTY.md](THIRD_PARTY.md).

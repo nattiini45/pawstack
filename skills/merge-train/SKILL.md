@@ -1,14 +1,19 @@
 ---
 name: merge-train
-description: "Load when several PRs or threads touch one repo at once, or before landing a set of PRs."
+description: Load to land one or more PRs or consolidate branches. Order by conflicts, threads and CI, pin the verified head, read every merge back.
+pack: core
+manual_only: true
 ---
-<!-- Adapted in part from pstack (MIT), github.com/cursor/plugins/tree/faa9c56d0f8034ef75948c7f0dc411ff2d950251/pstack. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted in part from pstack (MIT) and gstack (MIT). Licence notices: THIRD_PARTY.md at the repo root. -->
 # Merge train
-1. Before fan-out, name files several threads will touch; give each one owner.
-2. Order per PR: conflicts, then review threads, then CI. A conflict is reported (which branch needs the rebase), not forced.
-3. Land lowest first, only what is green and verified at its current head.
-4. Rebase only when both sides touched a file or the check set changed. Never merge base in just to refresh checks.
-5. Read each merge back (state, base). A queued or auto-merge is not a merge.
-6. Merging needs the person's explicit word for that PR. Watching never authorises it.
+1. Before fan-out, list what each PR touches, shared sequences included (migration ids, lockfile, changelog). Overlaps go in one PR or a linear stack. Each checkout, dependency install and device has one writer; readers may run in parallel.
+2. Read the base first: fetched default branch, local main equal to `origin/main`; on a fork, PRs target the fork. Probe forge auth once; a 401 is a stop and a report, never a borrowed token.
+3. Order per PR: conflicts, then review threads (`review` skill, bot comments included), then CI. Report a conflict with the branch that needs the rebase; never force it. Act only on PRs you opened or were handed.
+4. Green means every required check is `success` at the current head SHA. Pending, skipped or unknown mergeability is not green. One CI run per project at a time on a shared runner.
+5. Land lowest first in topological order. Merge by full SHA pinned to the verified head (`--match-head-commit`). Stamp version and changelog at merge, not per PR. In a stack, retarget the next PR once its base lands. A rebase whose `git patch-id` is unchanged carries its verdict; anything else re-verifies.
+6. Rebase only when both sides touched a file or the check set changed. Never merge base in just to refresh checks.
+7. Read each merge back (state, base, merge commit). A queued or auto-merge is not a merge, and arming one needs the same word as merging. A merged PR takes no more commits.
+8. Merging needs the owner's explicit word for that PR, or a standing merge rule they wrote (name it). Watching never authorises it. Every PR update ends "ready" or "not ready".
+9. Consolidating branches: a squash-merged branch looks unmerged, so compare trees or patch ids, not ancestry. Prune local branches only after the owner confirms the list.
 
-**Reply:** each PR, its verdict and who gave it, what landed and how you read it.
+**Reply:** each PR, its verdict and who gave it, the head merged, how you read it back, branches pruned and kept.

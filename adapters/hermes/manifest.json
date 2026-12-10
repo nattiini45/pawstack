@@ -1,0 +1,51 @@
+{
+  "id": "hermes",
+  "display_name": "Hermes",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "enforced",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "AGENTS.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/hermes.md",
+    "skills_subdir": "skills/pawstack",
+    "scratch": "/tmp/pawstack-hermes/<run>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "keep_fields": ["name", "description"],
+    "description_limit": 160,
+    "description_lead_limit": 57,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "hermes_plugin",
+    "shim": "hermes_plugin",
+    "config_file": "plugins/pawstack-guard/plugin.yaml",
+    "events": ["pre_llm_call"]
+  },
+  "tokens": {
+    "LEAD": "lead agent",
+    "TOOL:ask": "clarify",
+    "TOOL:shell": "terminal",
+    "TOOL:read": "read_file",
+    "TOOL:edit": "patch",
+    "TOOL:write": "patch",
+    "TOOL:spawn": "delegate_task",
+    "TOOL:message": "send_message",
+    "TOOL:schedule": "cronjob",
+    "PATH:worker": "~/.hermes/pawstack/worker.md",
+    "PATH:scratch": "/tmp/pawstack-hermes/<run>/",
+    "PATH:quirks": "~/.hermes/pawstack/bindings/hermes.md",
+    "PATH:skills": "~/.hermes/skills/pawstack",
+    "PATH:rules": "~/.hermes/AGENTS.md",
+    "PRE_PR_GATE": "python3 -B \"~/.hermes/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Enforced (Hermes):** Wired via native `plugins/pawstack-guard` (`pre_llm_call`, patch/loop/rule guards) + per-repo git hooks + `cli_gate.py`.",
+    "CAPABILITY:hook_runtime": "Native Python plugin (`plugins/pawstack-guard/__init__.py`) + per-repo git hooks + `cli_gate.py`."
+  }
+}
