@@ -1,6 +1,12 @@
 # Third-party notices
 
-Parts of this repository (worker.md, contracts/, rules-table.md, skills/) adapt pieces of **pstack**, github.com/cursor/plugins, folder `pstack`, commit faa9c56d0f8034ef75948c7f0dc411ff2d950251, licensed MIT. Each adapted file carries a pointer to this notice. pstack's licence, word for word:
+Parts of this repository adapt ideas, wording, and workflows from two MIT-licensed projects: **pstack** (Lauren Tan) and **gstack** (Garry Tan). Each adapted file carries a pointer to this notice. Both upstream licences are preserved verbatim below.
+
+---
+
+## 1. pstack (MIT)
+
+Source: `github.com/cursor/plugins`, folder `pstack`, commits `faa9c56d0f8034ef75948c7f0dc411ff2d950251` and release `v0.15.51`.
 
 ```
 MIT License
@@ -26,21 +32,65 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Pieces used
+### Pieces adapted from pstack
 
-| File | pstack piece | Source file |
+| pawstack file | pstack concept adapted | Upstream source |
 |---|---|---|
-| worker.md | "holds for every task", "kickoff overrides only when it says so", "bar is the whole bar", "no bar stated: no worse than base", "make any choice you can undo… stop only for…", first-line pointer for started agents | skills/poteto-mode/worker.md |
-| contracts/, rules-table.md | enforcement levels (architecture, types/check, test, docs last), rule table pairing rule with enforcer, "broken twice moves up" | skills/correct/SKILL.md |
-| contracts/ (Done) | only a verdict from an agent that did not write the code counts; green CI is not a verdict | skills/poteto-mode/playbooks/shipping.md step 1 |
-| skills/look-change | baseline before change; no baseline, no claim | skills/poteto-mode/playbooks/visual-parity.md steps 1–2 |
-| skills/ship-deploy | read the result back, a reported success is not a read | skills/poteto-mode/playbooks/shipping.md step 4 |
-| skills/merge-train | order conflicts → threads → CI; report conflicts, don't force; land bottom-up only verified; read merge back, auto-merge is not a merge; watching never authorises merging | playbooks/babysit.md, playbooks/shipping.md steps 2 and 4 |
-| skills/unattended-run | finish condition as a checkable predicate first; event wakes, timer fallback; smallest change, keep or revert; never relax the predicate | playbooks/autonomous-run.md steps 1–3, 6 |
-| skills/pickup | rebuild state, diff done vs pending, name the resume point, verify inherited claims on the real artifact | playbooks/session-pickup.md steps 2–5 |
-| skills/cleanup | audit from `git worktree list`, bucket is advice, cross-check in-use, remove then prune, free space before/after | playbooks/worktree-cleanup.md steps 1–5 |
-| skills/*/SKILL.md format | step list plus a **Reply:** line | all pstack playbooks |
+| `core/worker.md` | Holds for every task; brief bar is the whole bar; blocking floor; decide undoable choices; subagents never prompt humans; fresh subagents by default; child brief line-1 pointer | `skills/poteto-mode/worker.md`, `skills/poteto-mode/SKILL.md` |
+| `core/contracts/*`, `core/rules-table.md`, `CONTRIBUTING.md` | Enforcement ladder (`prose -> check/type -> test -> architecture`), rule-enforcer table, "broken twice moves up", dead-prose pruning, red-first check proof, anti-sycophancy | `skills/correct/SKILL.md`, `skills/no-prose/SKILL.md`, `skills/poteto-mode/SKILL.md` |
+| `core/contracts/done-means-users-path.md` | Non-author verdict requirement; green CI is not a verdict | `skills/poteto-mode/playbooks/shipping.md` |
+| `skills/look-change/SKILL.md` | Baseline before change; no baseline, no claim; keep/revert iteration | `skills/poteto-mode/playbooks/visual-parity.md`, `playbooks/hillclimb.md` |
+| `skills/review/SKILL.md` | Proven-by-run adversarial review; drop unverified nits; blocking floor | `skills/interrogate/SKILL.md` |
+| `skills/merge-train/SKILL.md` | Conflicts -> threads -> CI; bottom-up verified land; `git patch-id` verdict carry; read merge back; watching never authorises merging | `playbooks/babysit.md`, `playbooks/shipping.md` |
+| `skills/ship-deploy/SKILL.md` | Read live result back; reported success is not a read | `playbooks/shipping.md` |
+| `skills/unattended-run/SKILL.md`, `scripts/decision_log.py` | Failing finish predicate; event wakes with timer fallback; keep/revert; append-only `decisions.tsv` with formula-injection neutralization | `playbooks/autonomous-run.md`, `skills/show-me-your-work/SKILL.md` |
+| `skills/pickup/SKILL.md`, `skills/hand-off/SKILL.md` | Rebuild state from ground truth; verify inherited claims; safe pause and resume | `playbooks/session-pickup.md`, `playbooks/pause-safely.md` |
+| `skills/cleanup/SKILL.md`, `scripts/worktree_audit.py` | Worktree audit from `git worktree list`; cross-check active runs; remove then prune; free space before/after | `playbooks/worktree-cleanup.md`, `worktree-audit.sh` |
+| `skills/ops-change/SKILL.md`, `skills/why-and-how/SKILL.md` | 5-rung safety proof ladder (`blast-radius`) and archaeology (`why`/`how`) | `skills/blast-radius/SKILL.md`, `skills/why/SKILL.md`, `skills/how/SKILL.md` |
+| `skills/architect/SKILL.md`, `skills/unslop/SKILL.md`, `skills/hillclimb/SKILL.md`, `skills/verify-app/SKILL.md`, `skills/session-learn/SKILL.md`, `skills/eval-blind/SKILL.md` | Design/arena framing, prose unslop, frozen-harness hillclimbing, verification-skill authoring, 6-month reflection filter, blinded evals; uniform numbered steps + `**Reply:**` line | `skills/{architect,arena,unslop,hillclimb,create-verification-skill,reflect,eval}/SKILL.md` |
 
-Not taken: Cursor-only tools (`/loop`, AskQuestion, Origin, watch-pr, cloud agents), the tdd and teach skills, the principle-* skills (D9), PR body format.
+Not taken from pstack: 24 standalone `principle-*` skill folders, Cursor-only `/loop`/Origin/Bugbot/`automations/benny`, `statechart` (TLA+/Lean), `ketchup-video`, and runtime-translation docs.
 
-Licence note: pstack's MIT notice names its author. MIT requires the notice with copies, so it is kept verbatim above and referenced, not repeated, in each file.
+---
+
+## 2. gstack (MIT)
+
+Source: `github.com/garrytan/gstack`, release `v1.110.1.0`.
+
+```
+MIT License
+
+Copyright (c) 2026 Garry Tan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Pieces adapted from gstack
+
+| pawstack file | gstack concept adapted | Upstream source |
+|---|---|---|
+| `hooks/core/guard_destructive.py`, `skills/safety-guard/SKILL.md` | `/careful` two-tier destructive-command guard (`HIGH` hard-deny, scratch/build allowlist, `MEDIUM` ask, headless `ask -> warn` degradation) | `careful/bin/check-careful.sh` |
+| `hooks/core/guard_freeze.py`, `skills/safety-guard/SKILL.md` | `/freeze` / `/unfreeze` fail-closed canonicalized edit boundary | `freeze/bin/check-freeze.sh` |
+| `scripts/gate_diff.py`, `skills/review/SKILL.md`, `skills/ship-deploy/SKILL.md` | Gate-integrity anti-reward-hacking (`RH-1..RH-16`) and zero-run-green (`PL-1..PL-2`) checks | `review/gate-integrity.md` |
+| `templates/run-receipt.json`, `skills/merge-train/SKILL.md`, `skills/ship-deploy/SKILL.md`, `hooks/shims/cli_gate.py` | HEAD-bound ship receipt, `--match-head-commit`, stamp version at merge, pre-PR CLI gate for PR tools that bypass git hooks | `capy/README.md`, `capy/skill/gstack/SKILL.md` |
+| `scripts/build.py`, `scripts/install.py`, `scripts/check_budgets.py`, `adapters/*`, `hooks/shims/hermes_plugin/` | Declarative multi-host compiler architecture, allowlist/denylist frontmatter transforms, Hermes 57-char lead & inline YAML escaping, honest advisory safety banner, Core vs Opt-in packs, CI context-bill check, SHA-256 install ledger, marker-bounded rule injection, Hermes `pre_llm_call` plugin pattern | `hosts/define-host.ts`, `gen-skill-docs.ts`, `lib/harness-register.ts`, `docs/context-bill.md` |
+
+Not taken from gstack: the 2.9 MB / 65-skill catalog, eval-null skills (`/plan-ceo-review`, `/investigate`, `/cso`), bash/Bun/Node setup chain, headless Chromium `browse` daemon, and committed multi-host renders.
+
+Licence note: MIT requires the copyright and permission notices with copies, so both notices are kept verbatim above and referenced — not repeated — in adapted files.

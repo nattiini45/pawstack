@@ -1,0 +1,51 @@
+{
+  "id": "qoder",
+  "display_name": "Qoder",
+  "tier": "experimental",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "enforced",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "AGENTS.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/qoder.md",
+    "skills_subdir": "skills",
+    "scratch": "<repo>/.pawstack-tmp/<run>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "keep_fields": ["name", "description"],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "qoder_settings",
+    "shim": "qoder.py",
+    "config_file": "settings.hooks.json",
+    "events": ["PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop"]
+  },
+  "tokens": {
+    "LEAD": "lead agent",
+    "TOOL:ask": "AskUserQuestion",
+    "TOOL:shell": "Bash",
+    "TOOL:read": "Read",
+    "TOOL:edit": "Edit",
+    "TOOL:write": "Write",
+    "TOOL:spawn": "Agent",
+    "TOOL:message": "chat session message",
+    "TOOL:schedule": "scheduled task",
+    "PATH:worker": "~/.qoder/pawstack/worker.md",
+    "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
+    "PATH:quirks": "~/.qoder/pawstack/bindings/qoder.md",
+    "PATH:skills": "~/.qoder/skills",
+    "PATH:rules": "~/.qoder/AGENTS.md",
+    "PRE_PR_GATE": "python -B \"~/.qoder/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Enforced (Qoder IDE; Desktop CLI unverified):** Wired via `settings.json` (`qoder.py` exit-2 + `rule_id`/fix stderr). Verify hook firing on desktop CLI before relying on blocks.",
+    "CAPABILITY:hook_runtime": "Qoder IDE JSON hooks (`qoder.py` with E11 `rule_id + fix` stderr, opt-in `Stop`) + per-repo git hooks + `cli_gate.py`."
+  }
+}

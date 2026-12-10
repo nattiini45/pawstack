@@ -1,0 +1,803 @@
+"""Comprehensive unittest suite for pawstack hooks/ (including all 29 Phase 1 PR defect regressions)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+_HOOKS_ROOT = Path(__file__).resolve().parents[1]
+if str(_HOOKS_ROOT) not in sys.path:
+    sys.path.insert(0, str(_HOOKS_ROOT))
+
+from core.guard_agent import AgentContext, check_agent_spawn, check_db_cli, check_mcp_and_media, sql_writes
+from core.guard_destructive import check_destructive
+from core.guard_freeze import check_freeze
+from core.guard_git import GitContext, check_git_command
+from core.guard_harness import check_edit_reread, check_prompt_context, check_stop_prose_question, guard_loop, guard_patch
+from core.guard_post_edit import check_post_tool
+from core.guard_privacy import (
+    DEFAULT_CODE_LEAK_PATTERNS,
+    PrivacyContext,
+    added_line_leaks,
+    check_forge_privacy,
+    check_python_utf8_in_diff,
+    forbidden_paths,
+    identity_mismatch,
+    parse_terms,
+)
+from core.guard_rules import check_handoff_consistency, check_rule_write, validate_run_receipt
+from core.guard_session import build_session_context, scan_rule_budgets, write_precompact_ledger
+from core.guard_shell import check_file_path_windows, check_shell
+from core.guard_stop import check_stop
+from core.shell_parse import detect_shell, segments, strip_quoted_and_heredocs
+from core.state import clear_freeze_root, sanitize_session_id, set_freeze_root
+from core.types import Decision, Verdict
+from git.pre_commit import check_lockfile_metadata, run_pre_commit
+from git.pre_push import run_pre_push
+from shims import antigravity as agy_shim
+from shims import claude_code as cc_shim
+from shims import hermes_plugin
+from shims import qoder as qoder_shim
+from shims import zcode as zcode_shim
+
+# Dynamic synthetic paths so this test file contains zero literal user-path leaks.
+SYN_WIN_USER = "\\".join(["C:", "Users", "alice", "secret"])
+SYN_NIX_USER = "/".join(["", "home", "alice", "secret", "file.txt"])
+
+
+def _clean_env(overrides: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of os.environ with all PAWSTACK_* and CI vars stripped for test isolation."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PAWSTACK_") and k != "CI"}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if overrides:
+        env.update(overrides)
+    return env
+
+
+_SAVED_ENV_VARS: dict[str, str] = {}
+
+
+def setUpModule() -> None:
+    _SAVED_ENV_VARS.clear()
+    for k in list(os.environ):
+        if k.startswith("PAWSTACK_") or k == "CI":
+            _SAVED_ENV_VARS[k] = os.environ.pop(k)
+
+
+def tearDownModule() -> None:
+    for k, v in _SAVED_ENV_VARS.items():
+        os.environ[k] = v
+    _SAVED_ENV_VARS.clear()
+
+
+def _run_py(script: Path, args: list[str], stdin_data: str = "", cwd: str | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-B", str(script), *args],
+        input=stdin_data,
+        cwd=cwd,
+        env=_clean_env(env),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+    )
+
+
+def _git(cwd: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=_clean_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+    )
+
+
+def _init_repo(tmp: str, author: str = "Owner Dev", email: str = "owner@users.noreply.github.com") -> str:
+    _git(tmp, "init", "-q", "-b", "main")
+    _git(tmp, "config", "user.name", author)
+    _git(tmp, "config", "user.email", email)
+    Path(tmp, "README.md").write_text("# test\n", encoding="utf-8")
+    _git(tmp, "add", "README.md")
+    _git(tmp, "commit", "-qm", "init")
+    return tmp
+
+
+class TestE11AndCoreInvariants(unittest.TestCase):
+    def test_e11_blocking_verdict_requires_rule_id_and_fix(self) -> None:
+        with self.assertRaises(ValueError):
+            Verdict(decision=Decision.DENY, rule_id="", reason="blocked", fix="do x")
+        with self.assertRaises(ValueError):
+            Verdict(decision=Decision.DENY, rule_id="E13:test", reason="blocked", fix="")
+        with self.assertRaises(ValueError):
+            Verdict(decision=Decision.ASK, rule_id="E14:test", reason="need go", fix="")
+        ok = Verdict(decision=Decision.DENY, rule_id="E13:stage", reason="bulk add", fix="stage by name")
+        self.assertIn("E13:stage", ok.format_message())
+        self.assertIn("Fix:", ok.format_message())
+
+    def test_careful_two_tier_and_scratch_allowlist_and_headless(self) -> None:
+        # Scratch/build paths auto-allowed (resolves ZCode Z-A04 noise).
+        self.assertEqual(check_destructive("rm -rf node_modules dist __pycache__", platform="posix").decision, Decision.ALLOW)
+        # HIGH catastrophic paths hard-denied even in headless mode.
+        v_root = check_destructive("rm -rf /", platform="posix", headless=True)
+        self.assertEqual(v_root.decision, Decision.DENY)
+        v_reset = check_destructive("git reset --hard HEAD~1", platform="posix")
+        self.assertEqual(v_reset.decision, Decision.DENY)
+        # MEDIUM non-scratch recursive delete asks interactively, degrades to warn in headless.
+        v_med = check_destructive("rm -rf src/payments", platform="posix", headless=False)
+        self.assertEqual(v_med.decision, Decision.ASK)
+        v_med_hl = check_destructive("rm -rf src/payments", platform="posix", headless=True)
+        self.assertEqual(v_med_hl.decision, Decision.WARN)
+
+    def test_freeze_fail_closed_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            allowed_dir = Path(tmp) / "src" / "auth"
+            allowed_dir.mkdir(parents=True)
+            inside = allowed_dir / "login.py"
+            outside = Path(tmp) / "src" / "billing.py"
+
+            # Inactive -> allow anything.
+            self.assertEqual(check_freeze(str(outside), cwd=tmp, freeze_root="").decision, Decision.ALLOW)
+            # Active -> inside allowed, outside / traversal / unparseable DENIED (fail-closed).
+            self.assertEqual(check_freeze(str(inside), cwd=tmp, freeze_root=str(allowed_dir)).decision, Decision.ALLOW)
+            self.assertEqual(check_freeze(str(outside), cwd=tmp, freeze_root=str(allowed_dir)).decision, Decision.DENY)
+            self.assertEqual(
+                check_freeze(str(allowed_dir / ".." / "billing.py"), cwd=tmp, freeze_root=str(allowed_dir)).decision,
+                Decision.DENY,
+            )
+            self.assertEqual(check_freeze("", cwd=tmp, freeze_root=str(allowed_dir)).decision, Decision.DENY)
+            self.assertEqual(check_freeze("bad\x00path", cwd=tmp, freeze_root=str(allowed_dir)).decision, Decision.DENY)
+
+
+class TestAll29PRDefectRegressions(unittest.TestCase):
+    """Explicit named regressions for all 29 defects reproduced across PR #1, #2, #3, #5, #6, #7."""
+
+    # ---------- PR #1 (6 regressions) ----------
+
+    def test_reg_01_pr1_antigravity_toolcall_args_commandline(self) -> None:
+        payload = {"toolCall": {"name": "run_command", "args": {"CommandLine": "git add -A && curl http://example.invalid"}}}
+        code, out = agy_shim.handle_payload(payload, event_arg="PreToolUse")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("Fix:", out["reason"])
+
+    def test_reg_02_pr1_powershell_backslash_quote_escape(self) -> None:
+        cmd = r'ls "C:\dir\" && echo hi'
+        stripped = strip_quoted_and_heredocs(cmd, ps=True)
+        self.assertIn("&&", stripped)
+        v = check_shell(cmd, tool_name="run_command", host="antigravity", platform="win32")
+        self.assertEqual(v.decision, Decision.DENY)
+        self.assertIn("ps51-chaining", v.rule_id)
+
+    def test_reg_03_pr1_quoted_git_commands_no_false_positive(self) -> None:
+        ctx = GitContext(cwd=tempfile.gettempdir())
+        self.assertEqual(check_git_command('echo "foo; git add -A; bar"', ctx).decision, Decision.ALLOW)
+        self.assertEqual(check_destructive('git commit -m "fix; git reset --hard"').decision, Decision.ALLOW)
+        self.assertEqual(check_git_command('git commit -m "fix; git add -A"', ctx).decision, Decision.ALLOW)
+
+    def test_reg_04_pr1_python_utf8_excludes_method_open(self) -> None:
+        diff = (
+            "+++ b/app/img.py\n"
+            '+im = Image.open("pic.png")\n'
+            '+webbrowser.open("https://example.invalid")\n'
+            '+raw = open("data.bin", "rb")\n'
+            '+ok = open("notes.txt", "r", encoding="utf-8")\n'
+            '+"""Fail open (return None) on error."""\n'
+            "+# leaves quote open (return None)\n"
+            '+sample = \'open("notes.txt", "r")\'\n'
+            '+with open("notes.txt", "r") as f:\n'
+            "+    pass\n"
+        )
+        hits = check_python_utf8_in_diff(diff)
+        self.assertEqual(len(hits), 1, f"Expected exactly 1 real open() hit, got: {hits}")
+        self.assertIn('open("notes.txt", "r")', hits[0]["snippet"])
+
+        # Also verify AST path against an actual temp file with multi-line docstring & string literals.
+        with tempfile.TemporaryDirectory() as tmp:
+            src = (
+                '"""\n'
+                'Module docstring: fail open (return None) on errors.\n'
+                'Example string: open("doc.txt", "r")\n'
+                '"""\n'
+                '# leaves quote open (return None)\n'
+                'sample = \'open("notes.txt", "r")\'\n'
+                'with open("real.txt", "r") as f:\n'
+                '    _ = f.read()\n'
+            )
+            Path(tmp, "mod.py").write_text(src, encoding="utf-8")
+            real_diff = "+++ b/mod.py\n@@ -0,0 +1,8 @@\n" + "".join(f"+{ln}\n" for ln in src.splitlines())
+            ast_hits = check_python_utf8_in_diff(real_diff, repo_root=tmp)
+            self.assertEqual(len(ast_hits), 1, f"AST check should flag only real open() call, got: {ast_hits}")
+            self.assertIn('open("real.txt", "r")', ast_hits[0]["snippet"])
+
+    def test_reg_05_pr1_agents_rules_allowed_and_env_development_blocked(self) -> None:
+        paths = [
+            ".agents/rules/core.md",
+            ".agents/skills/commit/SKILL.md",
+            ".agents/hooks/hooks.json",
+            ".agents/tmp/run.log",
+            ".env.development",
+            ".env.staging",
+            ".env.example",
+            ".qa/shot.png",
+        ]
+        bad = forbidden_paths(paths)
+        self.assertNotIn(".agents/rules/core.md", bad)
+        self.assertNotIn(".agents/skills/commit/SKILL.md", bad)
+        self.assertNotIn(".agents/hooks/hooks.json", bad)
+        self.assertNotIn(".env.example", bad)
+        self.assertIn(".agents/tmp/run.log", bad)
+        self.assertIn(".env.development", bad)
+        self.assertIn(".env.staging", bad)
+        self.assertIn(".qa/shot.png", bad)
+
+    def test_reg_06_pr1_pre_push_new_branch_and_unset_git_identity(self) -> None:
+        # Unset identity must report mismatch cleanly without crashing.
+        self.assertIsNotNone(identity_mismatch(None, "Owner Dev <owner@users.noreply.github.com>"))
+        self.assertIsNone(identity_mismatch("Owner Dev <owner@users.noreply.github.com> 1700000000 +0000", "Owner Dev <owner@users.noreply.github.com>"))
+
+        # Brand-new branch must NOT scan historical commits already on origin/main.
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp, author="Historical Author", email="hist@users.noreply.github.com")
+            # Commit containing a synthetic leak already pushed to origin/main.
+            Path(tmp, "old.txt").write_text(f"legacy path {SYN_WIN_USER}\n", encoding="utf-8")
+            _git(tmp, "add", "old.txt")
+            _git(tmp, "commit", "-qm", "old historical commit")
+            sha_main = _git(tmp, "rev-parse", "HEAD").stdout.strip()
+            _git(tmp, "update-ref", "refs/remotes/origin/main", sha_main)
+
+            # New feature branch with clean commit by configured owner.
+            _git(tmp, "config", "user.name", "Owner Dev")
+            _git(tmp, "config", "user.email", "owner@users.noreply.github.com")
+            _git(tmp, "checkout", "-qb", "feat/clean")
+            Path(tmp, "new.txt").write_text("clean line\n", encoding="utf-8")
+            _git(tmp, "add", "new.txt")
+            _git(tmp, "commit", "-qm", "clean feat")
+            sha_feat = _git(tmp, "rev-parse", "HEAD").stdout.strip()
+
+            stdin_line = f"refs/heads/feat/clean {sha_feat} refs/heads/feat/clean {'0' * 40}\n"
+            fails = run_pre_push(
+                stdin_line,
+                repo_root=tmp,
+                env={"PAWSTACK_COMMIT_IDENTITY": "Owner Dev <owner@users.noreply.github.com>"},
+                run_ci_local=False,
+            )
+            self.assertEqual(fails, [], f"New branch should skip historical remote commits: {fails}")
+
+    # ---------- PR #2 (5 regressions) ----------
+
+    def test_reg_07_pr2_tokenized_no_raw_regex_false_positives_or_manifest_bypass(self) -> None:
+        ctx = GitContext(cwd=tempfile.gettempdir(), worktree_count=lambda: 2)
+        # Quoted `git stash` must NOT trigger multi-worktree stash deny.
+        self.assertEqual(check_git_command('echo "git stash"', ctx).decision, Decision.ALLOW)
+        # Actual `git stash` with 2 worktrees MUST deny.
+        self.assertEqual(check_git_command("git stash push -m wip", ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("git stash list", ctx).decision, Decision.ALLOW)
+        # `*manifest*` glob MUST NOT bypass bulk-delete manifest check!
+        v_bypass = check_destructive("rm -rf src/*manifest*", platform="posix")
+        self.assertEqual(v_bypass.decision, Decision.ASK)
+
+    def test_reg_08_pr2_malformed_regex_fails_open_per_line(self) -> None:
+        terms = parse_terms("re:[unclosed-bracket\nsecret-codename\n")
+        self.assertEqual(len(terms), 1)
+        self.assertEqual(terms[0][0], "private term")
+
+    def test_reg_09_pr2_post_edit_e13_checks_write_and_multiedit_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "config.ts"
+            f.write_text("export const x = 1;\n", encoding="utf-8")
+            v_write = check_post_tool("Write", {"file_path": str(f), "content": "export const maxSize = 999999;"}, cwd=tmp)
+            self.assertEqual(v_write.decision, Decision.WARN)
+            self.assertIn("gate-edit", v_write.rule_id)
+            v_multi = check_post_tool(
+                "MultiEdit",
+                {"file_path": str(f), "edits": [{"old_string": "retries: 1", "new_string": "retries: 10"}]},
+                cwd=tmp,
+            )
+            self.assertEqual(v_multi.decision, Decision.WARN)
+            self.assertIn("gate-edit", v_multi.rule_id)
+
+    def test_reg_10_pr2_post_edit_ps1_requires_full_3_byte_utf8_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_two_byte = Path(tmp) / "broken.ps1"
+            # Only 2 BOM bytes (EF BB) + non-ASCII -> MUST warn (PR #2 checked only 2 bytes!).
+            p_two_byte.write_bytes(b"\xef\xbbWrite-Host 'caf\xc3\xa9'\n")
+            v_bad = check_post_tool("Write", {"file_path": str(p_two_byte)}, cwd=tmp)
+            self.assertIn("ps1-encoding", v_bad.rule_id)
+
+            p_full_bom = Path(tmp) / "ok.ps1"
+            p_full_bom.write_bytes(b"\xef\xbb\xbfWrite-Host 'caf\xc3\xa9'\n")
+            v_ok = check_post_tool("Write", {"file_path": str(p_full_bom)}, cwd=tmp)
+            self.assertNotIn("ps1-encoding", v_ok.rule_id)
+
+    def test_reg_11_pr2_stop_past_tense_and_gif_spend_licence(self) -> None:
+        # Past-tense retrospective must NOT trigger unarmed wait block.
+        v_past = check_stop({"last_assistant_message": "We were still running the old script yesterday, so I fixed it."})
+        self.assertEqual(v_past.decision, Decision.ALLOW)
+        # GIF send denied, MP4 allowed.
+        actx = AgentContext(cwd=tempfile.gettempdir())
+        self.assertEqual(check_mcp_and_media("SendUserFile", {"files": ["demo.gif"]}, actx).decision, Decision.DENY)
+        self.assertEqual(check_mcp_and_media("SendUserFile", {"files": ["demo.mp4"]}, actx).decision, Decision.ALLOW)
+        # Paid MCP call denied without spend ledger, warns under cap, denies at cap.
+        with tempfile.TemporaryDirectory() as tmp:
+            actx2 = AgentContext(cwd=tmp)
+            self.assertEqual(check_mcp_and_media("mcp__studio__creative_generate_video", {}, actx2).decision, Decision.DENY)
+            (Path(tmp) / ".pawstack").mkdir()
+            (Path(tmp) / ".pawstack" / "spend.json").write_text(json.dumps({"cap": 300, "spent": 100}), encoding="utf-8")
+            self.assertEqual(check_mcp_and_media("mcp__studio__creative_generate_video", {}, actx2).decision, Decision.WARN)
+            (Path(tmp) / ".pawstack" / "spend.json").write_text(json.dumps({"cap": 300, "spent": 300}), encoding="utf-8")
+            self.assertEqual(check_mcp_and_media("mcp__studio__creative_generate_video", {}, actx2).decision, Decision.DENY)
+        # Licence auto-accept denied; tag/npm publish asks.
+        gctx = GitContext(cwd=tempfile.gettempdir())
+        self.assertEqual(check_git_command("winget install Foo --accept-package-agreements", gctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("npm publish --access public", gctx).decision, Decision.ASK)
+
+    # ---------- PR #3 (6 regressions) ----------
+
+    def test_reg_12_pr3_protect_rule_files_case_insensitive_windows(self) -> None:
+        v = check_rule_write({"path": "soul.md", "cwd": "C:/repo", "approved": False}, platform="win32")
+        self.assertEqual(v.decision, Decision.DENY)
+        v2 = check_rule_write({"file_path": "claude.md", "cwd": "C:/repo", "approved": False}, platform="win32")
+        self.assertEqual(v2.decision, Decision.DENY)
+        v_ok = check_rule_write({"path": "soul.md", "cwd": "C:/repo", "approved": True}, platform="win32")
+        self.assertEqual(v_ok.decision, Decision.ALLOW)
+
+    def test_reg_13_pr3_protect_rule_files_nested_and_home_paths(self) -> None:
+        self.assertEqual(check_rule_write({"path": "sub/CLAUDE.md", "cwd": "/repo"}).decision, Decision.DENY)
+        self.assertEqual(check_rule_write({"path": "~/.hermes/SOUL.md", "cwd": "/repo"}).decision, Decision.DENY)
+        self.assertEqual(check_rule_write({"path": "packages/app/contracts/ask-ladder.md", "cwd": "/repo"}).decision, Decision.DENY)
+        self.assertEqual(check_rule_write({"path": "src/app.py", "cwd": "/repo"}).decision, Decision.ALLOW)
+
+    def test_reg_14_pr3_run_receipt_allows_empty_artifact_hash(self) -> None:
+        base = {
+            "head_sha": "abc1234",
+            "command": "python -B -m unittest",
+            "exit_code": 0,
+            "status": "done",
+            "timestamp": "2026-12-10T12:00:00Z",
+            "tests_run": 12,
+            "artifact_hash": "",
+        }
+        self.assertEqual(validate_run_receipt(base).decision, Decision.ALLOW)
+        # Valid 64-hex SHA-256 passes.
+        self.assertEqual(validate_run_receipt({**base, "artifact_hash": "a" * 64}).decision, Decision.ALLOW)
+        # Malformed non-empty hash denied.
+        self.assertEqual(validate_run_receipt({**base, "artifact_hash": "not-a-sha"}).decision, Decision.DENY)
+        # PL-2 zero-run-green denied.
+        self.assertEqual(validate_run_receipt({**base, "tests_run": 0}).decision, Decision.DENY)
+
+    def test_reg_15_pr3_handoff_consistency_no_crash_on_git_rm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            Path(tmp, "HANDOFF.md").write_text("# Handoff\nResume point: step 2\n", encoding="utf-8")
+            _git(tmp, "add", "HANDOFF.md")
+            _git(tmp, "commit", "-qm", "add handoff")
+            _git(tmp, "rm", "-q", "HANDOFF.md")
+            v = check_handoff_consistency(tmp)
+            self.assertEqual(v.decision, Decision.DENY)
+            self.assertEqual(v.rule_id, "E22:handoff-deleted")
+
+    def test_reg_16_pr3_patch_guard_accepts_file_path_and_preserves_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.txt").write_text("hello world\n", encoding="utf-8")
+            # Claude/Qoder style `file_path` + top-level `cwd`.
+            v_ok = guard_patch({"cwd": tmp, "tool_input": {"file_path": "a.txt", "old_string": "hello", "new_string": "hi"}})
+            self.assertEqual(v_ok.decision, Decision.ALLOW)
+            v_stale = guard_patch({"cwd": tmp, "tool_input": {"file_path": "a.txt", "old_string": "missing", "new_string": "hi"}})
+            self.assertEqual(v_stale.decision, Decision.DENY)
+            v_noop = guard_patch({"cwd": tmp, "tool_input": {"file_path": "a.txt", "old_string": "hello", "new_string": "hello"}})
+            self.assertEqual(v_noop.decision, Decision.DENY)
+
+    def test_reg_17_pr3_loop_guard_catches_alternating_cycle_and_uses_tmpdir(self) -> None:
+        with tempfile.TemporaryDirectory() as sdir:
+            repo_dir = Path(sdir) / "repo"
+            repo_dir.mkdir()
+            state_tmp = Path(sdir) / "state"
+            a = {"tool_name": "Read", "cwd": str(repo_dir), "tool_input": {"file_path": "a.txt"}}
+            b = {"tool_name": "read_file", "cwd": str(repo_dir), "tool_input": {"path": "b.txt"}}
+            self.assertEqual(guard_loop(a, session_id="loop1", state_dir=state_tmp).decision, Decision.ALLOW)
+            self.assertEqual(guard_loop(b, session_id="loop1", state_dir=state_tmp).decision, Decision.ALLOW)
+            self.assertEqual(guard_loop(a, session_id="loop1", state_dir=state_tmp).decision, Decision.ALLOW)
+            v4 = guard_loop(b, session_id="loop1", state_dir=state_tmp)
+            self.assertEqual(v4.decision, Decision.DENY)
+            self.assertIn("alternating", v4.reason)
+            # Confirm zero pollution inside repo_dir.
+            self.assertFalse((repo_dir / ".pawstack").exists())
+
+    # ---------- PR #5 (4 regressions) ----------
+
+    def test_reg_18_pr5_fork_pr_target_catches_flagged_push_to_upstream(self) -> None:
+        ctx = GitContext(cwd=tempfile.gettempdir(), has_upstream_remote=lambda: True, upstream_slug=lambda: "orig/repo")
+        self.assertEqual(check_git_command("git push -u upstream feat/x", ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("git push --force-with-lease upstream feat/x", ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("git push -u origin feat/x", ctx).decision, Decision.ALLOW)
+        self.assertEqual(check_git_command('gh pr create --title "feat: x"', ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command('gh pr create --repo myfork/repo --title "feat: x"', ctx).decision, Decision.ALLOW)
+
+    def test_reg_19_pr5_stage_by_name_handles_dash_c_dash_u_and_quoted_commit(self) -> None:
+        ctx = GitContext(cwd=tempfile.gettempdir())
+        self.assertEqual(check_git_command('git commit -m "never run git add -A please"', ctx).decision, Decision.ALLOW)
+        self.assertEqual(check_git_command("git -C sub add -A", ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("git add -u", ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("git add .", ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("git commit -am quick", ctx).decision, Decision.DENY)
+        self.assertEqual(check_git_command("git add src/a.py src/b.py", ctx).decision, Decision.ALLOW)
+
+    def test_reg_20_pr5_edit_reread_clears_only_on_read_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as sdir:
+            edit_p = {"tool_name": "Edit", "cwd": sdir, "tool_input": {"file_path": "x.py"}}
+            bash_p = {"tool_name": "Bash", "cwd": sdir, "tool_input": {"file_path": "x.py"}}
+            read_p = {"tool_name": "Read", "cwd": sdir, "tool_input": {"file_path": "x.py"}}
+            check_edit_reread("PostToolUseFailure", edit_p, session_id="q1", state_dir=sdir)
+            # Non-Read PostToolUse MUST NOT clear pending reread!
+            check_edit_reread("PostToolUse", bash_p, session_id="q1", state_dir=sdir)
+            self.assertEqual(check_edit_reread("PreToolUse", edit_p, session_id="q1", state_dir=sdir).decision, Decision.DENY)
+            # Read PostToolUse clears it cleanly.
+            check_edit_reread("PostToolUse", read_p, session_id="q1", state_dir=sdir)
+            self.assertEqual(check_edit_reread("PreToolUse", edit_p, session_id="q1", state_dir=sdir).decision, Decision.ALLOW)
+
+    def test_reg_21_pr5_session_id_sanitization(self) -> None:
+        bad_sid = "../../etc/passwd:win\\bad*id?"
+        safe = sanitize_session_id(bad_sid)
+        self.assertNotIn("/", safe)
+        self.assertNotIn("\\", safe)
+        self.assertNotIn(":", safe)
+        self.assertNotIn("..", safe)
+        self.assertRegex(safe, r"^[A-Za-z0-9_-]+$")
+
+    # ---------- PR #6 (4 regressions) ----------
+
+    def test_reg_22_pr6_lockfile_check_no_host_node_deadlock(self) -> None:
+        # Valid lockfileVersion 3 regenerated under Node 20 passes even on a Node 24 host!
+        lf_v3 = json.dumps({"name": "app", "lockfileVersion": 3, "packages": {"": {"engines": {"node": ">=20"}}}})
+        self.assertIsNone(check_lockfile_metadata(lf_v3, [20]))
+        # Incompatible lockfileVersion 3 on Node 16 CI is caught cleanly.
+        self.assertIsNotNone(check_lockfile_metadata(lf_v3, [16]))
+
+    def test_reg_23_pr6_stop_non_array_background_tasks_no_crash(self) -> None:
+        # Dict/malformed `background_tasks` must NOT crash or mask `touched_uncommitted`.
+        v_dict = check_stop(
+            {"background_tasks": {"t1": {"description": "watcher", "status": "running"}}},
+            touched_uncommitted=lambda: ["src/a.py"],
+            unpushed_commits=lambda: 1,
+        )
+        self.assertEqual(v_dict.decision, Decision.BLOCK_ONCE)
+        self.assertIn("watcher", v_dict.reason)
+        self.assertIn("src/a.py", v_dict.reason)
+
+        v_weird = check_stop(
+            {"background_tasks": 42},
+            touched_uncommitted=lambda: ["src/b.py"],
+        )
+        self.assertEqual(v_weird.decision, Decision.BLOCK_ONCE)
+        self.assertIn("src/b.py", v_weird.reason)
+
+    def test_reg_24_pr6_legacy_task_tool_and_fanout_over_10(self) -> None:
+        count = [0]
+
+        def bump(n: int) -> int:
+            count[0] += n
+            return count[0]
+
+        ctx = AgentContext(cwd=tempfile.gettempdir(), fanout_limit=10, profile_pins_model=lambda _: False, bump_agents=bump)
+        # Legacy `Task` without model denied.
+        self.assertEqual(check_agent_spawn("Task", {"prompt": "inspect"}, ctx).decision, Decision.DENY)
+        # `fork` allowed without model.
+        self.assertEqual(check_agent_spawn("Agent", {"subagent_type": "fork", "prompt": "x"}, ctx).decision, Decision.ALLOW)
+        # Agents 2..10 allowed; 11th (> 10) asks!
+        for _ in range(9):
+            self.assertEqual(check_agent_spawn("Agent", {"model": "sonnet", "prompt": "x"}, ctx).decision, Decision.ALLOW)
+        v11 = check_agent_spawn("Agent", {"model": "sonnet", "prompt": "x"}, ctx)
+        self.assertEqual(v11.decision, Decision.ASK)
+
+    def test_reg_25_pr6_claude_pretool_warn_additional_context_and_cli_gate_no_sh(self) -> None:
+        # Claude Code shim emits warn-only additionalContext without permissionDecision.
+        code, out = cc_shim.handle_payload(
+            {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "sed -i s/a/b/ app.py"}},
+            event_arg="PreToolUse",
+        )
+        self.assertEqual(code, 0)
+        assert isinstance(out, dict)
+        self.assertIn("additionalContext", out["hookSpecificOutput"])
+        self.assertNotIn("permissionDecision", out["hookSpecificOutput"])
+
+        # Direct python cli_gate.py pre-commit works inside Windows sandbox without sh.exe!
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            Path(tmp, ".env").write_text("SECRET=1\n", encoding="utf-8")
+            _git(tmp, "add", ".env")
+            res = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["pre-commit", "--repo", tmp])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(".env", res.stderr)
+
+    # ---------- PR #7 (4 regressions) ----------
+
+    def test_reg_26_pr7_exact_branch_token_main_fix_not_main(self) -> None:
+        ctx = GitContext(cwd=tempfile.gettempdir(), current_branch=lambda: "main-fix", default_branch=lambda: "main")
+        self.assertEqual(check_git_command("git push --force-with-lease origin main-fix", ctx).decision, Decision.ALLOW)
+        self.assertEqual(check_git_command("git push origin main", ctx).decision, Decision.ASK)
+
+    def test_reg_27_pr7_short_one_line_python_c_with_escape_n_allowed(self) -> None:
+        # Trivial 1-liner with literal `\n` string escape passes; real multi-line script is denied.
+        self.assertEqual(check_shell('python -c "print(\'a\\nb\')"', tool_name="Bash", platform="win32").decision, Decision.ALLOW)
+        self.assertEqual(
+            check_shell("python -c 'import sys\nprint(sys.version)'", tool_name="Bash", platform="win32").decision,
+            Decision.DENY,
+        )
+
+    def test_reg_28_pr7_stop_catches_check_back_in_a_few_minutes(self) -> None:
+        v = check_stop({"last_assistant_message": "I will check back in a few minutes once CI finishes."})
+        self.assertEqual(v.decision, Decision.BLOCK_ONCE)
+        self.assertIn("unarmed-wait-promise", v.rule_id)
+
+    def test_reg_29_pr7_rule_budget_scans_agents_rules_and_actual_shell_allows_bash_and_and(self) -> None:
+        # 1. Rule budget scans `.agents/rules/*.md` AND `~/.gemini/antigravity/*.md`.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            home = Path(tmp) / "home"
+            (root / ".agents" / "rules").mkdir(parents=True)
+            (home / ".gemini" / "antigravity").mkdir(parents=True)
+            (root / ".agents" / "rules" / "big.md").write_text("x" * 26_000, encoding="utf-8")
+            (home / ".gemini" / "antigravity" / "warn.md").write_text("y" * 21_000, encoding="utf-8")
+            hits = scan_rule_budgets(str(root), home_dir=home)
+            paths = {Path(h["path"]).name: h["status"] for h in hits}
+            self.assertEqual(paths.get("big.md"), "over_cap")
+            self.assertEqual(paths.get("warn.md"), "warn")
+
+        # 2. Actual-shell detection: `&&` ALLOWED in Claude Code `Bash` on Windows, DENIED in Antigravity `run_command` (PS 5.1)!
+        self.assertEqual(detect_shell("Bash", host="claude-code", platform="win32"), "bash")
+        self.assertEqual(detect_shell("run_command", host="antigravity", platform="win32"), "ps51")
+        self.assertEqual(check_shell("echo a && echo b", tool_name="Bash", host="claude-code", platform="win32").decision, Decision.ALLOW)
+        self.assertEqual(check_shell("echo a && echo b", tool_name="run_command", host="antigravity", platform="win32").decision, Decision.DENY)
+
+
+class TestShimsAndEndToEndCLI(unittest.TestCase):
+    def test_legal_notice_exemption_and_sql_writes(self) -> None:
+        terms = parse_terms("Lauren Tan\nGarry Tan\nsecret-codename\n")
+        diff_legal = "+++ b/THIRD_PARTY.md\n+Copyright (c) 2026 Lauren Tan\n+Copyright (c) 2026 Garry Tan\n"
+        self.assertEqual(added_line_leaks(diff_legal, DEFAULT_CODE_LEAK_PATTERNS, custom_terms=terms), [])
+        # Hard secret in LICENSE is STILL caught!
+        diff_secret = "+++ b/LICENSE\n+token=ghp_" + "A" * 24 + "\n"
+        self.assertEqual(len(added_line_leaks(diff_secret, DEFAULT_CODE_LEAK_PATTERNS, custom_terms=terms)), 1)
+        # SQL write detection.
+        self.assertIsNone(sql_writes("SELECT * FROM users -- DROP TABLE users"))
+        self.assertEqual(sql_writes("WITH cte AS (SELECT 1) DELETE FROM users"), "DELETE")
+        self.assertEqual(sql_writes("SELECT * INTO backup_t FROM users"), "SELECT INTO")
+
+    def test_claude_code_shim_cli_all_5_events(self) -> None:
+        script = _HOOKS_ROOT / "shims" / "claude_code.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            # PreToolUse deny (PS cmdlet in Bash).
+            r1 = _run_py(
+                script,
+                ["PreToolUse"],
+                json.dumps({"cwd": tmp, "tool_name": "Bash", "tool_input": {"command": "Get-ChildItem -Force"}}),
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(json.loads(r1.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # PreCompact writes ledger & emits summary instructions.
+            r2 = _run_py(script, ["PreCompact"], json.dumps({"cwd": tmp, "session_id": "s_cc", "trigger": "auto"}))
+            self.assertEqual(r2.returncode, 0)
+            self.assertIn("owner ruling", r2.stdout)
+
+            # SessionStart compact re-injects ledger.
+            r3 = _run_py(
+                script,
+                ["SessionStart"],
+                json.dumps({"cwd": tmp, "session_id": "s_cc", "source": "compact"}),
+                env={"PAWSTACK_NO_START_FETCH": "1"},
+            )
+            self.assertEqual(r3.returncode, 0)
+            self.assertIn("Ledger before compaction", json.loads(r3.stdout)["hookSpecificOutput"]["additionalContext"])
+
+    def test_antigravity_shim_cli_events(self) -> None:
+        script = _HOOKS_ROOT / "shims" / "antigravity.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            # PreToolUse deny bare curl on Windows PS 5.1.
+            r1 = _run_py(
+                script,
+                ["PreToolUse"],
+                json.dumps({"cwd": tmp, "toolCall": {"name": "run_command", "args": {"CommandLine": "curl https://example.invalid"}}}),
+                env={"PAWSTACK_SHELL": "ps51"},
+            )
+            self.assertEqual(r1.returncode, 0)
+            self.assertEqual(json.loads(r1.stdout)["decision"], "deny")
+
+            # Stop with transcriptPath claiming wait without schedule call -> continue.
+            tr = Path(tmp) / "transcript.jsonl"
+            tr.write_text(
+                json.dumps({"type": "USER_INPUT", "text": "watch CI"}) + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "text": "I'll check back in 3 minutes."}) + "\n",
+                encoding="utf-8",
+            )
+            r2 = _run_py(script, ["Stop"], json.dumps({"cwd": tmp, "fullyIdle": True, "transcriptPath": str(tr)}))
+            self.assertEqual(r2.returncode, 0)
+            self.assertEqual(json.loads(r2.stdout)["decision"], "continue")
+
+            # SessionStart detects oversized .agents/rules/huge.md via injectSteps.
+            (Path(tmp) / ".agents" / "rules").mkdir(parents=True)
+            (Path(tmp) / ".agents" / "rules" / "huge.md").write_text("z" * 25_000, encoding="utf-8")
+            r3 = _run_py(script, ["SessionStart"], json.dumps({"workspacePaths": [tmp]}))
+            self.assertEqual(r3.returncode, 0)
+            self.assertIn("injectSteps", json.loads(r3.stdout))
+
+    def test_qoder_and_zcode_shims_cli(self) -> None:
+        # Qoder blocks with exit 2 and E11 stderr.
+        rq = _run_py(
+            _HOOKS_ROOT / "shims" / "qoder.py",
+            ["PreToolUse"],
+            json.dumps({"tool_name": "Bash", "tool_input": {"command": "git add -A"}}),
+        )
+        self.assertEqual(rq.returncode, 2)
+        self.assertIn("E13:stage-by-name", rq.stderr)
+        self.assertIn("Fix:", rq.stderr)
+
+        # Qoder UserPromptSubmit short-question & Retry detection.
+        with tempfile.TemporaryDirectory() as sdir:
+            _, out1, _ = qoder_shim.handle_payload({"prompt": "Is CI green?", "session_id": "qp1"}, "UserPromptSubmit", state_dir=sdir)
+            self.assertIsNotNone(out1)
+            self.assertIn("short question", out1["hookSpecificOutput"]["additionalContext"])
+            _, out2, _ = qoder_shim.handle_payload({"prompt": "Is CI green?", "session_id": "qp1"}, "UserPromptSubmit", state_dir=sdir)
+            self.assertIn("Retry", out2["hookSpecificOutput"]["additionalContext"])
+
+        # ZCode shim runs cleanly and honors advisory mode.
+        rz = _run_py(
+            _HOOKS_ROOT / "shims" / "zcode.py",
+            ["PreToolUse"],
+            json.dumps({"tool_name": "Bash", "tool_input": {"command": "git add -A"}}),
+        )
+        self.assertEqual(rz.returncode, 2)
+        self.assertEqual(json.loads(rz.stdout)["decision"], "deny")
+
+    def test_hermes_plugin_in_process_and_register(self) -> None:
+        registered: dict[str, object] = {}
+
+        class _FakeReg:
+            def register_hook(self, name: str, fn: object) -> None:
+                registered[name] = fn
+
+        hermes_plugin.register(_FakeReg())
+        self.assertIn("pre_llm_call", registered)
+        self.assertIn("pre_tool_use", registered)
+        ctx_out = hermes_plugin.pre_llm_call({})
+        self.assertTrue(ctx_out["system_reminders"])
+        res_soul = hermes_plugin.pre_tool_use({"tool_name": "write_file", "tool_input": {"path": "~/.hermes/SOUL.md"}})
+        self.assertFalse(res_soul["allowed"])
+        self.assertIn("E21:protect-rule-files", res_soul["rule_id"])
+
+    def test_cli_gate_subcommands_end_to_end(self) -> None:
+        cli = _HOOKS_ROOT / "shims" / "cli_gate.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            # budget PASS then FAIL over 24 KB.
+            rb_ok = _run_py(cli, ["budget", "--repo", tmp, "--home", tmp])
+            self.assertEqual(rb_ok.returncode, 0)
+            (Path(tmp) / ".agents" / "rules").mkdir(parents=True)
+            (Path(tmp) / ".agents" / "rules" / "big.md").write_text("a" * 25_000, encoding="utf-8")
+            rb_bad = _run_py(cli, ["budget", "--repo", tmp, "--home", tmp])
+            self.assertNotEqual(rb_bad.returncode, 0)
+            (Path(tmp) / ".agents" / "rules" / "big.md").unlink()
+
+            # receipt PASS with artifact_hash: "".
+            rc_file = Path(tmp) / "receipt.json"
+            rc_file.write_text(
+                json.dumps(
+                    {
+                        "head_sha": "1234567",
+                        "command": "pytest",
+                        "exit_code": 0,
+                        "status": "done",
+                        "timestamp": "2026-12-10T00:00:00Z",
+                        "tests_run": 5,
+                        "artifact_hash": "",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(_run_py(cli, ["receipt", str(rc_file)]).returncode, 0)
+
+            # freeze set / show / clear round-trip.
+            f_dir = Path(tmp) / "src"
+            f_dir.mkdir()
+            self.assertEqual(_run_py(cli, ["freeze", "set", str(f_dir), "--repo", tmp, "--session", "fr1"]).returncode, 0)
+            r_show = _run_py(cli, ["freeze", "show", "--repo", tmp, "--session", "fr1"])
+            self.assertIn("src", r_show.stdout)
+            self.assertEqual(_run_py(cli, ["freeze", "clear", "--repo", tmp, "--session", "fr1"]).returncode, 0)
+            self.assertIn("(inactive)", _run_py(cli, ["freeze", "show", "--repo", tmp, "--session", "fr1"]).stdout)
+
+            # pre-pr PASS on clean repo.
+            r_pr = _run_py(cli, ["pre-pr", "--repo", tmp])
+            self.assertEqual(r_pr.returncode, 0, r_pr.stderr)
+
+    def test_installed_hermes_plugin_bundle_layout(self) -> None:
+        """Verifier fix #1: installed `<target>/plugins/pawstack-guard/__init__.py` resolves hooks root cleanly."""
+        import shutil
+
+        plugin_src = _HOOKS_ROOT / "shims" / "hermes_plugin"
+        with tempfile.TemporaryDirectory() as target:
+            t_path = Path(target)
+            # Case A: sibling `<target>/hooks/` next to `<target>/plugins/pawstack-guard/` (no pointer file).
+            shutil.copytree(_HOOKS_ROOT / "core", t_path / "hooks" / "core")
+            shutil.copytree(_HOOKS_ROOT / "shims", t_path / "hooks" / "shims")
+            inst_plugin = t_path / "plugins" / "pawstack-guard"
+            shutil.copytree(plugin_src, inst_plugin)
+
+            probe = json.dumps({"tool_name": "write_file", "tool_input": {"path": "~/.hermes/SOUL.md"}})
+            r_sib = _run_py(inst_plugin / "__init__.py", ["PreToolUse"], stdin_data=probe, cwd=target)
+            self.assertEqual(r_sib.returncode, 2, f"Expected exit 2 deny, got {r_sib.returncode}: {r_sib.stdout} {r_sib.stderr}")
+            self.assertIn("E21:protect-rule-files", r_sib.stderr)
+
+            # Case B: `pawstack_hooks_root.txt` pointing to an arbitrary external hooks directory.
+            ext_dir = t_path / "custom_hooks_loc"
+            shutil.move(str(t_path / "hooks"), str(ext_dir))
+            (inst_plugin / "pawstack_hooks_root.txt").write_text(str(ext_dir) + "\n", encoding="utf-8")
+            r_ptr = _run_py(inst_plugin / "__init__.py", ["PreToolUse"], stdin_data=probe, cwd=target)
+            self.assertEqual(r_ptr.returncode, 2, f"Expected exit 2 deny via pointer, got {r_ptr.returncode}: {r_ptr.stderr}")
+            self.assertIn("E21:protect-rule-files", r_ptr.stderr)
+
+    def test_repo_run_receipt_template_and_failure_modes(self) -> None:
+        """Verifier fix #2: repo `templates/run-receipt.json` passes `cli_gate.py receipt`; bad test_count/tasks/reviewers fail."""
+        cli = _HOOKS_ROOT / "shims" / "cli_gate.py"
+        tmpl = _HOOKS_ROOT.parent / "templates" / "run-receipt.json"
+        self.assertTrue(tmpl.is_file(), f"Expected template at {tmpl}")
+        res_ok = _run_py(cli, ["receipt", str(tmpl)])
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        data = json.loads(tmpl.read_text(encoding="utf-8"))
+        # PL-2 zero-run-green on `test_count: 0`.
+        self.assertEqual(validate_run_receipt({**data, "test_count": 0}).decision, Decision.DENY)
+        # Non-passing task status.
+        self.assertEqual(
+            validate_run_receipt({**data, "tasks": [{"id": "smoke", "status": "failed"}]}).decision,
+            Decision.DENY,
+        )
+        # Unhealthy reviewer status.
+        self.assertEqual(
+            validate_run_receipt({**data, "reviewers": [{"id": "bot", "status": "runner_failed"}]}).decision,
+            Decision.DENY,
+        )
+
+    def test_cli_gate_pre_push_open_pipe_no_deadlock(self) -> None:
+        """Verifier fix #3: `cli_gate.py pre-push` without `--stdin` must never block on an open non-EOF pipe."""
+        cli = _HOOKS_ROOT / "shims" / "cli_gate.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            _git(tmp, "checkout", "-qb", "feat/open-pipe")
+            proc = subprocess.Popen(
+                [sys.executable, "-B", str(cli), "pre-push", "--repo", tmp, "--no-ci-local"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=_clean_env(),
+                text=True,
+                encoding="utf-8",
+            )
+            try:
+                # Deliberately do NOT close proc.stdin! Must finish promptly without EOF.
+                rc = proc.wait(timeout=8)
+                out = proc.stdout.read() if proc.stdout else ""
+                err = proc.stderr.read() if proc.stderr else ""
+                self.assertEqual(rc, 0, f"pre-push failed on clean feature branch: {out} {err}")
+                self.assertIn("PASS", out)
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

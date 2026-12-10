@@ -1,0 +1,38 @@
+# Compiled harness bundles (regenerated via scripts/build.py)
+dist/
+
+# Python bytecode & test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local pawstack runtime & machine-specific files
+.pawstack/identity
+.pawstack/spend.json
+.pawstack/freeze
+.pawstack/freeze.json
+.pawstack-manifest.json
+
+# Secrets & environment files (allow templates)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*service[-_]account*.json
+*.jks
+*.keystore
+
+# Ephemeral agent & QA scratch (preserve tracked .agents/rules, skills, hooks)
+.work/
+.qa/
+.agents/tmp/
+.agents/scratch/
+.agents/state/
+*.log
+*.err
+
+# OS artifacts
+.DS_Store
+Thumbs.db
