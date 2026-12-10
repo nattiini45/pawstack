@@ -6,7 +6,7 @@ description: "Load before changing a service, config or data on a server or anot
 # Ops change on a box
 1. Read the last ~30 lines of the box's ops log.
 2. Back up what you edit (<file>.bak-<date>-<reason>).
-3. Prove the one fact that makes an irreversible step safe; no proof, no step.
+3. Prove the one fact that makes an irreversible step safe; no proof, no step. Before touching shared machine env vars or connectors, check sibling projects/processes and probe live auth with a read-only call rather than trusting a config or account list.
 4. Change. Read the result back.
 5. Log the change with its rollback right away.
 6. Replay the incident or the check that prompted the change.

@@ -1,0 +1,48 @@
+{
+  "pawstack-guard-git": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./guard-git.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "pawstack-guard-shell": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./guard-shell.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "pawstack-check-wait-promise": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ./check-wait-promise.py",
+        "timeout": 5
+      }
+    ]
+  },
+  "pawstack-check-rule-budget": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python ./check-rule-budget.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

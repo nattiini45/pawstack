@@ -8,7 +8,8 @@ description: "Load before building or changing anything the owner will see or he
 2. New look or sound: two or three cheap variants at real size. He picks. Build that one.
 3. Existing look: capture the "before" from the real build first. No baseline, no before/after.
 4. Build. Open every frame yourself; never send one with a known defect and a note.
-5. Before and after from the real build, on the device he uses. Merge only after he has seen them.
-6. Two failed rounds on one idea: write the idea down and question it before a third.
+5. Iterating on a look: keep a best-so-far snapshot, change one axis per pass, A/B compare against the locked best and the reference, and revert regressions instead of stacking edits in place.
+6. Before and after from the real build, on the device and form factor he uses. Merge only after he has seen them.
+7. Two failed rounds on one idea: write the idea down and question it before a third.
 
 **Reply:** variants shown, his pick (quoted), before/after files, merge state read back.
