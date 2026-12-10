@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-HARNESS_IDS = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode")
+HARNESS_IDS = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode", "hark")
 
 CANONICAL_TOKENS = frozenset({
     "LEAD",
@@ -232,7 +232,7 @@ def effective_tokens(manifest: dict[str, Any], install_root: Path | None) -> dic
     tokens["PATH:quirks"] = f"{root_posix}/{paths['quirks_file']}"
     tokens["PATH:skills"] = f"{root_posix}/{paths['skills_subdir']}"
     tokens["PATH:rules"] = f"{root_posix}/{paths['rules_file']}"
-    py = "python3" if manifest["id"] in ("capy", "hermes") else "python"
+    py = "python3" if manifest["id"] in ("capy", "hermes", "hark") else "python"
     tokens["PRE_PR_GATE"] = f'{py} -B "{root_posix}/hooks/shims/cli_gate.py" pre-pr'
     return tokens
 
@@ -452,7 +452,53 @@ python3 -B "$SCRIPT_DIR/../../scripts/install.py" --host capy --target-dir "$DRI
         )
         out["README-install.md"] = guide.encode("utf-8")
 
+    elif host == "hark":
+        guide = (
+            "# Hark Install & Pre-PR Gate\n\n"
+            "Hark has no pre-tool hook API and opens PRs through its GitHub API tools, which bypass local git hooks.\n\n"
+            "1. Install into the Hark workspace sandbox: `python3 -B scripts/install.py --host hark` "
+            "(default target `/workspace/pawstack`).\n"
+            "2. Register the always-on core as the project skill (one per Hark project, loaded every turn): "
+            "`skill create scope=project` with `project_skill` from `hark-skills.json`.\n"
+            "3. Register each playbook as a Hark custom skill (`skill create` with `name`, `description` <= 160 chars, "
+            "`content`) from `custom_skills` in `hark-skills.json`.\n"
+            "4. Before opening or updating any PR, run in the sandbox:\n"
+            f'   `python3 -B "{hooks_root_ref}/shims/cli_gate.py" pre-pr`\n'
+            "5. Hark's own approval rules (no sends, spends or merges without the owner's yes) sit above pawstack "
+            "and align with the ask ladder.\n"
+        )
+        out["README-install.md"] = guide.encode("utf-8")
+
     return out
+
+
+def render_hark_skill_payload(files: dict[str, bytes], manifest: dict[str, Any], skills: list[str]) -> bytes:
+    """Package the compiled bundle as Hark skill-tool payloads.
+
+    The always-on block becomes the single project skill; each playbook becomes a
+    custom skill (name + description <= 160 chars + markdown content).
+    """
+    paths = manifest["paths"]
+    skills_subdir = paths["skills_subdir"].strip("/")
+    limit = int(manifest["frontmatter"].get("description_limit") or 160)
+    custom: list[dict[str, str]] = []
+    for skill in skills:
+        raw = files[f"{skills_subdir}/{skill}/SKILL.md"].decode("utf-8")
+        fields, _, body = parse_frontmatter(raw, f"hark:{skill}")
+        desc = str(fields["description"])
+        if len(desc) > limit:
+            raise ValueError(f"hark:{skill}: description is {len(desc)} chars (max {limit})")
+        custom.append({"name": str(fields["name"]), "description": desc, "content": body})
+    payload = {
+        "schema_version": 1,
+        "project_skill": {
+            "name": "pawstack",
+            "description": "Always-on pawstack contracts and worker rules for this project.",
+            "content": files[paths["rules_file"]].decode("utf-8"),
+        },
+        "custom_skills": custom,
+    }
+    return (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def build_host_bundle(
@@ -551,6 +597,8 @@ def build_host_bundle(
     # 5. Harness hook config / plugin / bootstrapper
     hooks_root_ref = f"{install_root.resolve().as_posix()}/hooks" if install_root else "./hooks"
     files.update(render_hook_configs(host, hooks_root_ref, root))
+    if host == "hark":
+        files["hark-skills.json"] = render_hark_skill_payload(files, manifest, selected_skills)
 
     # 6. Deterministic build manifest (no volatile timestamps)
     manifest_summary = {

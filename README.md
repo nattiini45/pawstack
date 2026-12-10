@@ -1,6 +1,6 @@
 # pawstack
 
-Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **six harnesses**: **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, and **ZCode**.
+Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **seven harnesses**: **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, and **Hark**.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`.
 
@@ -19,15 +19,15 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 ## Repository layout
 
 - `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E26` + `D2` registry (`core/rules-table.md`), and `core/models.example.md`.
-- `packs.json` & `skills/<name>/SKILL.md` — **37 playbooks across 8 packs**:
-  - **Core Pack (`core`, default on all 6 hosts — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
-  - **General opt-in packs (4 packs — 16 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `eval-blind`, `secret-handling`).
+- `packs.json` & `skills/<name>/SKILL.md` — **38 playbooks across 8 packs**:
+  - **Core Pack (`core`, default on all 7 hosts — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
+  - **General opt-in packs (4 packs — 17 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`, `tear-model-test`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `eval-blind`, `secret-handling`).
   - **Domain & harness opt-in packs (3 packs — 9 skills):**
     - `game-and-media` (all hosts — 2 skills): `media-qa`, `game-headless-qa`.
     - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
     - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py` and `hermes_plugin/`), and `hooks/tests/test_hooks.py`.
-- `adapters/<harness>/` — Declarative `manifest.json` + <= 500 B `quirks.md` for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, and `zcode`.
+- `adapters/<harness>/` — Declarative `manifest.json` + <= 500 B `quirks.md` for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, and `hark`.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
 - `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
 - `dist/` — Gitignored compiled per-harness bundles.
@@ -37,11 +37,11 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 Requires **Python 3.10+** (standard library only; no `npm`, `node`, or `bun` required).
 
 ```sh
-# 1. Compile Core (12 skills) or host-compatible All (37 on hermes, 33 on the other 5 hosts)
+# 1. Compile Core (12 skills) or host-compatible All (38 on hermes, 34 on the other 6 hosts)
 python -B scripts/build.py --host all --pack core
 python -B scripts/build.py --host all --pack all
 
-# 2. Verify determinism, token resolution, and context budgets across all 6 harnesses
+# 2. Verify determinism, token resolution, and context budgets across all 7 harnesses
 python -B scripts/build.py --host all --pack all --check
 python -B scripts/check_budgets.py
 
@@ -49,15 +49,18 @@ python -B scripts/check_budgets.py
 python -B -m unittest discover -s hooks/tests -v
 
 # 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
-python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (33 skills)
+python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (34 skills)
 python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude (12 skills)
-python -B scripts/install.py --host hermes --pack all                       # default: $HERMES_HOME / ~/.hermes (37 skills)
+python -B scripts/install.py --host hermes --pack all                       # default: $HERMES_HOME / ~/.hermes (38 skills)
 python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder (12 skills)
 python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode (12 skills)
 python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Capy.ai drive
+python3 -B scripts/install.py --host hark --pack core                       # default: /workspace/pawstack (Hark sandbox; then register hark-skills.json)
 ```
 
 `--pack` accepts `core`, `all` (automatically filters host-scoped packs so `hermes-ops` installs only on `hermes`), or a comma-separated list (e.g. `--pack core,verify-and-qa,game-and-media`). Requesting an incompatible host-scoped pack fails fast with a clear error.
+
+**Hark:** the always-on core (contracts + `worker.md` + quirks) compiles to `project-skill.md`, registered as the Hark *project skill* (one per Hark project, loaded every turn); each playbook becomes a Hark custom skill. `dist/hark/hark-skills.json` carries both as `skill create` payloads (`name`, `description` <= 160 chars, `content`). Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR; Hark's own approval rules (no sends, spends or merges without the owner's yes) sit above the pack.
 
 Set commit identity per machine or repo via `PAWSTACK_COMMIT_IDENTITY` or `.pawstack/identity` (never hardcode personal names in shared repos).
 

@@ -35,7 +35,7 @@
       ]
     },
     "verify-and-qa": {
-      "description": "App verification harnesses, scientific bug diagnosis, metric hillclimbing, DB migrations, and real-device passes.",
+      "description": "App verification harnesses, scientific bug diagnosis, metric hillclimbing, DB migrations, real-device passes, and Tear model-based tests.",
       "default": false,
       "hosts": null,
       "skills": [
@@ -43,7 +43,8 @@
         "diagnose",
         "hillclimb",
         "db-change",
-        "device-pass"
+        "device-pass",
+        "tear-model-test"
       ]
     },
     "ops-and-platform": {

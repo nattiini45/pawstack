@@ -1,6 +1,6 @@
 # pawstack Hook Engine (`hooks/`)
 
-Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical rules `E2`, `E3`, `E7`, `E9`, and `E11`–`E26` across all 6 target harnesses.
+Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical rules `E2`, `E3`, `E7`, `E9`, and `E11`–`E26` across all 7 target harnesses.
 
 ## 3-Layer Architecture
 

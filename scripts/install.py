@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Idempotent, SHA-256 ledger-tracked installer for pawstack across all 6 harnesses.
+"""Idempotent, SHA-256 ledger-tracked installer for pawstack across all 7 harnesses.
 
 Zero external dependencies (Python 3.10+ stdlib only).
 Features:
@@ -177,6 +177,7 @@ def default_target_dir(host: str) -> Path:
         "qoder": home / ".qoder",
         "zcode": home / ".zcode",
         "capy": home / ".capy" / "pawstack",
+        "hark": Path(os.environ.get("HARK_WORKSPACE", "/workspace")) / "pawstack",
     }
     return mapping[host]
 
@@ -478,7 +479,7 @@ def run_status(target_dir: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Idempotent pawstack installer across all 6 harnesses.")
+    parser = argparse.ArgumentParser(description="Idempotent pawstack installer across all 7 harnesses.")
     parser.add_argument("--host", choices=paw_build.HARNESS_IDS, help="Target harness ID")
     parser.add_argument("--pack", default="core", help="Packs to install: core (default), all, or comma-separated list")
     parser.add_argument("--target-dir", default=None, help="Install destination directory")

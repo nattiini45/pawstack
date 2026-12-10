@@ -799,5 +799,32 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
                     proc.wait(timeout=5)
 
 
+class HarkAdapterBuildTests(unittest.TestCase):
+    """Hark adapter: always-on core -> one project skill, playbooks -> custom skills (<= 160-char descriptions)."""
+
+    def test_hark_bundle_emits_project_skill_and_custom_skill_payloads(self) -> None:
+        repo_root = _HOOKS_ROOT.parent
+        sys.path.insert(0, str(repo_root / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        self.assertIn("hark", paw_build.HARNESS_IDS)
+        bundle = paw_build.build_host_bundle(repo_root, "hark", "all")
+        rules = bundle["project-skill.md"].decode("utf-8")
+        self.assertIn("<!-- PAWSTACK:START -->", rules)
+        self.assertIn("cli_gate.py", rules)
+        self.assertNotRegex(rules, r"\{\{[^{}]+\}\}")
+        payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
+        self.assertEqual(payload["project_skill"]["content"], rules)
+        names = [s["name"] for s in payload["custom_skills"]]
+        self.assertIn("tear-model-test", names)
+        self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
+        for skill in payload["custom_skills"]:
+            self.assertLessEqual(len(skill["description"]), 160, skill["name"])
+            self.assertTrue(skill["content"].strip(), skill["name"])
+            self.assertNotIn("\n---\nname:", skill["content"])
+
+
 if __name__ == "__main__":
     unittest.main()
