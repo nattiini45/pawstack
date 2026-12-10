@@ -5,7 +5,7 @@
   ],
   "packs": {
     "core": {
-      "description": "Default 12 cross-harness engineering playbooks (pickup, hand-off, commit, review, merge, ship, visual, unattended, swarm, ops, cleanup, safety).",
+      "description": "Default 12 cross-harness engineering playbooks for all 7 hosts (pickup, hand-off, commit, review, merge, ship, visual, unattended, swarm, ops, cleanup, safety).",
       "default": true,
       "hosts": null,
       "skills": [

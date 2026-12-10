@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Idempotent, SHA-256 ledger-tracked installer for pawstack across all 6 harnesses.
+"""Idempotent, SHA-256 ledger-tracked installer for pawstack across all 7 harnesses.
 
 Zero external dependencies (Python 3.10+ stdlib only).
 Features:
@@ -177,6 +177,7 @@ def default_target_dir(host: str) -> Path:
         "qoder": home / ".qoder",
         "zcode": home / ".zcode",
         "capy": home / ".capy" / "pawstack",
+        "mcode": Path(os.environ.get("MINIMAX_DATA_DIR", str(home / ".minimax"))) / "plugins" / "pawstack",
     }
     return mapping[host]
 

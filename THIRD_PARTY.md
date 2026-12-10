@@ -94,3 +94,9 @@ SOFTWARE.
 Not taken from gstack: the 2.9 MB / 65-skill catalog, eval-null skills (`/plan-ceo-review`, `/investigate`, `/cso`), bash/Bun/Node setup chain, headless Chromium `browse` daemon, and committed multi-host renders.
 
 Licence note: MIT requires the copyright and permission notices with copies, so both notices are kept verbatim above and referenced — not repeated — in adapted files.
+
+---
+
+## 3. MiniMax Code category icons
+
+`adapters/mcode/assets/icon.png` and `icon-dark.png` are the paired Productivity-category icons from MiniMax Code's built-in Local Plugin Creator asset pool. They are used only as Pawstack's MCode Plugin default/dark icons. MiniMax retains its rights in these assets; Pawstack's MIT licence does not relicense them.

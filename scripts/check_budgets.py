@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce pawstack byte, token, and frontmatter ceilings across all 6 harnesses."""
+"""Enforce pawstack byte, token, and frontmatter ceilings across all 7 harnesses."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def extract_frontmatter_and_body(raw_bytes: bytes) -> tuple[bytes, bytes, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check pawstack compiled bundle budgets across all 6 harnesses.")
+    parser = argparse.ArgumentParser(description="Check pawstack compiled bundle budgets across all 7 harnesses.")
     parser.add_argument("--root", default=None, help="Repository root (default: parent of scripts/)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report instead of Markdown")
     args = parser.parse_args(argv)

@@ -601,6 +601,68 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             self.assertEqual(r3.returncode, 0)
             self.assertIn("Ledger before compaction", json.loads(r3.stdout)["hookSpecificOutput"]["additionalContext"])
 
+    def test_mcode_shim_cli_events(self) -> None:
+        script = _HOOKS_ROOT / "shims" / "mcode.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            plugin_root = Path(tmp) / "plugin-root"
+            plugin_root.mkdir()
+            (plugin_root / "rules.md").write_text("# MCode rules fixture\nFollow the verified path.\n", encoding="utf-8")
+            env = {"MINIMAX_PLUGIN_ROOT": str(plugin_root), "PLUGIN_DATA": str(Path(tmp) / "plugin-data")}
+
+            # Native lowercase MCode tools must reach the existing git guard.
+            r1 = _run_py(script, ["PreToolUse"], json.dumps({"cwd": tmp, "tool_name": "bash", "tool_input": {"command": "git add -A"}}), env=env)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(json.loads(r1.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # MCode PreCompact cannot inject context; it must persist a ledger silently.
+            r2 = _run_py(script, ["PreCompact"], json.dumps({"cwd": tmp, "session_id": "s_mc", "trigger": "auto"}), env=env)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(r2.stdout, "")
+
+            # The next compact SessionStart re-injects both rules and the ledger.
+            r3 = _run_py(script, ["SessionStart"], json.dumps({"cwd": tmp, "session_id": "s_mc", "source": "compact"}), env=env)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            context = json.loads(r3.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Follow the verified path.", context)
+            self.assertIn("Ledger before compaction", context)
+
+            # A Stop continuation must never re-block itself indefinitely.
+            r4 = _run_py(script, ["Stop"], json.dumps({"cwd": tmp, "session_id": "s_mc", "stop_hook_active": True, "last_assistant_message": "I will check back in 3 minutes."}), env=env)
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertEqual(r4.stdout, "")
+
+            # MCode UserPromptSubmit context is top-level, not a hookSpecificOutput envelope.
+            r5 = _run_py(script, ["UserPromptSubmit"], json.dumps({"cwd": tmp, "session_id": "s_mc", "prompt": "Which option?"}), env=env)
+            self.assertEqual(r5.returncode, 0, r5.stderr)
+            prompt_output = json.loads(r5.stdout)
+            self.assertIn("additionalContext", prompt_output)
+            self.assertNotIn("hookSpecificOutput", prompt_output)
+
+    def test_mcode_build_emits_installable_plugin(self) -> None:
+        root = _HOOKS_ROOT.parent
+        result = subprocess.run(
+            [sys.executable, "-B", str(root / "scripts" / "build.py"), "--host", "mcode", "--pack", "all"],
+            cwd=root,
+            env=_clean_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plugin_root = root / "dist" / "mcode"
+        manifest = json.loads((plugin_root / ".minimax-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        hooks = json.loads((plugin_root / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "pawstack")
+        self.assertEqual(len(manifest["skills"]), 33)
+        self.assertEqual(set(hooks["hooks"]), {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"})
+        for rel in manifest["skills"]:
+            self.assertTrue((plugin_root / rel).is_file(), rel)
+        self.assertTrue((plugin_root / manifest["icon"]).is_file())
+        self.assertTrue((plugin_root / manifest["darkIcon"]).is_file())
+
     def test_antigravity_shim_cli_events(self) -> None:
         script = _HOOKS_ROOT / "shims" / "antigravity.py"
         with tempfile.TemporaryDirectory() as tmp:

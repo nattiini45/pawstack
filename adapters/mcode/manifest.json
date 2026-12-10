@@ -1,0 +1,61 @@
+{
+  "id": "mcode",
+  "display_name": "MiniMax Code",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "enforced",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "rules.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/mcode.md",
+    "skills_subdir": "skills",
+    "scratch": "<repo>/.pawstack-tmp/<run>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "keep_fields": [
+      "name",
+      "description"
+    ],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "minimax_plugin",
+    "shim": "mcode.py",
+    "config_file": "hooks/hooks.json",
+    "events": [
+      "SessionStart",
+      "UserPromptSubmit",
+      "PreToolUse",
+      "PostToolUse",
+      "Stop",
+      "PreCompact"
+    ]
+  },
+  "tokens": {
+    "LEAD": "lead agent",
+    "TOOL:ask": "ask_user",
+    "TOOL:shell": "bash",
+    "TOOL:read": "read",
+    "TOOL:edit": "edit",
+    "TOOL:write": "write",
+    "TOOL:spawn": "task",
+    "TOOL:message": "task_append",
+    "TOOL:schedule": "cron",
+    "PATH:worker": "~/.minimax/plugins/pawstack/worker.md",
+    "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
+    "PATH:quirks": "~/.minimax/plugins/pawstack/bindings/mcode.md",
+    "PATH:skills": "~/.minimax/plugins/pawstack/skills",
+    "PATH:rules": "~/.minimax/plugins/pawstack/rules.md",
+    "PRE_PR_GATE": "python -B \"~/.minimax/plugins/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Enforced (MiniMax Code):** Native local Plugin Hooks on SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, and PreCompact; writable state stays in PLUGIN_DATA.",
+    "CAPABILITY:hook_runtime": "Native MiniMax Plugin V1 Hooks (`mcode.py` on 6 events) + `cli_gate.py`; Python 3.10+ required."
+  }
+}

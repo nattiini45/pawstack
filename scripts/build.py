@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-HARNESS_IDS = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode")
+HARNESS_IDS = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode", "mcode")
 
 CANONICAL_TOKENS = frozenset({
     "LEAD",
@@ -301,6 +301,53 @@ def _format_yaml_field(key: str, val: Any) -> list[str]:
     return [f"{key}: {to_yaml_inline_scalar(str(val))}"]
 
 
+def render_mcode_plugin(root: Path, selected_skills: list[str]) -> dict[str, bytes]:
+    """Emit a MiniMax Code Plugin V1 manifest, icons, and native Hook document."""
+    events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact")
+    hook_groups: dict[str, list[dict[str, Any]]] = {}
+    for event in events:
+        timeout = 10 if event in ("SessionStart", "Stop") else 5
+        hook_groups[event] = [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f'python -B "${{PLUGIN_ROOT}}/hooks/shims/mcode.py" {event}',
+                        "commandWindows": f'python -B "${{PLUGIN_ROOT}}\\hooks\\shims\\mcode.py" {event}',
+                        "timeout": timeout,
+                    }
+                ]
+            }
+        ]
+    plugin_manifest = {
+        "schemaVersion": 1,
+        "name": "pawstack",
+        "displayName": "Pawstack",
+        "version": "2.0.0",
+        "description": f"Failure-driven working rules, {len(selected_skills)} on-demand engineering playbooks, and native enforcement hooks for MiniMax Code.",
+        "author": "@nattiini45 (and contributors)",
+        "icon": "icon.png",
+        "darkIcon": "icon-dark.png",
+        "category": "Productivity",
+        "exampleQueries": [
+            "Use Pawstack pickup to resume this repository safely.",
+            "Use Pawstack review to verify this change with evidence.",
+            "Use Pawstack safety-guard to freeze edits to one folder.",
+        ],
+        "apps": [],
+        "mcpServers": [],
+        "skills": [f"skills/{skill}/SKILL.md" for skill in selected_skills],
+        "hooks": ["hooks/hooks.json"],
+    }
+    assets = root / "adapters" / "mcode" / "assets"
+    return {
+        ".minimax-plugin/plugin.json": (json.dumps(plugin_manifest, indent=2) + "\n").encode("utf-8"),
+        "icon.png": (assets / "icon.png").read_bytes(),
+        "icon-dark.png": (assets / "icon-dark.png").read_bytes(),
+        "hooks/hooks.json": (json.dumps({"hooks": hook_groups}, indent=2) + "\n").encode("utf-8"),
+    }
+
+
 def render_hook_configs(
     host: str,
     hooks_root_ref: str,
@@ -551,6 +598,8 @@ def build_host_bundle(
     # 5. Harness hook config / plugin / bootstrapper
     hooks_root_ref = f"{install_root.resolve().as_posix()}/hooks" if install_root else "./hooks"
     files.update(render_hook_configs(host, hooks_root_ref, root))
+    if host == "mcode":
+        files.update(render_mcode_plugin(root, selected_skills))
 
     # 6. Deterministic build manifest (no volatile timestamps)
     manifest_summary = {
