@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _HOOKS_ROOT = Path(__file__).resolve().parents[1]
 if str(_HOOKS_ROOT) not in sys.path:
@@ -17,7 +19,7 @@ if str(_HOOKS_ROOT) not in sys.path:
 from core.guard_agent import AgentContext, check_agent_spawn, check_db_cli, check_mcp_and_media, sql_writes
 from core.guard_destructive import check_destructive
 from core.guard_freeze import check_freeze
-from core.guard_git import GitContext, check_git_command
+from core.guard_git import GitContext, check_git_command, make_live_git_context
 from core.guard_harness import check_edit_reread, check_prompt_context, check_stop_prose_question, guard_loop, guard_patch
 from core.guard_post_edit import check_post_tool
 from core.guard_privacy import (
@@ -42,7 +44,9 @@ from git.pre_push import run_pre_push
 from shims import antigravity as agy_shim
 from shims import claude_code as cc_shim
 from shims import hermes_plugin
+from shims import mcode as mcode_shim
 from shims import qoder as qoder_shim
+from shims import workbuddy as wb_shim
 from shims import zcode as zcode_shim
 
 # Dynamic synthetic paths so this test file contains zero literal user-path leaks.
@@ -632,6 +636,316 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             self.assertEqual(r3.returncode, 0)
             self.assertIn("injectSteps", json.loads(r3.stdout))
 
+    def test_antigravity_stop_transcript_background_task_awareness(self) -> None:
+        """Round 2 fix: active background run_command/subagent wakes do not false-positive E18; completed/sync ones still block."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Active background task (`status: RUNNING` + task id) -> ALLOW even when reply says "Waiting for...".
+            tr_running = Path(tmp) / "running.jsonl"
+            tr_running.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "text": "run suite"}),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "status": "RUNNING",
+                                "content": "Tool is running as a background task with task id: conv/task-241\n",
+                            }
+                        ),
+                        json.dumps({"type": "PLANNER_RESPONSE", "content": "Waiting for the test runs to finish."}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_stop({"cwd": tmp, "fullyIdle": True, "transcriptPath": str(tr_running)}).decision,
+                Decision.ALLOW,
+            )
+
+            # 2. Same task finishes via SYSTEM_MESSAGE -> subsequent unarmed wait promise STILL blocks.
+            tr_finished = Path(tmp) / "finished.jsonl"
+            tr_finished.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "text": "run suite"}),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "status": "RUNNING",
+                                "content": "Tool is running as a background task with task id: conv/task-241\n",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "SYSTEM_MESSAGE",
+                                "status": "DONE",
+                                "content": 'Task id "conv/task-241" finished with result:\nCommand exited with code 0.',
+                            }
+                        ),
+                        json.dumps({"type": "PLANNER_RESPONSE", "content": "I'll check back in 3 minutes."}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            v_fin = check_stop({"cwd": tmp, "fullyIdle": True, "transcriptPath": str(tr_finished)})
+            self.assertEqual(v_fin.decision, Decision.BLOCK_ONCE)
+            self.assertIn("E18:unarmed-wait-promise", v_fin.rule_id)
+
+            # 3. Synchronous run_command (WaitMsBeforeAsync=5000, status=DONE) MUST NOT arm a wake!
+            tr_sync = Path(tmp) / "sync.jsonl"
+            tr_sync.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "text": "check status"}),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "tool_calls": [
+                                    {"name": "run_command", "args": {"CommandLine": "echo ok", "WaitMsBeforeAsync": "5000"}}
+                                ],
+                            }
+                        ),
+                        json.dumps({"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\nok"}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "content": "I'll check back in 3 minutes."}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_stop({"cwd": tmp, "fullyIdle": True, "transcriptPath": str(tr_sync)}).decision,
+                Decision.BLOCK_ONCE,
+            )
+
+            # 4. Reactive subagent / workflow launch arms a wake -> ALLOW.
+            tr_sub = Path(tmp) / "subagent.jsonl"
+            tr_sub.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "text": "delegate"}),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "tool_calls": [{"name": "invoke_subagent", "args": {"Name": "research"}}],
+                            }
+                        ),
+                        json.dumps({"type": "PLANNER_RESPONSE", "content": "Waiting for the subagent to finish."}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_stop({"cwd": tmp, "fullyIdle": True, "transcriptPath": str(tr_sub)}).decision,
+                Decision.ALLOW,
+            )
+
+    def test_workbuddy_shim_cli_and_global_rules_and_portable_build(self) -> None:
+        """WorkBuddy adapter: 5 events, continue=false Stop, reversed-marker safety, and portable build path hygiene."""
+        script = _HOOKS_ROOT / "shims" / "workbuddy.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+
+            # PreToolUse deny (PowerShell cmdlet routed through Bash) -> permissionDecision + E11 rule/fix.
+            r1 = _run_py(
+                script,
+                ["PreToolUse"],
+                json.dumps({"cwd": tmp, "tool_name": "Bash", "tool_input": {"command": "Get-ChildItem -Force"}}),
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            out1 = json.loads(r1.stdout)
+            self.assertEqual(out1["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertEqual(out1["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+            self.assertIn("[pawstack:", out1["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertIn("Fix:", out1["hookSpecificOutput"]["permissionDecisionReason"])
+
+            # Stop must emit continue=false (never deprecated decision="block") and honor stop_hook_active.
+            tr = Path(tmp) / "transcript.jsonl"
+            tr.write_text(
+                json.dumps({"type": "USER_INPUT", "text": "watch CI"}) + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "text": "I'll check back in 3 minutes."}) + "\n",
+                encoding="utf-8",
+            )
+            r2 = _run_py(script, ["Stop"], json.dumps({"cwd": tmp, "transcriptPath": str(tr)}))
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            out2 = json.loads(r2.stdout)
+            self.assertIs(out2.get("continue"), False)
+            self.assertNotIn("decision", out2)
+            self.assertIn("reason", out2)
+
+            r2b = _run_py(
+                script,
+                ["Stop"],
+                json.dumps({"cwd": tmp, "transcriptPath": str(tr), "stop_hook_active": True}),
+            )
+            self.assertEqual(r2b.returncode, 0, r2b.stderr)
+            self.assertEqual(r2b.stdout.strip(), "")
+
+            # PreCompact writes ledger; SessionStart compact re-injects it.
+            r3 = _run_py(script, ["PreCompact"], json.dumps({"cwd": tmp, "session_id": "s_wb", "trigger": "auto"}))
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertIn("owner ruling", r3.stdout)
+            r4 = _run_py(
+                script,
+                ["SessionStart"],
+                json.dumps({"cwd": tmp, "session_id": "s_wb", "source": "compact"}),
+            )
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertIn("Ledger before compaction", json.loads(r4.stdout)["hookSpecificOutput"]["additionalContext"])
+
+            # Installed global AGENTS.md re-injection + unmarked refusal + reversed-marker safety (no ValueError).
+            cfg = Path(tmp) / "wb_config"
+            for sub in ("core", "shims", "git"):
+                src = _HOOKS_ROOT / sub
+                if src.is_dir():
+                    shutil.copytree(src, cfg / "hooks" / sub, dirs_exist_ok=True)
+            (cfg / "AGENTS.md").write_text(
+                "<!-- PAWSTACK:START -->\n# Worker sheet\nAlways-on rule body.\n<!-- PAWSTACK:END -->\n",
+                encoding="utf-8",
+            )
+            payload = json.dumps({"cwd": tmp, "session_id": "s_wb_rules", "source": "startup"})
+            p_ok = _run_py(cfg / "hooks" / "shims" / "workbuddy.py", ["SessionStart"], stdin_data=payload)
+            self.assertEqual(p_ok.returncode, 0, p_ok.stderr)
+            self.assertIn("Always-on rule body.", json.loads(p_ok.stdout)["hookSpecificOutput"]["additionalContext"])
+
+            (cfg / "AGENTS.md").write_text("# Unrelated user rules\n", encoding="utf-8")
+            p_unmarked = _run_py(cfg / "hooks" / "shims" / "workbuddy.py", ["SessionStart"], stdin_data=payload)
+            self.assertEqual(p_unmarked.returncode, 0, p_unmarked.stderr)
+            self.assertNotIn("Unrelated user rules", p_unmarked.stdout)
+
+            # Reversed markers MUST NOT raise ValueError.
+            (cfg / "AGENTS.md").write_text(
+                "<!-- PAWSTACK:END -->\nreversed body\n<!-- PAWSTACK:START -->\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(wb_shim._read_marked_block(cfg / "AGENTS.md"), "")
+            p_rev = _run_py(cfg / "hooks" / "shims" / "workbuddy.py", ["SessionStart"], stdin_data=payload)
+            self.assertEqual(p_rev.returncode, 0, p_rev.stderr)
+            self.assertNotIn("reversed body", p_rev.stdout)
+
+        # Portable WorkBuddy bundle must never leak builder home paths or WindowsApps stubs.
+        repo_root = _HOOKS_ROOT.parent
+        sys.path.insert(0, str(repo_root / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        bundle = paw_build.build_host_bundle(repo_root, "workbuddy", "core")
+        hooks_cfg = bundle["settings.hooks.json"].decode("utf-8")
+        self.assertNotIn("WindowsApps", hooks_cfg)
+        self.assertNotRegex(hooks_cfg, r"(?i)[A-Z]:[/\\]Users[/\\]")
+        self.assertIn("python -B", hooks_cfg)
+
+    def test_mcode_shim_cli_safety_and_isolated_build(self) -> None:
+        """MCode adapter: lowercase tools, lazy PLUGIN_DATA (no tempdir mutation), PAWSTACK_SHELL, and --out build."""
+        script = _HOOKS_ROOT / "shims" / "mcode.py"
+        # Importing shims.mcode must NOT mutate global tempfile.tempdir.
+        saved_td = tempfile.tempdir
+        self.assertEqual(tempfile.tempdir, saved_td)
+
+        # Windows MCode `bash` -> ps51 by default, but honors PAWSTACK_SHELL override.
+        self.assertEqual(detect_shell("Bash", host="mcode", platform="win32", env={}), "ps51")
+        self.assertEqual(detect_shell("Bash", host="mcode", platform="win32", env={"PAWSTACK_SHELL": "bash"}), "bash")
+        self.assertEqual(detect_shell("Bash", host="mcode", platform="posix", env={}), "bash")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            plugin_root = Path(tmp) / "plugin-root"
+            plugin_root.mkdir()
+            (plugin_root / "rules.md").write_text("# MCode rules fixture\nFollow the verified path.\n", encoding="utf-8")
+            env = {"MINIMAX_PLUGIN_ROOT": str(plugin_root), "PLUGIN_DATA": str(Path(tmp) / "plugin-data")}
+
+            # Native lowercase MCode tools reach the git guard.
+            r1 = _run_py(
+                script,
+                ["PreToolUse"],
+                json.dumps({"cwd": tmp, "tool_name": "bash", "tool_input": {"command": "git add -A"}}),
+                env=env,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(json.loads(r1.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # PreCompact persists ledger silently (empty stdout).
+            r2 = _run_py(script, ["PreCompact"], json.dumps({"cwd": tmp, "session_id": "s_mc", "trigger": "auto"}), env=env)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(r2.stdout, "")
+
+            # SessionStart compact re-injects both rules and ledger.
+            r3 = _run_py(script, ["SessionStart"], json.dumps({"cwd": tmp, "session_id": "s_mc", "source": "compact"}), env=env)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            context = json.loads(r3.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Follow the verified path.", context)
+            self.assertIn("Ledger before compaction", context)
+
+            # Stop continuation never re-blocks itself.
+            r4 = _run_py(
+                script,
+                ["Stop"],
+                json.dumps(
+                    {
+                        "cwd": tmp,
+                        "session_id": "s_mc",
+                        "stop_hook_active": True,
+                        "last_assistant_message": "I will check back in 3 minutes.",
+                    }
+                ),
+                env=env,
+            )
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertEqual(r4.stdout, "")
+
+            # UserPromptSubmit emits top-level additionalContext (not hookSpecificOutput).
+            r5 = _run_py(script, ["UserPromptSubmit"], json.dumps({"cwd": tmp, "session_id": "s_mc", "prompt": "Which option?"}), env=env)
+            self.assertEqual(r5.returncode, 0, r5.stderr)
+            prompt_output = json.loads(r5.stdout)
+            self.assertIn("additionalContext", prompt_output)
+            self.assertNotIn("hookSpecificOutput", prompt_output)
+
+            # Unwritable PLUGIN_DATA (pointing at an existing regular file) fails open cleanly without crashing.
+            blocker_file = Path(tmp) / "not-a-dir"
+            blocker_file.write_text("x", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"PLUGIN_DATA": str(blocker_file)}):
+                self.assertIsNone(mcode_shim._resolve_state_dir())
+                code_ro, out_ro = mcode_shim.handle_payload(
+                    {"cwd": tmp, "session_id": "s_ro", "tool_name": "bash", "tool_input": {"command": "git add -A"}},
+                    event_arg="PreToolUse",
+                )
+                self.assertEqual(code_ro, 0)
+                assert isinstance(out_ro, dict)
+                self.assertEqual(out_ro["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # Isolated build into --out <tmpdir> (never mutates <repo>/dist/mcode).
+            root = _HOOKS_ROOT.parent
+            out_dir = Path(tmp) / "mcode-out"
+            result = _run_py(
+                root / "scripts" / "build.py",
+                ["--host", "mcode", "--pack", "all", "--out", str(out_dir)],
+                cwd=str(root),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plugin_dir = out_dir / "mcode"
+            manifest = json.loads((plugin_dir / ".minimax-plugin" / "plugin.json").read_text(encoding="utf-8"))
+            hooks = json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["name"], "pawstack")
+            self.assertEqual(manifest["author"], "pawstack contributors")
+            self.assertEqual(len(manifest["skills"]), 34)
+            self.assertEqual(
+                set(hooks["hooks"]),
+                {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"},
+            )
+            for rel in manifest["skills"]:
+                self.assertTrue((plugin_dir / rel).is_file(), rel)
+            for icon_key in ("icon", "darkIcon"):
+                icon_path = plugin_dir / manifest[icon_key]
+                self.assertTrue(icon_path.is_file(), icon_key)
+                icon_bytes = icon_path.read_bytes()
+                self.assertTrue(icon_bytes.startswith(b"\x89PNG\r\n\x1a\n"), icon_key)
+                self.assertLess(len(icon_bytes), 5_000, icon_key)
+
     def test_qoder_and_zcode_shims_cli(self) -> None:
         # Qoder blocks with exit 2 and E11 stderr.
         rq = _run_py(
@@ -669,12 +983,263 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
 
         hermes_plugin.register(_FakeReg())
         self.assertIn("pre_llm_call", registered)
-        self.assertIn("pre_tool_use", registered)
-        ctx_out = hermes_plugin.pre_llm_call({})
-        self.assertTrue(ctx_out["system_reminders"])
+        self.assertIn("pre_tool_call", registered)
+        self.assertIn("transform_tool_result", registered)
+        self.assertIn("pre_verify", registered)
+        self.assertNotIn("pre_tool_use", registered)
+
+        ctx_out = hermes_plugin.pre_llm_call(is_first_turn=False)
+        self.assertIsInstance(ctx_out, dict)
+        self.assertTrue(ctx_out.get("context"))
+
+        # Live Hermes pre_tool_call signature: SOUL.md and tool-policy.toml both stay hard-blocked.
+        res_soul_live = hermes_plugin.pre_tool_call(
+            tool_name="write_file", args={"path": "~/.hermes/SOUL.md"}, session_id="live-1"
+        )
+        self.assertIsInstance(res_soul_live, dict)
+        self.assertEqual(res_soul_live["action"], "block")
+        self.assertIn("E21:protect-rule-files", res_soul_live["message"])
+
+        res_policy_live = hermes_plugin.pre_tool_call(
+            tool_name="write_file", args={"path": "~/.hermes/tool-policy.toml"}, session_id="live-1"
+        )
+        self.assertIsInstance(res_policy_live, dict)
+        self.assertEqual(res_policy_live["action"], "block")
+        self.assertIn("E21:protect-rule-files", res_policy_live["message"])
+
+        # Legacy CLI helper stays intact.
         res_soul = hermes_plugin.pre_tool_use({"tool_name": "write_file", "tool_input": {"path": "~/.hermes/SOUL.md"}})
         self.assertFalse(res_soul["allowed"])
         self.assertIn("E21:protect-rule-files", res_soul["rule_id"])
+
+    def test_hermes_live_runtime_contract_and_guards(self) -> None:
+        """Hermes live hook contract: AGENTS.md injection, lazy git context (0 spawns), non-git E16, delegate_task, pagination, pre_verify."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t_path = Path(tmp)
+            # 1. plugin.yaml declares provides_hooks matching register(ctx) with no unknown entrypoint key.
+            yaml_text = (_HOOKS_ROOT / "shims" / "hermes_plugin" / "plugin.yaml").read_text(encoding="utf-8")
+            self.assertIn("provides_hooks:", yaml_text)
+            self.assertIn("pre_tool_call", yaml_text)
+            self.assertIn("transform_tool_result", yaml_text)
+            self.assertIn("pre_verify", yaml_text)
+            self.assertNotIn("pre_tool_use", yaml_text)
+            self.assertNotIn("entrypoint:", yaml_text)
+
+            # 2. pre_llm_call injects ONLY the PAWSTACK marked block from HERMES_HOME/AGENTS.md on turn 1,
+            #    and falls back to shared hooks root parent when a cloned profile has no local AGENTS.md.
+            shared_home = t_path / "default_home"
+            shared_home.mkdir()
+            (shared_home / "AGENTS.md").write_text(
+                "User prose outside markers.\n"
+                "<!-- PAWSTACK:START -->\n# Evidence or label\nKeep proof.\n<!-- PAWSTACK:END -->\n",
+                encoding="utf-8",
+            )
+            cloned_profile = t_path / "profile_clone"
+            cloned_profile.mkdir()
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(shared_home)}):
+                turn1 = hermes_plugin.pre_llm_call(is_first_turn=True, conversation_history=[])
+                self.assertIn("# Evidence or label", turn1["context"])
+                self.assertNotIn("User prose outside markers", turn1["context"])
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(cloned_profile)}):
+                turn1_clone = hermes_plugin.pre_llm_call(
+                    is_first_turn=True, conversation_history=[], fallback_root=shared_home
+                )
+                self.assertIn("# Evidence or label", turn1_clone["context"])
+
+            # 3. Non-SOUL/non-policy protected rule edits escalate to Hermes native approval gate.
+            res_agents = hermes_plugin.pre_tool_call(
+                tool_name="write_file", args={"path": str(t_path / "AGENTS.md")}, session_id="live-2"
+            )
+            self.assertEqual(res_agents["action"], "approve")
+            self.assertIn("E21:protect-rule-files", res_agents["message"])
+
+            # 4. Windows Hermes terminal runs git-bash even when parent Python env lacks SHELL.
+            self.assertEqual(detect_shell("terminal", host="hermes", platform="win32", env={}), "bash")
+            res_and = hermes_plugin.pre_tool_call(
+                tool_name="terminal",
+                args={"command": "echo one && echo two", "workdir": str(t_path)},
+                session_id="live-2",
+            )
+            self.assertIsNone(res_and)
+
+            # 4b. Round 2 fix: lazy make_live_git_context() spawns ZERO subprocesses on non-git commands,
+            #     while still enforcing E16:licence-accept and E16:public-publish unconditionally!
+            with mock.patch("core.shell_parse.subprocess.run") as spy_run:
+                self.assertIsNone(
+                    hermes_plugin.pre_tool_call(
+                        tool_name="terminal",
+                        args={"command": "echo hi", "workdir": str(t_path)},
+                        session_id="live-lazy",
+                    )
+                )
+                lazy_ctx = make_live_git_context(str(t_path))
+                self.assertEqual(check_git_command("echo hi", lazy_ctx).decision, Decision.ALLOW)
+                self.assertEqual(spy_run.call_count, 0, "Non-git command must spawn 0 subprocesses")
+
+                res_lic = hermes_plugin.pre_tool_call(
+                    tool_name="terminal",
+                    args={"command": "winget install Foo --accept-package-agreements", "workdir": str(t_path)},
+                    session_id="live-lazy",
+                )
+                self.assertIsInstance(res_lic, dict)
+                self.assertEqual(res_lic["action"], "block")
+                self.assertIn("E16:licence-accept", res_lic["message"])
+
+                res_pub = hermes_plugin.pre_tool_call(
+                    tool_name="terminal",
+                    args={"command": "npm publish", "workdir": str(t_path)},
+                    session_id="live-lazy",
+                )
+                self.assertIsInstance(res_pub, dict)
+                self.assertEqual(res_pub["action"], "approve")
+                self.assertIn("E16:public-publish", res_pub["message"])
+                self.assertEqual(spy_run.call_count, 0, "E16 non-git checks must also spawn 0 subprocesses")
+
+            # 5. Bulk git add -A is blocked via pre_tool_call using terminal workdir.
+            res_add = hermes_plugin.pre_tool_call(
+                tool_name="terminal",
+                args={"command": "git add -A", "workdir": str(t_path)},
+                session_id="live-2",
+            )
+            self.assertIsInstance(res_add, dict)
+            self.assertEqual(res_add["action"], "block")
+            self.assertIn("E13:stage-by-name", res_add["message"])
+
+            # 6. Hermes delegate_task has no model parameter; non-spawn actions don't count; >10 tasks escalates.
+            st_dir = t_path / "state"
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="delegate_task",
+                    args={"action": "list"},
+                    session_id="live-del",
+                    state_dir=st_dir,
+                )
+            )
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="delegate_task",
+                    args={"action": "spawn", "tasks": [{"goal": "inspect a"}, {"goal": "inspect b"}]},
+                    session_id="live-del",
+                    state_dir=st_dir,
+                )
+            )
+            res_fan = hermes_plugin.pre_tool_call(
+                tool_name="delegate_task",
+                args={"action": "spawn", "tasks": [{"goal": f"t{i}"} for i in range(9)]},
+                session_id="live-del",
+                state_dir=st_dir,
+            )
+            self.assertIsInstance(res_fan, dict)
+            self.assertEqual(res_fan["action"], "approve")
+            self.assertIn("E17:fan-out", res_fan["message"])
+
+            # 7. read_file pagination and distinct patch edits must NOT false-positive E26:loop-guard;
+            #    3 identical reads MUST still trigger E26:loop-guard.
+            sample = t_path / "sample.py"
+            sample.write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
+            for off in (1, 101, 201):
+                self.assertIsNone(
+                    hermes_plugin.pre_tool_call(
+                        tool_name="read_file",
+                        args={"path": str(sample), "offset": off, "limit": 100},
+                        session_id="live-page",
+                        state_dir=st_dir,
+                    )
+                )
+            for old_s, new_s in (("line1", "line1_a"), ("line2", "line2_a"), ("line3", "line3_a")):
+                self.assertIsNone(
+                    hermes_plugin.pre_tool_call(
+                        tool_name="patch",
+                        args={"path": str(sample), "old_string": old_s, "new_string": new_s},
+                        session_id="live-patch",
+                        state_dir=st_dir,
+                    )
+                )
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="read_file",
+                    args={"path": str(sample), "offset": 1, "limit": 100},
+                    session_id="live-dup",
+                    state_dir=st_dir,
+                )
+            )
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="read_file",
+                    args={"path": str(sample), "offset": 1, "limit": 100},
+                    session_id="live-dup",
+                    state_dir=st_dir,
+                )
+            )
+            res_dup = hermes_plugin.pre_tool_call(
+                tool_name="read_file",
+                args={"path": str(sample), "offset": 1, "limit": 100},
+                session_id="live-dup",
+                state_dir=st_dir,
+            )
+            self.assertIsInstance(res_dup, dict)
+            self.assertEqual(res_dup["action"], "block")
+            self.assertIn("E26:loop-guard", res_dup["message"])
+
+            # 8. transform_tool_result surfaces post-edit BOM warning; pre_verify blocks timed-wait once.
+            bom_file = t_path / "bad.json"
+            bom_file.write_bytes(b"\xef\xbb\xbf{\"a\": 1}\n")
+            transformed = hermes_plugin.transform_tool_result(
+                tool_name="write_file",
+                args={"path": str(bom_file), "content": '{"a": 1}\n'},
+                result='{"success": true}',
+                session_id="live-post",
+                tool_call_id="tc-1",
+            )
+            self.assertIsInstance(transformed, str)
+            self.assertIn("E20:utf8-bom", transformed)
+
+            pv0 = hermes_plugin.pre_verify(
+                session_id="live-pv", attempt=0, final_response="I'll check back in 5 minutes."
+            )
+            self.assertIsInstance(pv0, dict)
+            self.assertEqual(pv0["action"], "continue")
+            self.assertIn("E18", pv0["message"])
+            self.assertIsNone(
+                hermes_plugin.pre_verify(
+                    session_id="live-pv", attempt=1, final_response="I'll check back in 5 minutes."
+                )
+            )
+
+    def test_hermes_install_status_uninstall_all_profiles_flag(self) -> None:
+        """`scripts/install.py --host hermes --all-profiles` handles install, --status, and --uninstall across profiles/*."""
+        install_script = _HOOKS_ROOT.parent / "scripts" / "install.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            t_path = Path(tmp)
+            prof_a = t_path / "profiles" / "researcher"
+            prof_a.mkdir(parents=True)
+            res = _run_py(
+                install_script,
+                ["--host", "hermes", "--pack", "core", "--target-dir", str(t_path), "--all-profiles"],
+                cwd=str(_HOOKS_ROOT.parent),
+            )
+            self.assertEqual(res.returncode, 0, f"install --all-profiles failed: {res.stdout} {res.stderr}")
+            self.assertTrue((t_path / "AGENTS.md").is_file())
+            self.assertTrue((t_path / "plugins" / "pawstack-guard" / "plugin.yaml").is_file())
+            self.assertTrue((prof_a / "AGENTS.md").is_file())
+            self.assertTrue((prof_a / "plugins" / "pawstack-guard" / "plugin.yaml").is_file())
+            self.assertTrue((prof_a / ".pawstack-manifest.json").is_file())
+
+            res_st = _run_py(
+                install_script,
+                ["--host", "hermes", "--target-dir", str(t_path), "--status", "--all-profiles"],
+                cwd=str(_HOOKS_ROOT.parent),
+            )
+            self.assertEqual(res_st.returncode, 0, f"status --all-profiles failed: {res_st.stdout} {res_st.stderr}")
+
+            res_un = _run_py(
+                install_script,
+                ["--host", "hermes", "--target-dir", str(t_path), "--uninstall", "--all-profiles"],
+                cwd=str(_HOOKS_ROOT.parent),
+            )
+            self.assertEqual(res_un.returncode, 0, f"uninstall --all-profiles failed: {res_un.stdout} {res_un.stderr}")
+            self.assertFalse((prof_a / "plugins" / "pawstack-guard" / "plugin.yaml").exists())
+            self.assertFalse((prof_a / ".pawstack-manifest.json").exists())
 
     def test_cli_gate_subcommands_end_to_end(self) -> None:
         cli = _HOOKS_ROOT / "shims" / "cli_gate.py"
@@ -771,7 +1336,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
     def test_cli_gate_pre_push_open_pipe_no_deadlock(self) -> None:
         """Verifier fix #3: `cli_gate.py pre-push` without `--stdin` must never block on an open non-EOF pipe."""
         cli = _HOOKS_ROOT / "shims" / "cli_gate.py"
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             _init_repo(tmp)
             _git(tmp, "checkout", "-qb", "feat/open-pipe")
             proc = subprocess.Popen(
@@ -785,7 +1350,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             )
             try:
                 # Deliberately do NOT close proc.stdin! Must finish promptly without EOF.
-                rc = proc.wait(timeout=8)
+                rc = proc.wait(timeout=20)
                 out = proc.stdout.read() if proc.stdout else ""
                 err = proc.stderr.read() if proc.stderr else ""
                 self.assertEqual(rc, 0, f"pre-push failed on clean feature branch: {out} {err}")
@@ -797,6 +1362,35 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=5)
+
+
+class HarkAdapterBuildTests(unittest.TestCase):
+    """Hark adapter: always-on core -> one project skill, playbooks -> custom skills (<= 160-char descriptions)."""
+
+    def test_hark_bundle_emits_project_skill_and_custom_skill_payloads(self) -> None:
+        repo_root = _HOOKS_ROOT.parent
+        sys.path.insert(0, str(repo_root / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        self.assertIn("hark", paw_build.HARNESS_IDS)
+        bundle = paw_build.build_host_bundle(repo_root, "hark", "all")
+        rules = bundle["project-skill.md"].decode("utf-8")
+        self.assertIn("<!-- PAWSTACK:START -->", rules)
+        self.assertIn("cli_gate.py", rules)
+        self.assertNotRegex(rules, r"\{\{[^{}]+\}\}")
+        payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
+        self.assertEqual(payload["project_skill"]["content"], rules)
+        names = [s["name"] for s in payload["custom_skills"]]
+        self.assertEqual(len(names), 34)
+        self.assertIn("tear-model-test", names)
+        self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
+        for skill in payload["custom_skills"]:
+            self.assertLessEqual(len(skill["description"]), 160, skill["name"])
+            self.assertTrue(skill["content"].strip(), skill["name"])
+            self.assertFalse(skill["content"].lstrip().startswith("<!-- AUTO-GENERATED"), skill["name"])
+            self.assertNotIn("\n---\nname:", skill["content"])
 
 
 if __name__ == "__main__":

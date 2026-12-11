@@ -34,44 +34,54 @@ from shims.common_io import (
     unpushed_commit_count,
 )
 
-_SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+_SHELL_TOOLS = frozenset({"Bash", "PowerShell", "Shell", "shell"})
 _FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 _FILE_ALL_TOOLS = frozenset({"Read", "Write", "Edit", "MultiEdit", "NotebookEdit"})
 _AGENT_TOOLS = frozenset({"Agent", "Task", "Workflow"})
 
 
-def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, dict[str, Any] | str | None]:
-    hi = HookInput.from_payload(payload, event=event_arg, host="claude-code")
+def handle_payload(
+    payload: dict[str, Any],
+    event_arg: str = "",
+    *,
+    host: str = "claude-code",
+    state_dir: str | Path | None = None,
+) -> tuple[int, dict[str, Any] | str | None]:
+    hi = HookInput.from_payload(payload, event=event_arg, host=host)
     event = hi.event
 
     if event == "PreToolUse":
         verdicts = []
         if hi.tool_name in _FILE_WRITE_TOOLS:
-            verdicts.append(check_freeze(hi.file_path, cwd=hi.cwd, session_id=hi.session_id, platform=hi.platform))
+            verdicts.append(
+                check_freeze(hi.file_path, cwd=hi.cwd, session_id=hi.session_id, state_dir=state_dir, platform=hi.platform)
+            )
             if os.environ.get("PAWSTACK_PROTECT_RULES") == "1" or (Path(hi.cwd) / ".pawstack" / "protect-rules").is_file():
                 verdicts.append(check_rule_write(payload, platform=hi.platform))
         if hi.tool_name in _FILE_ALL_TOOLS:
             verdicts.append(check_file_path_windows(hi.file_path, platform=hi.platform))
-        if hi.tool_name in _SHELL_TOOLS:
+        if hi.tool_name in _SHELL_TOOLS or (not hi.tool_name and hi.command):
             git_ctx = make_live_git_context(hi.cwd, is_subagent=bool(payload.get("agent_id")), platform=hi.platform)
             priv_ctx = PrivacyContext(cwd=hi.cwd, platform=hi.platform)
+            shell_tool = hi.tool_name or "Bash"
             verdicts.append(
                 check_destructive(
-                    hi.command, tool_name=hi.tool_name, host="claude-code", platform=hi.platform, cwd=hi.cwd, headless=hi.headless
+                    hi.command, tool_name=shell_tool, host=host, platform=hi.platform, cwd=hi.cwd, headless=hi.headless
                 )
             )
-            verdicts.append(check_git_command(hi.command, git_ctx, tool_name=hi.tool_name, host="claude-code"))
+            verdicts.append(check_git_command(hi.command, git_ctx, tool_name=shell_tool, host=host))
             verdicts.append(
                 check_shell(
-                    hi.command, tool_name=hi.tool_name, host="claude-code", platform=hi.platform, run_in_background=hi.run_in_background
+                    hi.command, tool_name=shell_tool, host=host, platform=hi.platform, run_in_background=hi.run_in_background
                 )
             )
-            verdicts.append(check_forge_privacy(hi.command, priv_ctx, tool_name=hi.tool_name, host="claude-code"))
-            verdicts.append(check_db_cli(hi.command, tool_name=hi.tool_name, host="claude-code", platform=hi.platform))
+            verdicts.append(check_forge_privacy(hi.command, priv_ctx, tool_name=shell_tool, host=host))
+            verdicts.append(check_db_cli(hi.command, tool_name=shell_tool, host=host, platform=hi.platform))
         agent_ctx = AgentContext(
             cwd=hi.cwd,
             session_id=hi.session_id,
             fanout_limit=int(os.environ.get("PAWSTACK_FANOUT_LIMIT") or 10),
+            state_dir=state_dir,
             platform=hi.platform,
         )
         if hi.tool_name in _AGENT_TOOLS:
@@ -100,7 +110,9 @@ def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, d
 
     if event == "PostToolUse":
         if hi.tool_name in _FILE_WRITE_TOOLS and hi.file_path:
-            record_touched_file(hi.session_id, hi.file_path, hi.cwd, lambda p: host_path(p, platform=hi.platform))
+            record_touched_file(
+                hi.session_id, hi.file_path, hi.cwd, lambda p: host_path(p, platform=hi.platform), state_dir=state_dir
+            )
         v = check_post_tool(hi.tool_name, hi.tool_input, hi.tool_response, cwd=hi.cwd, platform=hi.platform)
         if not v.is_allow:
             return 0, {
@@ -114,7 +126,7 @@ def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, d
     if event == "Stop":
         v = check_stop(
             payload,
-            touched_uncommitted=lambda: touched_uncommitted_files(hi.session_id, hi.cwd),
+            touched_uncommitted=lambda: touched_uncommitted_files(hi.session_id, hi.cwd, state_dir=state_dir),
             unpushed_commits=lambda: unpushed_commit_count(hi.cwd),
         )
         if v.decision == Decision.BLOCK_ONCE:
@@ -122,7 +134,7 @@ def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, d
         return 0, None
 
     if event == "SessionStart":
-        v = build_session_context(payload, cwd=hi.cwd, session_id=hi.session_id, platform=hi.platform)
+        v = build_session_context(payload, cwd=hi.cwd, session_id=hi.session_id, state_dir=state_dir, platform=hi.platform)
         if not v.is_allow:
             return 0, {
                 "hookSpecificOutput": {
@@ -134,7 +146,7 @@ def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, d
 
     if event == "PreCompact":
         _, instructions = write_precompact_ledger(
-            hi.cwd, trigger=str(payload.get("trigger") or "unknown"), session_id=hi.session_id
+            hi.cwd, trigger=str(payload.get("trigger") or "unknown"), session_id=hi.session_id, state_dir=state_dir
         )
         return 0, instructions
 

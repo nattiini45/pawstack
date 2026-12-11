@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce pawstack byte, token, and frontmatter ceilings across all 6 harnesses."""
+"""Enforce pawstack byte, token, and frontmatter ceilings across every configured harness."""
 
 from __future__ import annotations
 
@@ -41,12 +41,13 @@ def extract_frontmatter_and_body(raw_bytes: bytes) -> tuple[bytes, bytes, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check pawstack compiled bundle budgets across all 6 harnesses.")
+    parser = argparse.ArgumentParser(description="Check pawstack compiled bundle budgets across every configured harness.")
     parser.add_argument("--root", default=None, help="Repository root (default: parent of scripts/)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report instead of Markdown")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
+    harness_ids = paw_build.discover_harness_ids(root)
     packs_data = paw_build.load_packs(root)
     core_skills = set(packs_data["packs"]["core"]["skills"])
     all_skills = paw_build.resolve_pack_skills(packs_data, "all")
@@ -66,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     elif raw_core_b > RAW_CORE_TARGET_B:
         warnings.append(f"raw core (contracts + worker.md) = {raw_core_b} B exceeds {RAW_CORE_TARGET_B} B target")
 
-    for host in paw_build.HARNESS_IDS:
+    for host in harness_ids:
         q_bytes = len(paw_build.read_utf8(root / "adapters" / host / "quirks.md").encode("utf-8"))
         if q_bytes > QUIRKS_HARD_B:
             errors.append(f"adapters/{host}/quirks.md = {q_bytes} B exceeds {QUIRKS_HARD_B} B hard cap")
@@ -87,8 +88,9 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     host_rows: list[dict] = []
-    for host in paw_build.HARNESS_IDS:
+    for host in harness_ids:
         manifest, _ = paw_build.load_adapter(root, host)
+        lead_limit = manifest["frontmatter"].get("description_lead_limit")
         host_skills = paw_build.resolve_pack_skills(packs_data, "all", host=host)
         bundle = paw_build.build_host_bundle(root, host, "all")
         rules_rel = manifest["paths"]["rules_file"]
@@ -122,10 +124,10 @@ def main(argv: list[str] | None = None) -> int:
             desc = str(fields.get("description", ""))
             if len(desc) > DESC_MAX_CHARS:
                 errors.append(f"[{host}] {rel} compiled description = {len(desc)} chars > {DESC_MAX_CHARS}")
-            if host == "hermes":
+            if lead_limit:
                 lead = paw_build.description_lead(desc)
-                if len(lead) > HERMES_LEAD_MAX_CHARS:
-                    errors.append(f"[hermes] {rel} lead = {len(lead)} chars > {HERMES_LEAD_MAX_CHARS}")
+                if len(lead) > int(lead_limit):
+                    errors.append(f"[{host}] {rel} lead = {len(lead)} chars > {int(lead_limit)}")
 
         if core_fm_b > CORE_FM_HARD_B:
             errors.append(f"[{host}] Core Pack passive frontmatter = {core_fm_b} B > {CORE_FM_HARD_B} B hard cap")

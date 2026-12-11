@@ -27,7 +27,16 @@
     "mode": "hermes_plugin",
     "shim": "hermes_plugin",
     "config_file": "plugins/pawstack-guard/plugin.yaml",
-    "events": ["pre_llm_call"]
+    "events": ["pre_llm_call", "pre_tool_call", "transform_tool_result", "pre_verify"]
+  },
+  "install": {
+    "default_target": "~/.hermes",
+    "target_env": [
+      {"var": "HERMES_HOME"}
+    ],
+    "python": "python3",
+    "profiles_subdir": "profiles",
+    "post_install_note": "enable the plugin via `hermes plugins enable pawstack-guard` (and `hermes -p <name> plugins enable pawstack-guard` per named profile)"
   },
   "tokens": {
     "LEAD": "lead agent",
@@ -39,12 +48,12 @@
     "TOOL:spawn": "delegate_task",
     "TOOL:message": "send_message",
     "TOOL:schedule": "cronjob",
-    "PATH:worker": "~/.hermes/pawstack/worker.md",
+    "PATH:worker": "~/.hermes/worker.md",
     "PATH:scratch": "/tmp/pawstack-hermes/<run>/",
-    "PATH:quirks": "~/.hermes/pawstack/bindings/hermes.md",
+    "PATH:quirks": "~/.hermes/bindings/hermes.md",
     "PATH:skills": "~/.hermes/skills/pawstack",
     "PATH:rules": "~/.hermes/AGENTS.md",
-    "PRE_PR_GATE": "python3 -B \"~/.hermes/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "PRE_PR_GATE": "python3 -B \"~/.hermes/hooks/shims/cli_gate.py\" pre-pr",
     "CAPABILITY:safety_banner": "> **Safety Enforced (Hermes):** Wired via native `plugins/pawstack-guard` (`pre_llm_call`, patch/loop/rule guards) + per-repo git hooks + `cli_gate.py`.",
     "CAPABILITY:hook_runtime": "Native Python plugin (`plugins/pawstack-guard/__init__.py`) + per-repo git hooks + `cli_gate.py`."
   }

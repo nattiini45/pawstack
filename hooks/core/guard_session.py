@@ -67,7 +67,7 @@ def scan_rule_budgets(
 
 def collect_repo_info(
     cwd: str,
-    fetch: bool = True,
+    fetch: bool | None = None,
     fetch_timeout: float = 8.0,
 ) -> dict[str, Any]:
     top = git_run(cwd, "rev-parse", "--show-toplevel")
@@ -75,8 +75,12 @@ def collect_repo_info(
         return {"repo": False}
 
     no_fetch_file = (Path(top) / ".pawstack" / "no-start-fetch").is_file()
+    if fetch is None:
+        want_fetch = os.environ.get("PAWSTACK_START_FETCH") in ("1", "true", "TRUE", "yes")
+    else:
+        want_fetch = bool(fetch)
     fetched = False
-    if fetch and not no_fetch_file and os.environ.get("PAWSTACK_NO_START_FETCH") not in ("1", "true", "TRUE"):
+    if want_fetch and not no_fetch_file and os.environ.get("PAWSTACK_NO_START_FETCH") not in ("1", "true", "TRUE"):
         fetched = run_cmd(["git", "fetch", "--prune", "--quiet"], cwd=top, timeout=fetch_timeout) is not None
 
     branch = git_run(top, "branch", "--show-current") or ""

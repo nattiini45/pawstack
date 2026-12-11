@@ -29,6 +29,10 @@
     "config_file": null,
     "events": []
   },
+  "install": {
+    "default_target": "~/.zcode",
+    "python": "python"
+  },
   "tokens": {
     "LEAD": "lead agent",
     "TOOL:ask": "ask_user",
@@ -39,12 +43,12 @@
     "TOOL:spawn": "spawn_subagent",
     "TOOL:message": "send_message",
     "TOOL:schedule": "schedule_task",
-    "PATH:worker": "~/.zcode/pawstack/worker.md",
+    "PATH:worker": "~/.zcode/worker.md",
     "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
-    "PATH:quirks": "~/.zcode/pawstack/bindings/zcode.md",
+    "PATH:quirks": "~/.zcode/bindings/zcode.md",
     "PATH:skills": "~/.zcode/skills",
     "PATH:rules": "~/.zcode/AGENTS.md",
-    "PRE_PR_GATE": "python -B \"~/.zcode/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "PRE_PR_GATE": "python -B \"~/.zcode/hooks/shims/cli_gate.py\" pre-pr",
     "CAPABILITY:safety_banner": "> **Safety Advisory (ZCode):** Native harness hooks are advisory-first until ZCode hook API parity is certified. Use per-repo git hooks, `cli_gate.py`, and ZCode built-in guards.",
     "CAPABILITY:hook_runtime": "Advisory-first (`zcode.py` ready slot) + per-repo git hooks + `cli_gate.py` + ZCode native read/write/security guards."
   }

@@ -1,0 +1,64 @@
+{
+  "id": "hark",
+  "display_name": "Hark",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "advisory",
+    "git_hooks_bypassed_by_pr_tool": true
+  },
+  "paths": {
+    "rules_file": "project-skill.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/hark.md",
+    "skills_subdir": "skills",
+    "scratch": "/workspace/work/<run>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "keep_fields": ["name", "description"],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "advisory",
+    "shim": "cli_gate.py",
+    "config_file": null,
+    "events": []
+  },
+  "skill_export": {
+    "file": "hark-skills.json",
+    "project_skill": {"name": "pawstack", "description": "Always-on pawstack contracts and worker rules for this project."}
+  },
+  "install": {
+    "default_target": "/workspace/pawstack",
+    "target_env": [
+      {"var": "HARK_WORKSPACE", "suffix": "pawstack"}
+    ],
+    "python": "python3",
+    "descriptive_tokens": ["PATH:skills", "PATH:rules"],
+    "post_install_note": "register `hark-skills.json` with Hark `skill create` (project skill + custom skills)"
+  },
+  "tokens": {
+    "LEAD": "Hark main agent",
+    "TOOL:ask": "a question to the owner in chat",
+    "TOOL:shell": "shell",
+    "TOOL:read": "read_file",
+    "TOOL:edit": "edit_file",
+    "TOOL:write": "write_file",
+    "TOOL:spawn": "a Hark subagent",
+    "TOOL:message": "a chat send",
+    "TOOL:schedule": "a Hark scheduled task",
+    "PATH:worker": "/workspace/pawstack/worker.md",
+    "PATH:scratch": "/workspace/work/<run>/",
+    "PATH:quirks": "/workspace/pawstack/bindings/hark.md",
+    "PATH:skills": "Hark custom skills",
+    "PATH:rules": "the Hark project skill",
+    "PRE_PR_GATE": "python3 -B \"/workspace/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Advisory (Hark):** Hark has no pre-tool hook API; `/careful` and `/freeze` are advisory here. Run `cli_gate.py pre-pr` in the sandbox before every PR and rely on CI checks.",
+    "CAPABILITY:hook_runtime": "Advisory project-skill rules + mandatory `cli_gate.py pre-pr` in the sandbox (Hark's GitHub API writes bypass local git hooks)."
+  }
+}

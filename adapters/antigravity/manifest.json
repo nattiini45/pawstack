@@ -27,7 +27,18 @@
     "mode": "hooks_json",
     "shim": "antigravity.py",
     "config_file": "hooks.json",
-    "events": ["SessionStart", "PreToolUse", "Stop"]
+    "hook_name": "pawstack",
+    "events": ["SessionStart", "PreToolUse", "Stop"],
+    "wiring": [
+      {"event": "SessionStart", "timeout": 5},
+      {"event": "PreToolUse", "matcher": "run_command|write_file|edit_file", "timeout": 5},
+      {"event": "Stop", "timeout": 10}
+    ]
+  },
+  "install": {
+    "default_target": "~/.gemini/config",
+    "python": "python",
+    "hook_merge": {"file": "hooks.json", "patch": "hooks.json", "style": "named"}
   },
   "tokens": {
     "LEAD": "coordinator",

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Idempotent, SHA-256 ledger-tracked installer for pawstack across all 6 harnesses.
+"""Idempotent, SHA-256 ledger-tracked installer for pawstack across every configured harness.
 
 Zero external dependencies (Python 3.10+ stdlib only).
+Harnesses, default targets and hook-merge styles come from adapters/<id>/manifest.json.
 Features:
 - Marker-bounded AGENTS.md / CLAUDE.md merge (preserves all user text outside markers)
 - Never touches SOUL.md (Hermes) or preferences.yaml (Capy)
@@ -105,11 +106,48 @@ def strip_marked_block(existing: str, path_label: str) -> str | None:
     return None if combined.strip() == "" else combined
 
 
+def _known_hook_shims() -> frozenset[str]:
+    """Python shim file names referenced by any adapter's hooks block (plus historical ones)."""
+    shims = {"antigravity.py", "claude_code.py", "qoder.py", "zcode.py", "workbuddy.py", "mcode.py"}
+    for host in paw_build.discover_harness_ids(paw_build.REPO_ROOT):
+        try:
+            manifest = json.loads(paw_build.read_utf8(paw_build.REPO_ROOT / "adapters" / host / "manifest.json"))
+        except (OSError, ValueError):
+            continue
+        shim = str((manifest.get("hooks") or {}).get("shim") or "")
+        if shim.endswith(".py") and shim != "cli_gate.py":
+            shims.add(shim)
+    return frozenset(shims)
+
+
+_HOOK_SHIMS = _known_hook_shims()
+
+
 def _is_pawstack_hook_entry(entry: Any) -> bool:
     raw = json.dumps(entry)
-    return PAWSTACK_HOOK_TAG in raw and (
-        "antigravity.py" in raw or "claude_code.py" in raw or "qoder.py" in raw or "zcode.py" in raw
-    )
+    return PAWSTACK_HOOK_TAG in raw and any(shim in raw for shim in _HOOK_SHIMS)
+
+
+def _manifest_for(host: str | None, root: Path | None = None) -> dict[str, Any] | None:
+    if not host:
+        return None
+    path = (root or paw_build.REPO_ROOT) / "adapters" / host / "manifest.json"
+    if not path.is_file():
+        return None
+    return json.loads(paw_build.read_utf8(path))
+
+
+def _hook_style(host: str | None) -> str:
+    manifest = _manifest_for(host)
+    hook_merge = ((manifest or {}).get("install") or {}).get("hook_merge") or {}
+    if hook_merge.get("style"):
+        return str(hook_merge["style"])
+    return "named" if host == "antigravity" else "claude"
+
+
+def _dump_json_config(obj: Any) -> bytes:
+    # ensure_ascii=False keeps non-ASCII values in the user's settings readable (no \\uXXXX rewrite).
+    return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def merge_hook_settings(existing_raw: str | None, patch_cfg: dict[str, Any], host: str) -> dict[str, Any]:
@@ -118,8 +156,8 @@ def merge_hook_settings(existing_raw: str | None, patch_cfg: dict[str, Any], hos
     if not isinstance(base, dict):
         raise ValueError(f"Existing hook config for {host} is not a JSON object")
 
-    if host == "antigravity":
-        # Antigravity hooks.json uses top-level named hook keys (e.g. "pawstack": {...}).
+    if _hook_style(host) == "named":
+        # Named style (Antigravity hooks.json): top-level named hook keys (e.g. "pawstack": {...}).
         for hook_name, hook_spec in patch_cfg.items():
             base[hook_name] = hook_spec
         return base
@@ -145,7 +183,7 @@ def strip_hook_settings(existing_raw: str, host: str | None = None) -> dict[str,
     base = json.loads(existing_raw)
     if not isinstance(base, dict):
         return base
-    if host == "antigravity":
+    if _hook_style(host) == "named":
         base.pop("pawstack", None)
         for key in list(base.keys()):
             if _is_pawstack_hook_entry(base[key]):
@@ -168,17 +206,48 @@ def strip_hook_settings(existing_raw: str, host: str | None = None) -> dict[str,
     return base
 
 
+def _expand_target(raw: str) -> Path:
+    return Path(os.path.expanduser(raw))
+
+
 def default_target_dir(host: str) -> Path:
-    home = Path.home()
-    mapping = {
-        "claude-code": home / ".claude",
-        "antigravity": home / ".gemini" / "config",
-        "hermes": Path(os.environ.get("HERMES_HOME", str(home / ".hermes"))),
-        "qoder": home / ".qoder",
-        "zcode": home / ".zcode",
-        "capy": home / ".capy" / "pawstack",
-    }
-    return mapping[host]
+    """Resolve the install target from adapters/<host>/manifest.json `install`.
+
+    Order: the first set `target_env` variable (+ optional suffix), then `default_target`,
+    then the first existing `fallback_targets` entry when the default does not exist.
+    """
+    manifest = _manifest_for(host)
+    if manifest is None:
+        raise ValueError(f"Unknown harness {host!r}: adapters/{host}/manifest.json not found")
+    inst = manifest.get("install") or {}
+    for env_spec in inst.get("target_env", []):
+        val = os.environ.get(str(env_spec.get("var", "")), "").strip()
+        if val:
+            suffix = str(env_spec.get("suffix") or "").strip("/")
+            return Path(val) / suffix if suffix else Path(val)
+    default = _expand_target(str(inst["default_target"]))
+    if not default.exists():
+        for fb in inst.get("fallback_targets", []):
+            fb_path = _expand_target(str(fb))
+            if fb_path.exists():
+                return fb_path
+    return default
+
+
+def profile_dirs(target_dir: Path, host: str | None) -> list[Path]:
+    """Existing per-profile directories under <target>/<install.profiles_subdir>/ (e.g. Hermes profiles)."""
+    manifest = _manifest_for(host)
+    subdir = ((manifest or {}).get("install") or {}).get("profiles_subdir")
+    if not subdir:
+        return []
+    profiles_root = target_dir.resolve() / str(subdir)
+    if not profiles_root.is_dir():
+        return []
+    return [
+        child
+        for child in sorted(profiles_root.iterdir())
+        if child.is_dir() and not child.is_symlink() and not child.name.startswith(".")
+    ]
 
 
 def install_git_hooks(
@@ -275,8 +344,10 @@ def run_install(
 
     # 2. All other bundle files (copy-swap with ownership check)
     skip_direct = {rules_rel}
-    if host == "antigravity" and "hooks.json" in bundle:
-        skip_direct.add("hooks.json")
+    hook_merge = (manifest.get("install") or {}).get("hook_merge") or {}
+    if hook_merge.get("file") and hook_merge.get("file") == hook_merge.get("patch") and hook_merge["file"] in bundle:
+        # The live config file is merged (step 3), never overwritten wholesale.
+        skip_direct.add(hook_merge["file"])
 
     for rel, data in sorted(bundle.items()):
         if rel in skip_direct:
@@ -310,22 +381,19 @@ def run_install(
                     pass
         new_ledger_files[rel] = new_sha
 
-    # 3. Merge live hook config into settings.json (Claude Code / Qoder) or hooks.json (Antigravity)
+    # 3. Merge live hook config (manifest install.hook_merge: settings.json or named hooks.json)
     live_hook_cfg_rel: str | None = None
     hook_patch_src: str | None = None
-    if host in ("claude-code", "qoder") and "settings.hooks.json" in bundle:
-        live_hook_cfg_rel = "settings.json"
-        hook_patch_src = "settings.hooks.json"
-    elif host == "antigravity" and "hooks.json" in bundle:
-        live_hook_cfg_rel = "hooks.json"
-        hook_patch_src = "hooks.json"
+    if hook_merge.get("file") and hook_merge.get("patch") in bundle:
+        live_hook_cfg_rel = str(hook_merge["file"])
+        hook_patch_src = str(hook_merge["patch"])
 
     if live_hook_cfg_rel and hook_patch_src:
         settings_dest = target_dir / live_hook_cfg_rel
         existing_settings = settings_dest.read_text(encoding="utf-8-sig") if settings_dest.is_file() else None
         patch_cfg = json.loads(bundle[hook_patch_src].decode("utf-8"))
         merged_cfg = merge_hook_settings(existing_settings, patch_cfg, host)
-        merged_bytes = (json.dumps(merged_cfg, indent=2) + "\n").encode("utf-8")
+        merged_bytes = _dump_json_config(merged_cfg)
         if existing_settings is not None and paw_build.normalize_lf(existing_settings).encode("utf-8") == merged_bytes:
             actions.append(f"unchanged hook settings: {live_hook_cfg_rel}")
         else:
@@ -380,6 +448,9 @@ def run_install(
     print(f"{prefix}  files tracked: {len(new_ledger_files)}, actions: {len(changed)} changed / {len(actions)} total")
     for line in changed:
         print(f"  - {line}")
+    note = (manifest.get("install") or {}).get("post_install_note")
+    if note and not dry_run:
+        print(f"{prefix}  next: {note}")
     return 0
 
 
@@ -417,7 +488,7 @@ def run_uninstall(target_dir: Path, dry_run: bool) -> int:
                 if not cleaned:
                     cfg_dest.unlink()
                 else:
-                    atomic_write_bytes(cfg_dest, (json.dumps(cleaned, indent=2) + "\n").encode("utf-8"))
+                    atomic_write_bytes(cfg_dest, _dump_json_config(cleaned))
 
     # 3. Remove owned files (preserving any user-edited copies)
     for rel, expected_sha in sorted(ledger.get("files", {}).items()):
@@ -478,7 +549,7 @@ def run_status(target_dir: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Idempotent pawstack installer across all 6 harnesses.")
+    parser = argparse.ArgumentParser(description="Idempotent pawstack installer for every configured harness.")
     parser.add_argument("--host", choices=paw_build.HARNESS_IDS, help="Target harness ID")
     parser.add_argument("--pack", default="core", help="Packs to install: core (default), all, or comma-separated list")
     parser.add_argument("--target-dir", default=None, help="Install destination directory")
@@ -487,28 +558,47 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
     parser.add_argument("--uninstall", action="store_true", help="Remove ledger-owned pawstack files & marked blocks")
     parser.add_argument("--status", action="store_true", help="Inspect installation ledger health")
+    parser.add_argument(
+        "--all-profiles",
+        action="store_true",
+        help="Also apply install/--status/--uninstall to every profile under <target-dir>/<profiles_subdir>/ "
+        "(adapters that declare install.profiles_subdir, e.g. hermes)",
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
+    if args.all_profiles:
+        if not args.host:
+            parser.error("--all-profiles requires --host")
+        if not ((_manifest_for(args.host, root) or {}).get("install") or {}).get("profiles_subdir"):
+            parser.error(f"--all-profiles is not supported for --host {args.host} (no install.profiles_subdir)")
+
+    def _targets(base: Path) -> list[Path]:
+        return [base] + (profile_dirs(base, args.host) if args.all_profiles else [])
 
     if args.status:
         if not args.target_dir and not args.host:
             parser.error("--status requires --target-dir or --host")
         tdir = Path(args.target_dir) if args.target_dir else default_target_dir(args.host)
-        return run_status(tdir)
+        return max(run_status(t) for t in _targets(tdir))
 
     if args.uninstall:
         if not args.target_dir and not args.host:
             parser.error("--uninstall requires --target-dir or --host")
         tdir = Path(args.target_dir) if args.target_dir else default_target_dir(args.host)
-        return run_uninstall(tdir, dry_run=args.dry_run)
+        # Profiles first, so a failure in the base never strands profile installs.
+        targets = _targets(tdir)
+        return max(run_uninstall(t, dry_run=args.dry_run) for t in targets[1:] + targets[:1])
 
     if not args.host:
         parser.error("--host is required for installation")
     tdir = Path(args.target_dir) if args.target_dir else default_target_dir(args.host)
     rdir = Path(args.repo_dir) if args.repo_dir else None
     try:
-        return run_install(root, args.host, args.pack, tdir, rdir, dry_run=args.dry_run)
+        rc = 0
+        for i, target in enumerate(_targets(tdir)):
+            rc = max(rc, run_install(root, args.host, args.pack, target, rdir if i == 0 else None, dry_run=args.dry_run))
+        return rc
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

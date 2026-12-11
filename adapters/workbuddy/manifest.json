@@ -1,0 +1,78 @@
+{
+  "id": "workbuddy",
+  "display_name": "WorkBuddy AI",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "enforced",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "AGENTS.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/workbuddy.md",
+    "skills_subdir": "skills",
+    "scratch": "<repo>/.pawstack-tmp/<run>/"
+  },
+  "frontmatter": {
+    "mode": "denylist",
+    "strip_fields": ["pack", "manual_only", "triggers"],
+    "conditional_fields": [
+      {"if_key": "manual_only", "if_value": true, "add_key": "disable-model-invocation", "add_value": true}
+    ],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "claude_settings",
+    "shim": "workbuddy.py",
+    "config_file": "settings.hooks.json",
+    "events": ["SessionStart", "PreToolUse", "PostToolUse", "Stop", "PreCompact"],
+    "env": {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    "wiring": [
+      {"event": "SessionStart", "timeout": 10},
+      {
+        "event": "PreToolUse",
+        "matcher": "Bash|PowerShell|Agent|Task|Workflow|Read|Write|Edit|MultiEdit|NotebookEdit|SendUserFile|mcp__.*",
+        "timeout": 10
+      },
+      {"event": "PostToolUse", "matcher": "Bash|PowerShell|Write|Edit|MultiEdit", "timeout": 10},
+      {"event": "Stop", "timeout": 15},
+      {"event": "PreCompact", "timeout": 10}
+    ]
+  },
+  "install": {
+    "default_target": "~/.workbuddy-ai",
+    "fallback_targets": ["~/.workbuddy"],
+    "target_env": [
+      {"var": "WORKBUDDY_CONFIG_DIR"},
+      {"var": "CODEBUDDY_CONFIG_DIR"}
+    ],
+    "python": "python",
+    "pin_python_on_install": true,
+    "hook_merge": {"file": "settings.json", "patch": "settings.hooks.json", "style": "claude"},
+    "post_install_note": "open WorkBuddy's `/hooks` panel and approve the five pawstack hook entries before expecting enforcement"
+  },
+  "tokens": {
+    "LEAD": "lead agent",
+    "TOOL:ask": "AskUserQuestion",
+    "TOOL:shell": "Bash / PowerShell",
+    "TOOL:read": "Read",
+    "TOOL:edit": "Edit",
+    "TOOL:write": "Write",
+    "TOOL:spawn": "Agent",
+    "TOOL:message": "SendMessage",
+    "TOOL:schedule": "automation_update",
+    "PATH:worker": "~/.workbuddy-ai/worker.md",
+    "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
+    "PATH:quirks": "~/.workbuddy-ai/bindings/workbuddy.md",
+    "PATH:skills": "~/.workbuddy-ai/skills",
+    "PATH:rules": "~/.workbuddy-ai/AGENTS.md",
+    "PRE_PR_GATE": "python -B \"~/.workbuddy-ai/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Enforced (WorkBuddy AI):** Wired via `settings.json` (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`) with headless `ask`->warning degradation and fail-closed `/freeze`. Always-on rules are re-injected by the `SessionStart` hook because WorkBuddy only auto-loads `AGENTS.md` from the project root, not from the config dir.",
+    "CAPABILITY:hook_runtime": "Native `settings.json` (`workbuddy.py` on 5 events + `PYTHONUTF8=1`) + per-repo git hooks + `cli_gate.py`. Hooks execute under Git Bash on Windows, so the installer binds an absolute Python interpreter."
+  }
+}

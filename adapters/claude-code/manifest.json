@@ -30,7 +30,24 @@
     "mode": "claude_settings",
     "shim": "claude_code.py",
     "config_file": "settings.hooks.json",
-    "events": ["SessionStart", "PreToolUse", "PostToolUse", "Stop", "PreCompact"]
+    "events": ["SessionStart", "PreToolUse", "PostToolUse", "Stop", "PreCompact"],
+    "env": {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    "wiring": [
+      {"event": "SessionStart", "timeout": 5},
+      {
+        "event": "PreToolUse",
+        "matcher": "Bash|PowerShell|Agent|Task|Workflow|Read|Write|Edit|MultiEdit|NotebookEdit|SendUserFile|mcp__.*",
+        "timeout": 5
+      },
+      {"event": "PostToolUse", "matcher": "Bash|PowerShell|Write|Edit|MultiEdit", "timeout": 5},
+      {"event": "Stop", "timeout": 10},
+      {"event": "PreCompact", "timeout": 5}
+    ]
+  },
+  "install": {
+    "default_target": "~/.claude",
+    "python": "python",
+    "hook_merge": {"file": "settings.json", "patch": "settings.hooks.json", "style": "claude"}
   },
   "tokens": {
     "LEAD": "lead agent",
@@ -42,12 +59,12 @@
     "TOOL:spawn": "Agent",
     "TOOL:message": "SendMessage",
     "TOOL:schedule": "CronCreate / schedule",
-    "PATH:worker": "~/.claude/pawstack/worker.md",
+    "PATH:worker": "~/.claude/worker.md",
     "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
-    "PATH:quirks": "~/.claude/pawstack/bindings/claude-code.md",
+    "PATH:quirks": "~/.claude/bindings/claude-code.md",
     "PATH:skills": "~/.claude/skills",
     "PATH:rules": "~/.claude/CLAUDE.md",
-    "PRE_PR_GATE": "python -B \"~/.claude/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "PRE_PR_GATE": "python -B \"~/.claude/hooks/shims/cli_gate.py\" pre-pr",
     "CAPABILITY:safety_banner": "> **Safety Enforced (Claude Code):** Wired via `settings.json` (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`) with headless `ask`→warning degradation and fail-closed `/freeze`.",
     "CAPABILITY:hook_runtime": "Native `settings.json` (`claude_code.py` on 5 events + `PYTHONUTF8=1`) + per-repo git hooks + `cli_gate.py`."
   }

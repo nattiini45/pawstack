@@ -92,7 +92,8 @@ def guard_patch(payload: dict[str, Any], platform: str | None = None) -> Verdict
                 content = Path(full).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 content = ""
-            if content and old_str and old_str not in content:
+            norm_old = old_str.replace("\r\n", "\n").replace("\r", "\n")
+            if content and norm_old and norm_old not in content:
                 return deny(
                     "E26:hermes-patch-stale",
                     f"Patch anchor was not found in `{path_str}` (stale file view).",
@@ -135,7 +136,19 @@ def guard_loop(
         else tool_norm
     )
     norm_target = _norm_path_key(path_str, cwd, platform=platform) if path_str else str(ti.get("query") or ti.get("pattern") or "")
-    fp_raw = f"{canonical_tool}:{norm_target}:{ti.get('start_line', ti.get('StartLine', ''))}:{ti.get('end_line', ti.get('EndLine', ''))}"
+    slice_start = ti.get("start_line", ti.get("StartLine", ti.get("offset", "")))
+    slice_end = ti.get("end_line", ti.get("EndLine", ti.get("limit", "")))
+    edit_sig = ""
+    if canonical_tool == "edit":
+        old_s = str(ti.get("old_string", ti.get("Target", "")))
+        new_s = str(ti.get("new_string", ti.get("Replacement", "")))
+        content_s = str(ti.get("content", ""))
+        if old_s or new_s or content_s:
+            edit_sig = hashlib.sha256(f"{old_s}\x00{new_s}\x00{content_s}".encode("utf-8", errors="replace")).hexdigest()[:12]
+    search_sig = ""
+    if canonical_tool == "search":
+        search_sig = f"{ti.get('pattern', ti.get('query', ''))}:{ti.get('file_glob', '')}"
+    fp_raw = f"{canonical_tool}:{norm_target}:{slice_start}:{slice_end}:{edit_sig}:{search_sig}"
     fp = hashlib.sha256(fp_raw.encode("utf-8", errors="replace")).hexdigest()[:16]
 
     def _mutate(st: dict[str, Any]) -> None:

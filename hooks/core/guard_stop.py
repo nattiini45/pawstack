@@ -65,6 +65,32 @@ def _count_collection(val: Any) -> int:
     return 0
 
 
+_BG_TASK_START_RE = re.compile(
+    r"running as a background task(?:\s+with\s+task\s+id:\s*([^\s\"']+))?",
+    re.IGNORECASE,
+)
+_BG_TASK_STATUS_RUNNING_RE = re.compile(r"Task:\s*([^\s]+)\s+Status:\s*RUNNING\b", re.IGNORECASE)
+_BG_TASK_FINISH_RE = re.compile(
+    r"Task\s+id\s+[\"']?([^\s\"']+)[\"']?\s+(?:finished|completed|failed|cancelled|killed)"
+    r"|Task:\s*([^\s]+)\s+Status:\s*(?:DONE|FAILED|KILLED|CANCELLED)\b",
+    re.IGNORECASE,
+)
+_ARMED_WAKE_TOOL_RE = re.compile(
+    r"\b(?:schedule|cron|timer|swarm_wait|invoke_subagent|run_workflow)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_truthy_arg(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.strip().strip('"').strip("'").lower() in ("1", "true", "yes")
+    return False
+
+
 def _read_last_turn_from_transcript(transcript_path: str, max_tail_bytes: int = 131072) -> tuple[str, bool]:
     """Tail last 128 KiB of an Antigravity JSONL transcript: (last_assistant_text, has_schedule_or_bg)."""
     p = Path(transcript_path)
@@ -81,7 +107,8 @@ def _read_last_turn_from_transcript(transcript_path: str, max_tail_bytes: int = 
 
     last_text = ""
     has_timer = False
-    for line in raw.splitlines():
+    active_bg_tasks: set[str] = set()
+    for idx, line in enumerate(raw.splitlines()):
         line = line.strip()
         if not line:
             continue
@@ -96,17 +123,47 @@ def _read_last_turn_from_transcript(transcript_path: str, max_tail_bytes: int = 
             last_text = ""
             has_timer = False
             continue
-        # Detect schedule / timer tool call in the current turn.
+
+        text = obj.get("text") or obj.get("content") or obj.get("message") or ""
+        text_str = text if isinstance(text, str) else ""
+
+        # Track live background tasks started or finished in the transcript (Antigravity reactive wakes).
+        for m in _BG_TASK_START_RE.finditer(text_str):
+            tid = m.group(1) or str(obj.get("task_id") or obj.get("taskId") or f"step:{obj.get('step_index', idx)}")
+            active_bg_tasks.add(tid)
+        for m in _BG_TASK_STATUS_RUNNING_RE.finditer(text_str):
+            active_bg_tasks.add(m.group(1))
+        for m in _BG_TASK_FINISH_RE.finditer(text_str):
+            tid = m.group(1) or m.group(2)
+            if tid:
+                active_bg_tasks.discard(tid)
+
+        step_status = str(obj.get("status") or "").upper()
+        if step_status in ("RUNNING", "IN_PROGRESS", "PENDING"):
+            tid_raw = str(obj.get("task_id") or obj.get("taskId") or "")
+            if not tid_raw:
+                m_start = _BG_TASK_START_RE.search(text_str)
+                tid_raw = (m_start.group(1) if m_start and m_start.group(1) else "") or f"step:{obj.get('step_index', idx)}"
+            active_bg_tasks.add(tid_raw)
+
+        # Detect schedule / timer / subagent / workflow / daemon run_command calls in the current turn.
         tool_calls = obj.get("tool_calls") or obj.get("toolCalls") or []
         if isinstance(tool_calls, list):
             for tc in tool_calls:
                 name = str((tc.get("name") if isinstance(tc, dict) else tc) or "")
-                if re.search(r"\b(?:schedule|cron|timer|swarm_wait)\b", name, re.IGNORECASE):
+                if _ARMED_WAKE_TOOL_RE.search(name):
                     has_timer = True
-        text = obj.get("text") or obj.get("content") or obj.get("message") or ""
-        if isinstance(text, str) and text.strip():
-            last_text = text
-    return last_text, has_timer
+                    continue
+                if name.lower() == "run_command" and isinstance(tc, dict):
+                    tc_args = tc.get("args") or tc.get("arguments") or {}
+                    if isinstance(tc_args, dict) and any(
+                        _is_truthy_arg(tc_args.get(k)) for k in ("IsDaemon", "is_daemon", "background", "run_in_background")
+                    ):
+                        has_timer = True
+
+        if text_str.strip() and kind not in ("GENERIC", "TOOL", "TOOL_RESULT", "SYSTEM", "SYSTEM_MESSAGE"):
+            last_text = text_str
+    return last_text, (has_timer or bool(active_bg_tasks))
 
 
 def _claims_waiting(text: str) -> bool:
