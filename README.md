@@ -1,8 +1,8 @@
 # pawstack
 
-Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **nine harnesses**: **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, and **Hark**.
+Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ checks for AI coding agents working for one owner across **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, **Hark**, and **Devin**.
 
-Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
+The canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) produces lean, token-budgeted bundles. The installer discovers its harnesses from `adapters/*/manifest.json` and builds them under gitignored `dist/<harness>/`. Devin installs directly from the repository.
 
 ## Failure classes answered
 
@@ -28,6 +28,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
     - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py` and `hermes_plugin/`), and `hooks/tests/test_hooks.py`.
 - `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, and `workbuddy`.
+- `.devin-plugin/`, `rules/`, and `adapters/devin/skills/` — Devin manifest and generated Core rules and skills.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
 - `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
 - `dist/` — Gitignored compiled per-harness bundles.
@@ -43,6 +44,7 @@ python -B scripts/build.py --host all --pack all
 
 # 2. Verify determinism, token resolution, and context budgets across every harness
 python -B scripts/build.py --host all --pack all --check
+python -B scripts/build_devin_plugin.py --check
 python -B scripts/check_budgets.py
 
 # 3. Run the hook & regression test suite
@@ -69,6 +71,16 @@ Harness notes:
 - **Hark:** the always-on core compiles to `project-skill.md` (the Hark *project skill*); playbooks become Hark custom skills. `dist/hark/hark-skills.json` carries both as `skill create` payloads. Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR.
 
 Set commit identity per machine or repo via `PAWSTACK_COMMIT_IDENTITY` or `.pawstack/identity` (never hardcode personal names in shared repos).
+
+## Install in Devin
+
+In [Customize → Plugins](https://app.devin.ai/customize?tab=plugins), choose **Add plugin → From repository** and enter `nattiini45/pawstack`. Choose **Personal** to load Pawstack in your own future sessions across repositories. You can also install from the Devin CLI.
+
+```sh
+devin plugins install nattiini45/pawstack
+```
+
+The plugin loads the Core contracts and worker guidance in every session and exposes the 12 Core skills under `/pawstack:`. For example, use `/pawstack:pickup` to resume work. Pawstack's Python checks run on demand, and its safety boundaries are advisory in Devin.
 
 ## Context budgets (CI-enforced)
 

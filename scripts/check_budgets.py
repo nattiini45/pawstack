@@ -5,11 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build as paw_build  # noqa: E402
+import build as paw_build
+import build_devin_plugin as devin
 
 ALWAYS_ON_TARGET_B = 7_500
 ALWAYS_ON_HARD_B = 10_240
@@ -48,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
     harness_ids = paw_build.discover_harness_ids(root)
+    has_devin_plugin = (root / devin.ADAPTER).is_dir()
     packs_data = paw_build.load_packs(root)
     core_skills = set(packs_data["packs"]["core"]["skills"])
     all_skills = paw_build.resolve_pack_skills(packs_data, "all")
@@ -88,19 +88,28 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     host_rows: list[dict] = []
-    for host in harness_ids:
-        manifest, _ = paw_build.load_adapter(root, host)
-        lead_limit = manifest["frontmatter"].get("description_lead_limit")
-        host_skills = paw_build.resolve_pack_skills(packs_data, "all", host=host)
-        bundle = paw_build.build_host_bundle(root, host, "all")
-        rules_rel = manifest["paths"]["rules_file"]
+    hosts = (*harness_ids, "devin") if has_devin_plugin else harness_ids
+    for host in hosts:
+        if host == "devin":
+            lead_limit = None
+            host_skills = devin.core_skills(root)
+            bundle = devin.render_plugin(root)
+            rules_rel = devin.RULE
+            skills_subdir = devin.SKILLS
+            errors.extend(devin.check_plugin(root, bundle))
+        else:
+            manifest, _ = paw_build.load_adapter(root, host)
+            lead_limit = manifest["frontmatter"].get("description_lead_limit")
+            host_skills = paw_build.resolve_pack_skills(packs_data, "all", host=host)
+            bundle = paw_build.build_host_bundle(root, host, "all")
+            rules_rel = manifest["paths"]["rules_file"]
+            skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
         always_on_b = len(bundle[rules_rel])
         if always_on_b > ALWAYS_ON_HARD_B:
             errors.append(f"[{host}] compiled always-on ({rules_rel}) = {always_on_b} B > {ALWAYS_ON_HARD_B} B hard cap")
         elif always_on_b > ALWAYS_ON_TARGET_B:
             warnings.append(f"[{host}] compiled always-on ({rules_rel}) = {always_on_b} B > {ALWAYS_ON_TARGET_B} B target")
 
-        skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
         core_fm_b = 0
         all_fm_b = 0
         max_body_b = 0

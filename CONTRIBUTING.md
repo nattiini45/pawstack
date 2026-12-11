@@ -10,3 +10,4 @@
 6. **Canonical tokens and line endings.** Use LF (`\n`), UTF-8 without BOM, and only the canonical `{{TOKEN}}` vocabulary resolved by `scripts/build.py --host all --check`.
 7. **Attribution and tests.** Preserve `pstack` and `gstack` MIT pointers to [THIRD_PARTY.md](THIRD_PARTY.md). Every new hook or bug fix carries a red-first regression test in `hooks/tests/test_hooks.py` (`python -B -m unittest discover -s hooks/tests -v`).
 8. Add a summary line to [CHANGELOG.md](CHANGELOG.md) under `## Unreleased`.
+9. After editing shared rules, default Core skills, or the Devin adapter, run `python -B scripts/build_devin_plugin.py`. Include the refreshed files in `rules/` and `adapters/devin/skills/` so Devin can install from Git. The budget check also detects drift in those files.
