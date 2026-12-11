@@ -1,6 +1,6 @@
 # pawstack Hook Engine (`hooks/`)
 
-Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical rules `E2`, `E3`, `E7`, `E9`, and `E11`–`E26` across all 6 target harnesses.
+Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical rules `E2`, `E3`, `E7`, `E9`, and `E11`–`E26` across all 9 target harnesses.
 
 ## 3-Layer Architecture
 
@@ -15,7 +15,7 @@ Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical ru
    - `guard_privacy.py`: Configurable `PAWSTACK_COMMIT_IDENTITY`/`.pawstack/identity`, forbidden staged paths (allows `.agents/rules|skills|hooks/`; blocks `.agents/tmp|scratch|state`, `.qa/`, `.work/`, `.env*` incl. `.env.development`, keystores, >5 MB), secrets/paths/RFC1918/custom terms (exempts legal notices `LICENSE`/`THIRD_PARTY.md`), fixed Python UTF-8 check (excludes `obj.open()` like `Image.open()`), `public-text`, `repo-private`.
    - `guard_stop.py`: Blocks once (`stop_hook_active` / `continuationActive`) on unarmed wait promises (numeric and `"a few minutes"`), running `background_tasks` (handles `list|dict|malformed`), uncommitted touched files, and unpushed commits.
    - `guard_post_edit.py`: 3-byte UTF-8 BOM, mojibake, mixed CRLF/LF, PS1 non-ASCII BOM, gate-edit warning across `Edit`+`Write`+`MultiEdit`, Windows exit-code notes (`NativeCommandError`, `robocopy`, un-pipefail'd pipes).
-   - `guard_session.py`: `SessionStart` (configurable fetch, behind/diverged/gone, dirty count, `OWNER.md`/`DECISIONS.md` tail, compact ledger re-inject, 20 KB/24 KB rule-budget scan incl. `.agents/rules/*.md` & `~/.gemini/antigravity/*.md`) + `PreCompact` ledger snapshot.
+   - `guard_session.py`: `SessionStart` (offline-safe `fetch=False` default, opt-in via `PAWSTACK_START_FETCH=1`, behind/diverged/gone, dirty count, `OWNER.md`/`DECISIONS.md` tail, compact ledger re-inject, 20 KB/24 KB rule-budget scan incl. `.agents/rules/*.md` & `~/.gemini/antigravity/*.md`) + `PreCompact` ledger snapshot.
    - `guard_agent.py`: `subagent-model` (`Agent|Task|Workflow`, exempts `fork` & pinned profiles), `fan-out` (>10 ask), `db-change` (MCP `apply_migration` deny / SQL writes & `supabase` CLI ask), `paid-spend` (`.pawstack/spend.json` cap), `gif-deny`.
    - `guard_rules.py`: Case-insensitive basename/nested/home protected rule-file guard, run-receipt validator (accepts `artifact_hash: ""`), handoff consistency guard (safe on `git rm HANDOFF.md`).
    - `guard_harness.py`: Hermes-only `guard_patch` & sliding-window `guard_loop` (catches `A->B->A->B`); Qoder-only `edit_reread` (clears only on Read tools), `prompt_context`, opt-in `stop_prose`.
@@ -24,8 +24,8 @@ Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical ru
    - `pre-push` / `pre_push.py`: Allowed remote, default-branch block, fresh-commit-only (`--not --remotes`) leak/identity scan, `.pawstack/ci-local` gate.
 3. **`hooks/shims/` — Thin per-harness shims & direct CLI gate:**
    - CLI convention: `python -B "<hooks_dir>/shims/<host>.py" <event_name>` (256 KiB bounded stdin, `isatty()` guard, fail-open outer wrapper).
-   - `claude_code.py` (5 events, incl. warn-only `PreToolUse` `additionalContext`), `antigravity.py` (`toolCall.args.CommandLine` → `decision`/`force_ask`/`continue`/`injectSteps`), `qoder.py` (exit 2 + E11 stderr), `zcode.py` (advisory/gate slot, skips duplicate read-before-edit), `hermes_plugin/` (`plugin.yaml` + `__init__.py` in-process `pre_llm_call` + `pre_tool_use`).
-   - `cli_gate.py`: Direct zero-`sh.exe` CLI (`pre-commit`, `pre-push`, `pre-pr`, `receipt`, `budget`, `freeze set|clear|show`) for Capy, ZCode, CI, and restricted Windows sandboxes where MSYS2 `sh.exe` cannot run.
+   - `claude_code.py` (5 events, incl. warn-only `PreToolUse` `additionalContext`), `workbuddy.py` (Claude-compatible 5 events with `{"continue": false}` Stop + global marked-block `AGENTS.md` re-injection), `mcode.py` (Plugin V1 6 events: lowercase tool mapping, Windows PowerShell detection, lazy `PLUGIN_DATA` state, top-level `UserPromptSubmit` context, silent `PreCompact`), `antigravity.py` (`toolCall.args.CommandLine` → `decision`/`force_ask`/`continue`/`injectSteps`), `qoder.py` (exit 2 + E11 stderr), `zcode.py` (advisory/gate slot, skips duplicate read-before-edit), `hermes_plugin/` (`plugin.yaml` + `__init__.py` in-process `pre_llm_call` + `pre_tool_call` + `transform_tool_result` + `pre_verify`).
+   - `cli_gate.py`: Direct zero-`sh.exe` CLI (`pre-commit`, `pre-push`, `pre-pr`, `receipt`, `budget`, `freeze set|clear|show`) for Capy, Hark, ZCode, CI, and restricted Windows sandboxes where MSYS2 `sh.exe` cannot run.
 
 ## Optional Per-Repo Config (`.pawstack/`)
 
@@ -37,7 +37,7 @@ Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical ru
 - `worktree-root`: relative directory where worktrees must be created
 - `ci-local`: single shell command executed before push
 - `spend.json`: `{"cap": 300, "spent": 0, "unit": "credits"}`
-- `no-start-fetch`: empty marker disabling `SessionStart` `git fetch`
+- `no-start-fetch`: empty marker disabling `SessionStart` `git fetch` even when `PAWSTACK_START_FETCH=1` is set
 - `freeze` / `freeze.json`: static `/freeze` directory (or manage dynamically via `cli_gate.py freeze set|clear|show`)
 
 ## Verification

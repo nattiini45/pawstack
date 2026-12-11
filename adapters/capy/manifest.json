@@ -29,6 +29,11 @@
     "config_file": null,
     "events": []
   },
+  "install": {
+    "default_target": "~/.capy/pawstack",
+    "portable_root": "<drive>",
+    "python": "python3"
+  },
   "tokens": {
     "LEAD": "Captain",
     "TOOL:ask": "request_decision",

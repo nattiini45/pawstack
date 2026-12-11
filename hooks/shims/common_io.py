@@ -5,10 +5,53 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any, Callable
 
 MAX_STDIN_BYTES = 262_144  # 256 KiB hard cap (E11)
+_MARKER_START = "<!-- PAWSTACK:START -->"
+_MARKER_END = "<!-- PAWSTACK:END -->"
+_MARKER_START_RE = re.compile(rf"^{re.escape(_MARKER_START)}$", flags=re.MULTILINE)
+_MARKER_END_RE = re.compile(rf"^{re.escape(_MARKER_END)}$", flags=re.MULTILINE)
+
+
+def extract_marked_block(
+    source: str | Path,
+    *,
+    max_bytes: int | None = 24_576,
+    max_chars: int | None = None,
+) -> str | None:
+    """Return ONLY the `<!-- PAWSTACK:START -->...<!-- PAWSTACK:END -->` block if valid and bounded.
+
+    Accepts a filesystem `Path` or raw text string. Never raises on missing/unreadable files
+    or malformed/reversed/duplicate markers; returns `None` instead.
+    """
+    if isinstance(source, Path):
+        try:
+            if not source.is_file():
+                return None
+            raw = source.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            return None
+    elif isinstance(source, str):
+        raw = source
+    else:
+        return None
+
+    norm = raw.replace("\r\n", "\n").replace("\r", "\n")
+    starts = [m.start() for m in _MARKER_START_RE.finditer(norm)]
+    ends = [m.end() for m in _MARKER_END_RE.finditer(norm)]
+    if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+        return None
+    block = norm[starts[0] : ends[0]].strip()
+    if not block:
+        return None
+    if max_bytes is not None and len(block.encode("utf-8")) > max_bytes:
+        return None
+    if max_chars is not None and len(block) > max_chars:
+        return None
+    return block
 
 
 def read_stdin_bounded(max_bytes: int = MAX_STDIN_BYTES) -> str:

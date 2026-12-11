@@ -58,8 +58,13 @@ class GitContext:
 
 def make_live_git_context(cwd: str, is_subagent: bool = False, platform: str | None = None) -> GitContext:
     plat = platform or ("win32" if os.name == "nt" else "posix")
-    top = git_run(cwd, "rev-parse", "--show-toplevel") or cwd
+    top_cache: list[str] = []
     branch_cache: list[str | None] = []
+
+    def _top() -> str:
+        if not top_cache:
+            top_cache.append(git_run(cwd, "rev-parse", "--show-toplevel") or cwd)
+        return top_cache[0]
 
     def cur_branch() -> str | None:
         if not branch_cache:
@@ -67,23 +72,23 @@ def make_live_git_context(cwd: str, is_subagent: bool = False, platform: str | N
         return branch_cache[0]
 
     def allow_def() -> bool:
-        return (Path(top) / ".pawstack" / "allow-default-push").is_file()
+        return (Path(_top()) / ".pawstack" / "allow-default-push").is_file()
 
     def has_upstream() -> bool:
-        remotes = (git_run(top, "remote") or "").splitlines()
+        remotes = (git_run(_top(), "remote") or "").splitlines()
         return "upstream" in {r.strip() for r in remotes}
 
     def upstream_slug() -> str | None:
-        url = git_run(top, "remote", "get-url", "upstream") or ""
+        url = git_run(_top(), "remote", "get-url", "upstream") or ""
         m = re.search(r"[:/]([^/:]+/[^/.]+?)(?:\.git)?$", url.strip())
         return m.group(1) if m else None
 
     def wt_count() -> int:
-        out = git_run(top, "worktree", "list", "--porcelain") or ""
+        out = git_run(_top(), "worktree", "list", "--porcelain") or ""
         return sum(1 for line in out.splitlines() if line.startswith("worktree "))
 
     def pr_for(branch: str) -> dict[str, Any] | None:
-        raw = run_cmd(["gh", "pr", "view", branch, "--json", "number,state,statusCheckRollup"], cwd=top, timeout=10.0)
+        raw = run_cmd(["gh", "pr", "view", branch, "--json", "number,state,statusCheckRollup"], cwd=_top(), timeout=10.0)
         if not raw:
             return None
         try:
@@ -100,6 +105,7 @@ def make_live_git_context(cwd: str, is_subagent: bool = False, platform: str | N
             return None
 
     def checks_title() -> bool:
+        top = _top()
         names = (git_run(top, "ls-files", ".github/workflows") or "").splitlines()
         for name in names:
             if re.search(r"title", name, re.IGNORECASE):
@@ -118,6 +124,7 @@ def make_live_git_context(cwd: str, is_subagent: bool = False, platform: str | N
         rel_parts = [p for p in Path(os.path.relpath(abs_p, drive_root)).parts if p not in (".", "")]
         if len(rel_parts) <= 1:
             return f"Worktree at a drive or filesystem root ({abs_p})."
+        top = _top()
         cfg_file = Path(top) / ".pawstack" / "worktree-root"
         if cfg_file.is_file():
             try:
@@ -134,7 +141,7 @@ def make_live_git_context(cwd: str, is_subagent: bool = False, platform: str | N
         return None
 
     def dirty() -> list[str]:
-        out = git_run(top, "status", "--porcelain") or ""
+        out = git_run(_top(), "status", "--porcelain") or ""
         return [line[3:].strip() for line in out.splitlines() if len(line) > 3][:30]
 
     return GitContext(
@@ -142,7 +149,7 @@ def make_live_git_context(cwd: str, is_subagent: bool = False, platform: str | N
         platform=plat,
         is_subagent=is_subagent,
         current_branch=cur_branch,
-        default_branch=lambda: _default_branch(top),
+        default_branch=lambda: _default_branch(_top()),
         allow_default_push=allow_def,
         has_upstream_remote=has_upstream,
         upstream_slug=upstream_slug,

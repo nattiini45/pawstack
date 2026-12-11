@@ -53,7 +53,14 @@ def detect_shell(
     if override == "sh":
         return "sh"
 
+    plat = platform or ("win32" if os.name == "nt" else "posix")
+    h = (host or "").strip().lower()
     t = (tool_name or "").strip().lower()
+
+    # MCode's native `bash` tool executes PowerShell on Windows (unless PAWSTACK_SHELL overrides above).
+    if plat == "win32" and h == "mcode" and t in ("", "bash", "shell", "powershell", "ps", "ps51"):
+        return "ps51"
+
     if t in ("bash", "git_bash", "sh"):
         return "bash"
     if t in ("powershell", "ps", "ps51"):
@@ -61,12 +68,10 @@ def detect_shell(
     if t == "pwsh":
         return "pwsh"
 
-    plat = platform or ("win32" if os.name == "nt" else "posix")
-    h = (host or "").strip().lower()
     if plat == "win32":
         if h == "antigravity":
             return "ps51"
-        if h in ("claude-code", "qoder", "zcode"):
+        if h in ("claude-code", "qoder", "zcode", "workbuddy"):
             return "bash"
         # Hermes / generic terminal on Windows: inspect SHELL env if set.
         shell_env = (env_map.get("SHELL") or "").lower()
@@ -74,6 +79,11 @@ def detect_shell(
             return "bash"
         if "pwsh" in shell_env:
             return "pwsh"
+        if "powershell" in shell_env:
+            return "ps51"
+        # Hermes on Windows invokes Git Bash for `terminal` even when parent env lacks SHELL.
+        if h == "hermes":
+            return "bash"
         return "ps51"
     return "bash"
 

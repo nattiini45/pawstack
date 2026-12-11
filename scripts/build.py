@@ -9,12 +9,37 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
-HARNESS_IDS = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Original harnesses keep their historical order; any other adapters/<id>/manifest.json
+# is discovered automatically and appended in sorted order. Adding a harness never
+# requires editing this file.
+BASE_HARNESS_ORDER = ("capy", "antigravity", "hermes", "claude-code", "qoder", "zcode")
+
+
+def discover_harness_ids(root: Path | None = None) -> tuple[str, ...]:
+    """Return harness ids from adapters/*/manifest.json (base order first, then sorted extras)."""
+    adapters_dir = Path(root if root is not None else REPO_ROOT) / "adapters"
+    found = sorted(p.parent.name for p in adapters_dir.glob("*/manifest.json")) if adapters_dir.is_dir() else []
+    ordered = [h for h in BASE_HARNESS_ORDER if h in found]
+    ordered.extend(h for h in found if h not in BASE_HARNESS_ORDER)
+    return tuple(ordered)
+
+
+HARNESS_IDS = discover_harness_ids()
+
+# Path tokens that must always match the install layout (install.default_target or
+# install.portable_root + manifest paths). build.py derives them at install time and
+# load_adapter() rejects manifests whose portable values drift from that layout.
+LAYOUT_TOKENS = ("PATH:worker", "PATH:quirks", "PATH:skills", "PATH:rules", "PRE_PR_GATE")
+ADAPTER_PLACEHOLDER_RE = re.compile(r"@[A-Z][A-Z_]*@")
 
 CANONICAL_TOKENS = frozenset({
     "LEAD",
@@ -209,31 +234,87 @@ def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | N
     return skills
 
 
+def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> dict[str, str]:
+    """Path tokens implied by an install root; adapters may mark some as descriptive (not paths)."""
+    paths = manifest["paths"]
+    out = {
+        "PATH:worker": f"{root_str}/{paths['worker_file']}",
+        "PATH:quirks": f"{root_str}/{paths['quirks_file']}",
+        "PATH:skills": f"{root_str}/{paths['skills_subdir']}",
+        "PATH:rules": f"{root_str}/{paths['rules_file']}",
+        "PRE_PR_GATE": f'{python_cmd} -B "{root_str}/hooks/shims/cli_gate.py" pre-pr',
+    }
+    for key in manifest.get("install", {}).get("descriptive_tokens", []):
+        out.pop(key, None)
+    return out
+
+
 def load_adapter(root: Path, host: str) -> tuple[dict[str, Any], str]:
     adapter_dir = root / "adapters" / host
+    label = f"adapters/{host}/manifest.json"
     manifest = json.loads(read_utf8(adapter_dir / "manifest.json"))
     quirks = read_utf8(adapter_dir / "quirks.md").strip() + "\n"
+    if manifest.get("id") != host:
+        raise ValueError(f"{label}: id {manifest.get('id')!r} must equal its directory name {host!r}")
     missing = CANONICAL_TOKENS - set(manifest.get("tokens", {}).keys())
     extra = set(manifest.get("tokens", {}).keys()) - CANONICAL_TOKENS
     if missing:
-        raise ValueError(f"adapters/{host}/manifest.json missing tokens: {sorted(missing)}")
+        raise ValueError(f"{label} missing tokens: {sorted(missing)}")
     if extra:
-        raise ValueError(f"adapters/{host}/manifest.json has non-canonical tokens: {sorted(extra)}")
+        raise ValueError(f"{label} has non-canonical tokens: {sorted(extra)}")
+    inst = manifest.get("install")
+    if not isinstance(inst, dict) or not inst.get("default_target") or inst.get("python") not in ("python", "python3"):
+        raise ValueError(f"{label}: 'install' needs 'default_target' and 'python' ('python' or 'python3')")
+    portable_root = str(inst.get("portable_root") or inst["default_target"])
+    for key, expected in layout_tokens(manifest, portable_root, inst["python"]).items():
+        if manifest["tokens"].get(key) != expected:
+            raise ValueError(
+                f"{label}: token {key} = {manifest['tokens'].get(key)!r} drifts from the install layout; expected {expected!r}"
+            )
     return manifest, quirks
+
+
+def _is_windows_store_stub(path: str) -> bool:
+    """Microsoft Store App Execution Aliases (WindowsApps/python*.exe) are 0-byte launch stubs."""
+    return "/windowsapps/" in path.replace("\\", "/").lower()
+
+
+def resolve_install_python(manifest: dict[str, Any], install_root: Path | None) -> str:
+    """Interpreter for hook commands and the pre-PR gate (unquoted).
+
+    Portable builds (install_root is None) always return the bare manifest interpreter so
+    dist/ never contains a builder-machine path. At install time an absolute interpreter
+    is pinned only for adapters with install.pin_python_on_install (hosts whose hooks run
+    under Git Bash on Windows) or when PAWSTACK_PYTHON is set explicitly.
+    """
+    inst = manifest.get("install", {})
+    bare = str(inst.get("python") or "python")
+    if install_root is None:
+        return bare
+    override = os.environ.get("PAWSTACK_PYTHON", "").strip().strip('"')
+    if override:
+        return Path(override).as_posix() if ("/" in override or "\\" in override) else override
+    if not inst.get("pin_python_on_install"):
+        return bare
+    for candidate in (sys.executable, shutil.which("python3"), shutil.which("python")):
+        if candidate and not _is_windows_store_stub(candidate) and Path(candidate).is_file():
+            return Path(candidate).as_posix()
+    return bare
+
+
+def format_python_cmd(python_cmd: str) -> str:
+    """Quote interpreter paths; leave bare command names (python, python3) unquoted."""
+    if any(ch in python_cmd for ch in ("/", "\\", " ")):
+        return f'"{python_cmd}"'
+    return python_cmd
 
 
 def effective_tokens(manifest: dict[str, Any], install_root: Path | None) -> dict[str, str]:
     tokens = dict(manifest["tokens"])
     if install_root is None:
         return tokens
-    root_posix = install_root.resolve().as_posix()
-    paths = manifest["paths"]
-    tokens["PATH:worker"] = f"{root_posix}/{paths['worker_file']}"
-    tokens["PATH:quirks"] = f"{root_posix}/{paths['quirks_file']}"
-    tokens["PATH:skills"] = f"{root_posix}/{paths['skills_subdir']}"
-    tokens["PATH:rules"] = f"{root_posix}/{paths['rules_file']}"
-    py = "python3" if manifest["id"] in ("capy", "hermes") else "python"
-    tokens["PRE_PR_GATE"] = f'{py} -B "{root_posix}/hooks/shims/cli_gate.py" pre-pr'
+    python_cmd = format_python_cmd(resolve_install_python(manifest, install_root))
+    tokens.update(layout_tokens(manifest, install_root.resolve().as_posix(), python_cmd))
     return tokens
 
 
@@ -301,105 +382,104 @@ def _format_yaml_field(key: str, val: Any) -> list[str]:
     return [f"{key}: {to_yaml_inline_scalar(str(val))}"]
 
 
+def _hook_command(python_cmd: str, shim: str, event: str) -> dict[str, Any]:
+    return {"type": "command", "command": f'{python_cmd} -B "{shim}" {event}'}
+
+
+def _settings_groups(wiring: list[dict[str, Any]], python_cmd: str, shim: str) -> dict[str, list[dict[str, Any]]]:
+    """Claude-Code-style hook groups: {event: [{matcher?, hooks: [{type, command, timeout}]}]}."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for w in wiring:
+        cmd = _hook_command(python_cmd, shim, w["event"])
+        cmd["timeout"] = w["timeout"]
+        entry: dict[str, Any] = {}
+        if "matcher" in w:
+            entry["matcher"] = w["matcher"]
+        entry["hooks"] = [cmd]
+        groups.setdefault(w["event"], []).append(entry)
+    return groups
+
+
+def render_adapter_files(root: Path, host: str, hooks_root_ref: str, python_cmd: str) -> dict[str, bytes]:
+    """Copy adapters/<host>/files/** into the bundle root, filling @HOOKS_ROOT@ and @PYTHON@."""
+    out: dict[str, bytes] = {}
+    files_dir = root / "adapters" / host / "files"
+    if not files_dir.is_dir():
+        return out
+    for p in sorted(files_dir.rglob("*")):
+        if not p.is_file() or "__pycache__" in p.parts:
+            continue
+        rel = p.relative_to(files_dir).as_posix()
+        text = read_utf8(p).replace("@HOOKS_ROOT@", hooks_root_ref).replace("@PYTHON@", python_cmd)
+        leftover = sorted(set(ADAPTER_PLACEHOLDER_RE.findall(text)))
+        if leftover:
+            raise ValueError(f"adapters/{host}/files/{rel}: unknown placeholders {leftover}")
+        out[rel] = text.encode("utf-8")
+    return out
+
+
 def render_hook_configs(
     host: str,
     hooks_root_ref: str,
     root: Path,
+    python_cmd: str | None = None,
+    *,
+    portable: bool | None = None,
 ) -> dict[str, bytes]:
-    """Generate harness-specific hook configs, plugins, or bootstrapper scripts."""
+    """Generate harness hook configs/plugins from adapters/<host>/manifest.json, plus adapter files.
+
+    The manifest's hooks.mode picks the wire format; hooks.wiring supplies the events,
+    matchers and timeouts. No host ids are special-cased here.
+    """
+    manifest, _ = load_adapter(root, host)
+    hooks = manifest.get("hooks") or {}
+    mode = hooks.get("mode")
+    py = python_cmd if python_cmd is not None else manifest["install"]["python"]
+    if portable is None:
+        portable = hooks_root_ref == "./hooks"
+    shim = f"{hooks_root_ref}/shims/{hooks.get('shim', '')}"
     out: dict[str, bytes] = {}
-    if host == "antigravity":
-        shim = f"{hooks_root_ref}/shims/antigravity.py"
-        cfg = {
-            "pawstack": {
-                "SessionStart": [
-                    {"type": "command", "command": f'python -B "{shim}" SessionStart', "timeout": 5}
-                ],
-                "PreToolUse": [
-                    {
-                        "matcher": "run_command|write_file|edit_file",
-                        "hooks": [
-                            {"type": "command", "command": f'python -B "{shim}" PreToolUse', "timeout": 5}
-                        ],
-                    }
-                ],
-                "Stop": [
-                    {"type": "command", "command": f'python -B "{shim}" Stop', "timeout": 10}
-                ],
-            }
-        }
-        out["hooks.json"] = (json.dumps(cfg, indent=2) + "\n").encode("utf-8")
 
-    elif host == "claude-code":
-        shim = f"{hooks_root_ref}/shims/claude_code.py"
-        pre_matcher = "Bash|PowerShell|Agent|Task|Workflow|Read|Write|Edit|MultiEdit|NotebookEdit|SendUserFile|mcp__.*"
-        post_matcher = "Bash|PowerShell|Write|Edit|MultiEdit"
-        cfg = {
-            "env": {
-                "PYTHONUTF8": "1",
-                "PYTHONIOENCODING": "utf-8",
-            },
-            "hooks": {
-                "SessionStart": [
-                    {"hooks": [{"type": "command", "command": f'python -B "{shim}" SessionStart', "timeout": 5}]}
-                ],
-                "PreToolUse": [
-                    {
-                        "matcher": pre_matcher,
-                        "hooks": [{"type": "command", "command": f'python -B "{shim}" PreToolUse', "timeout": 5}],
-                    }
-                ],
-                "PostToolUse": [
-                    {
-                        "matcher": post_matcher,
-                        "hooks": [{"type": "command", "command": f'python -B "{shim}" PostToolUse', "timeout": 5}],
-                    }
-                ],
-                "Stop": [
-                    {"hooks": [{"type": "command", "command": f'python -B "{shim}" Stop', "timeout": 10}]}
-                ],
-                "PreCompact": [
-                    {"hooks": [{"type": "command", "command": f'python -B "{shim}" PreCompact', "timeout": 5}]}
-                ],
-            },
-        }
-        out["settings.hooks.json"] = (json.dumps(cfg, indent=2) + "\n").encode("utf-8")
+    if mode == "claude_settings":
+        cfg: dict[str, Any] = {}
+        if hooks.get("env"):
+            cfg["env"] = dict(hooks["env"])
+        cfg["hooks"] = _settings_groups(hooks.get("wiring", []), py, shim)
+        if hooks.get("optional_wiring"):
+            cfg["optional_hooks"] = _settings_groups(hooks["optional_wiring"], py, shim)
+        out[hooks["config_file"]] = (json.dumps(cfg, indent=2) + "\n").encode("utf-8")
 
-    elif host == "qoder":
-        shim = f"{hooks_root_ref}/shims/qoder.py"
-        cfg = {
-            "hooks": {
-                "PreToolUse": [
-                    {
-                        "matcher": "Bash|Write|Edit",
-                        "hooks": [{"type": "command", "command": f'python -B "{shim}" PreToolUse', "timeout": 5}],
-                    }
-                ],
-                "PostToolUse": [
-                    {
-                        "matcher": "Read|Edit|Write",
-                        "hooks": [{"type": "command", "command": f'python -B "{shim}" PostToolUse', "timeout": 5}],
-                    }
-                ],
-                "PostToolUseFailure": [
-                    {
-                        "matcher": "Edit",
-                        "hooks": [{"type": "command", "command": f'python -B "{shim}" PostToolUseFailure', "timeout": 5}],
-                    }
-                ],
-                "UserPromptSubmit": [
-                    {"hooks": [{"type": "command", "command": f'python -B "{shim}" UserPromptSubmit', "timeout": 5}]}
-                ],
-            },
-            "optional_hooks": {
-                "Stop": [
-                    {"hooks": [{"type": "command", "command": f'python -B "{shim}" Stop', "timeout": 10}]}
-                ]
-            },
-        }
-        out["settings.hooks.json"] = (json.dumps(cfg, indent=2) + "\n").encode("utf-8")
+    elif mode == "hooks_json":
+        # Antigravity: top-level named hook key; matcher events are grouped, others flat.
+        events: dict[str, list[dict[str, Any]]] = {}
+        for w in hooks.get("wiring", []):
+            cmd = _hook_command(py, shim, w["event"])
+            cmd["timeout"] = w["timeout"]
+            if "matcher" in w:
+                events.setdefault(w["event"], []).append({"matcher": w["matcher"], "hooks": [cmd]})
+            else:
+                events.setdefault(w["event"], []).append(cmd)
+        cfg = {hooks.get("hook_name", "pawstack"): events}
+        out[hooks["config_file"]] = (json.dumps(cfg, indent=2) + "\n").encode("utf-8")
 
-    elif host == "hermes":
+    elif mode == "minimax_plugin":
+        # MiniMax Code Plugin V1 hooks. Portable bundles keep ${PLUGIN_ROOT} (substituted by the
+        # MCode plugin loader); installed bundles carry concrete quoted paths so PowerShell never
+        # has to expand a POSIX-style variable.
+        hook_groups: dict[str, list[dict[str, Any]]] = {}
+        for w in hooks.get("wiring", []):
+            ev = w["event"]
+            if portable:
+                posix_cmd = f'{py} -B "${{PLUGIN_ROOT}}/hooks/shims/{hooks["shim"]}" {ev}'
+                win_cmd = f'{py} -B "${{PLUGIN_ROOT}}\\hooks\\shims\\{hooks["shim"]}" {ev}'
+            else:
+                posix_cmd = win_cmd = f'{py} -B "{shim}" {ev}'
+            hook_groups.setdefault(ev, []).append(
+                {"hooks": [{"type": "command", "command": posix_cmd, "commandWindows": win_cmd, "timeout": w["timeout"]}]}
+            )
+        out[hooks["config_file"]] = (json.dumps({"hooks": hook_groups}, indent=2) + "\n").encode("utf-8")
+
+    elif mode == "hermes_plugin":
         plugin_src = root / "hooks" / "shims" / "hermes_plugin"
         if plugin_src.is_dir():
             for p in sorted(plugin_src.rglob("*")):
@@ -408,51 +488,70 @@ def render_hook_configs(
                     out[f"plugins/pawstack-guard/{rel}"] = normalize_lf(p.read_text(encoding="utf-8-sig")).encode("utf-8")
         out["plugins/pawstack-guard/pawstack_hooks_root.txt"] = f"{hooks_root_ref}\n".encode("utf-8")
 
-    elif host == "capy":
-        bootstrap = """#!/usr/bin/env bash
-# Idempotent Capy.ai Drive bootstrapper for pawstack.
-set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-SCOPE="user"
-DRIVE="${PAWSTACK_CAPY_DRIVE:-}"
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --scope) SCOPE="$2"; shift 2 ;;
-    --drive) DRIVE="$2"; shift 2 ;;
-    -h|--help) echo "Usage: bash bootstrap.sh [--scope user|org] [--drive <path>]"; exit 0 ;;
-    *) echo "Unknown option: $1" >&2; exit 2 ;;
-  esac
-done
-if [ -z "$DRIVE" ]; then
-  matches=("$HOME/.capy/drive/${SCOPE}-"*)
-  [ "${#matches[@]}" -eq 1 ] && [ -d "${matches[0]}" ] || { echo "Pass --drive <path> explicitly" >&2; exit 1; }
-  DRIVE="${matches[0]}"
-fi
-python3 -B "$SCRIPT_DIR/../../scripts/install.py" --host capy --target-dir "$DRIVE"
-"""
-        out["bootstrap.sh"] = bootstrap.encode("utf-8")
-        guide = (
-            "# Capy.ai Install & Pre-PR Gate\n\n"
-            "Capy has no native PreToolUse hook API and its PR tool may bypass local git hooks.\n\n"
-            "1. Install into your Drive: `python3 -B scripts/install.py --host capy --target-dir <drive>`.\n"
-            "2. Before opening or updating any PR, run:\n"
-            f'   `python3 -B "{hooks_root_ref}/shims/cli_gate.py" pre-pr`\n'
-            "3. Preserve `preferences.yaml` and any text outside `<!-- PAWSTACK:START -->` / `<!-- PAWSTACK:END -->`.\n"
-        )
-        out["README-install.md"] = guide.encode("utf-8")
+    elif mode not in ("advisory", None):
+        raise ValueError(f"adapters/{host}/manifest.json: unsupported hooks.mode {mode!r}")
 
-    elif host == "zcode":
-        guide = (
-            "# ZCode Advisory-First Install\n\n"
-            "ZCode enforces read-before-edit, stale-write, and safety scans natively. Do not duplicate those hooks.\n\n"
-            "1. Install rules & skills: `python -B scripts/install.py --host zcode --target-dir <dir> --repo-dir <repo>`.\n"
-            "2. Run pre-PR / pre-push checks via per-repo git hooks or directly:\n"
-            f'   `python -B "{hooks_root_ref}/shims/cli_gate.py" pre-pr`\n'
-            f'3. Ready shim slot for future native ZCode hooks: `python -B "{hooks_root_ref}/shims/zcode.py" <Event>`.\n'
-        )
-        out["README-install.md"] = guide.encode("utf-8")
-
+    out.update(render_adapter_files(root, host, hooks_root_ref, py))
     return out
+
+
+def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills: list[str]) -> dict[str, bytes]:
+    """Emit a plugin manifest (e.g. MiniMax .minimax-plugin/plugin.json) plus declared binary assets."""
+    out: dict[str, bytes] = {}
+    spec = manifest.get("plugin_manifest")
+    if spec:
+        body = {k: v for k, v in spec.items() if k != "file"}
+        if isinstance(body.get("description"), str):
+            body["description"] = body["description"].replace("{skill_count}", str(len(selected_skills)))
+        skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
+        body["apps"] = []
+        body["mcpServers"] = []
+        body["skills"] = [f"{skills_subdir}/{skill}/SKILL.md" for skill in selected_skills]
+        hooks_cfg = (manifest.get("hooks") or {}).get("config_file")
+        if hooks_cfg:
+            body["hooks"] = [hooks_cfg]
+        out[spec["file"]] = (json.dumps(body, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    adapter_dir = root / "adapters" / manifest["id"]
+    for src_rel, dest_rel in sorted((manifest.get("bundle_assets") or {}).items()):
+        out[dest_rel] = (adapter_dir / src_rel).read_bytes()
+    return out
+
+
+def render_skill_export(files: dict[str, bytes], manifest: dict[str, Any], skills: list[str]) -> bytes:
+    """Package the compiled bundle as skill-tool payloads (Hark `skill create`).
+
+    The always-on block becomes the single project skill; each playbook becomes a custom
+    skill (name + description <= limit + markdown content without the build banner).
+    """
+    spec = manifest.get("skill_export") or {}
+    paths = manifest["paths"]
+    skills_subdir = paths["skills_subdir"].strip("/")
+    limit = int(manifest["frontmatter"].get("description_limit") or 160)
+    custom: list[dict[str, str]] = []
+    for skill in skills:
+        raw = files[f"{skills_subdir}/{skill}/SKILL.md"].decode("utf-8")
+        fields, _, body = parse_frontmatter(raw, f"{manifest['id']}:{skill}")
+        if body.startswith("<!-- AUTO-GENERATED"):
+            body = body.split("\n", 1)[1] if "\n" in body else ""
+        desc = str(fields["description"])
+        if len(desc) > limit:
+            raise ValueError(f"{manifest['id']}:{skill}: description is {len(desc)} chars (max {limit})")
+        custom.append({"name": str(fields["name"]), "description": desc, "content": body})
+    project = spec.get("project_skill") or {}
+    payload = {
+        "schema_version": 1,
+        "project_skill": {
+            "name": project.get("name", "pawstack"),
+            "description": project.get("description", "Always-on pawstack contracts and worker rules for this project."),
+            "content": files[paths["rules_file"]].decode("utf-8"),
+        },
+        "custom_skills": custom,
+    }
+    return (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+# Backwards-compatible name used by the Hark adapter tests.
+render_hark_skill_payload = render_skill_export
 
 
 def build_host_bundle(
@@ -548,9 +647,13 @@ def build_host_bundle(
         if helper_src.is_file():
             files[f"scripts/{helper_name}"] = normalize_lf(helper_src.read_text(encoding="utf-8-sig")).encode("utf-8")
 
-    # 5. Harness hook config / plugin / bootstrapper
+    # 5. Harness hook config / plugin / bootstrapper / adapter files
     hooks_root_ref = f"{install_root.resolve().as_posix()}/hooks" if install_root else "./hooks"
-    files.update(render_hook_configs(host, hooks_root_ref, root))
+    python_cmd = format_python_cmd(resolve_install_python(manifest, install_root))
+    files.update(render_hook_configs(host, hooks_root_ref, root, python_cmd, portable=install_root is None))
+    files.update(render_plugin_manifest(root, manifest, selected_skills))
+    if manifest.get("skill_export"):
+        files[manifest["skill_export"]["file"]] = render_skill_export(files, manifest, selected_skills)
 
     # 6. Deterministic build manifest (no volatile timestamps)
     manifest_summary = {
@@ -619,12 +722,13 @@ def main(argv: list[str] | None = None) -> int:
         out_base = root / out_base
     install_root = Path(args.install_root).resolve() if args.install_root else None
 
+    harness_ids = discover_harness_ids(root)
     if args.host == "all":
-        hosts = list(HARNESS_IDS)
-    elif args.host in HARNESS_IDS:
+        hosts = list(harness_ids)
+    elif args.host in harness_ids:
         hosts = [args.host]
     else:
-        print(f"ERROR: unknown --host {args.host!r}. Valid: {', '.join(HARNESS_IDS)}, all", file=sys.stderr)
+        print(f"ERROR: unknown --host {args.host!r}. Valid: {', '.join(harness_ids)}, all", file=sys.stderr)
         return 2
 
     all_issues: list[str] = []
