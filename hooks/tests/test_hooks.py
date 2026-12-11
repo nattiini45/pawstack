@@ -1393,5 +1393,55 @@ class HarkAdapterBuildTests(unittest.TestCase):
             self.assertNotIn("\n---\nname:", skill["content"])
 
 
+class ModelPolicyGuardTests(unittest.TestCase):
+    """E1: configurable model allowlist/banlist blocks banned providers on swarm/subagent/workflow."""
+
+    def test_e1_banned_model_policy_blocks_claude_and_allows_gemini(self) -> None:
+        from core.guard_agent import AgentContext, check_agent_spawn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            policy_path = Path(tmp) / "pawstack-policy.json"
+            policy_path.write_text(
+                json.dumps({
+                    "allowed_model_prefixes": ["gemini", "inherit", "flash", "pro"],
+                    "banned_model_prefixes": ["claude", "anthropic"],
+                }),
+                encoding="utf-8",
+            )
+            ctx = AgentContext(cwd=tmp, config_dir=tmp, env={})
+
+            # Banned provider in swarm add & swarm model switch -> DENY E1:banned-model
+            v_add = check_agent_spawn("swarm", {"action": "add", "name": "w1", "model": "claude-opus-5-5-high"}, ctx)
+            self.assertEqual(v_add.decision, Decision.DENY)
+            self.assertEqual(v_add.rule_id, "E1:banned-model")
+
+            v_sw = check_agent_spawn("swarm", {"action": "model", "name": "monitor", "model": "claude-sonnet-5-5-low"}, ctx)
+            self.assertEqual(v_sw.decision, Decision.DENY)
+            self.assertEqual(v_sw.rule_id, "E1:banned-model")
+
+            # Banned provider in run_workflow script -> DENY E1:banned-model
+            v_wf = check_agent_spawn("run_workflow", {"Script": 'agent(type_name="research", model="claude-opus-5-5-high")'}, ctx)
+            self.assertEqual(v_wf.decision, Decision.DENY)
+            self.assertEqual(v_wf.rule_id, "E1:banned-model")
+
+            # Allowed Gemini / inherit / omitted swarm model -> ALLOW
+            self.assertEqual(check_agent_spawn("swarm", {"action": "add", "name": "w1"}, ctx).decision, Decision.ALLOW)
+            self.assertEqual(
+                check_agent_spawn("swarm", {"action": "model", "name": "monitor", "model": "gemini-4-neon-medium"}, ctx).decision,
+                Decision.ALLOW,
+            )
+            self.assertEqual(
+                check_agent_spawn("invoke_subagent", {"Role": "Browser", "Model": "flash"}, ctx).decision,
+                Decision.ALLOW,
+            )
+
+            # With no policy configured (e.g. Claude Code default), Claude models are allowed
+            ctx_open = AgentContext(cwd=tmp, config_dir=Path(tmp) / "none", env={})
+            self.assertEqual(
+                check_agent_spawn("Agent", {"subagent_type": "Explore", "model": "claude-sonnet-5-5"}, ctx_open).decision,
+                Decision.ALLOW,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

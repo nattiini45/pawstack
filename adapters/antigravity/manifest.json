@@ -31,7 +31,7 @@
     "events": ["SessionStart", "PreToolUse", "Stop"],
     "wiring": [
       {"event": "SessionStart", "timeout": 5},
-      {"event": "PreToolUse", "matcher": "run_command|write_file|edit_file", "timeout": 5},
+      {"event": "PreToolUse", "matcher": "run_command|write_file|edit_file|swarm|invoke_subagent|run_workflow", "timeout": 5},
       {"event": "Stop", "timeout": 10}
     ]
   },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -67,15 +68,107 @@ class AgentContext:
     paid_tool_pattern: str = DEFAULT_PAID_TOOL_PATTERN
     state_dir: str | Path | None = None
     home_dir: str | Path | None = None
+    config_dir: str | Path | None = None
     profile_pins_model: Callable[[str], bool] | None = None
     bump_agents: Callable[[int], int] | None = None
+    env: Mapping[str, str] | None = None
     platform: str = "win32" if os.name == "nt" else "posix"
 
 
+def _parse_csv_prefixes(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [p.strip().lower() for p in str(raw).split(",") if p.strip()]
+
+
+def _load_model_policy(ctx: AgentContext) -> tuple[list[str], list[str]]:
+    """Load (allowed_prefixes, banned_prefixes) from env and local pawstack-policy.json."""
+    env = ctx.env if ctx.env is not None else os.environ
+    allowed = _parse_csv_prefixes(env.get("PAWSTACK_ALLOWED_MODELS"))
+    banned = _parse_csv_prefixes(env.get("PAWSTACK_BANNED_MODELS"))
+    if allowed or banned:
+        return allowed, banned
+
+    candidates: list[Path] = []
+    if ctx.cwd:
+        candidates.append(Path(ctx.cwd) / ".pawstack" / "policy.json")
+    if ctx.config_dir is not None:
+        candidates.append(Path(ctx.config_dir) / "pawstack-policy.json")
+    home = Path(ctx.home_dir) if ctx.home_dir is not None else Path.home()
+    candidates.append(home / ".pawstack" / "policy.json")
+
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        a = [str(x).strip().lower() for x in (data.get("allowed_model_prefixes") or []) if str(x).strip()]
+        b = [str(x).strip().lower() for x in (data.get("banned_model_prefixes") or []) if str(x).strip()]
+        if a or b:
+            return a, b
+    return [], []
+
+
+def _model_disallowed(model_name: str, allowed: list[str], banned: list[str]) -> str | None:
+    m = model_name.strip().lower()
+    if not m:
+        return None
+    for b in banned:
+        if m == b or m.startswith(b):
+            return f"matches banned prefix `{b}`"
+    if allowed and not any(m == a or m.startswith(a) for a in allowed):
+        return f"not in allowed prefixes ({', '.join(allowed)})"
+    return None
+
+
+def check_model_policy(tool_name: str, tool_input: dict[str, Any], ctx: AgentContext) -> Verdict:
+    """E1: block banned or disallowed model providers on agent/swarm/workflow calls."""
+    allowed, banned = _load_model_policy(ctx)
+    if not allowed and not banned:
+        return allow()
+
+    ti = tool_input if isinstance(tool_input, dict) else {}
+    models_to_check: list[str] = []
+
+    if tool_name == "swarm":
+        action = str(ti.get("action") or "").strip().lower()
+        if action in ("add", "model"):
+            m = str(ti.get("model") or ti.get("Model") or "").strip()
+            if m:
+                models_to_check.append(m)
+    elif tool_name in ("Agent", "Task", "invoke_subagent"):
+        m = str(ti.get("model") or ti.get("Model") or "").strip()
+        if m:
+            models_to_check.append(m)
+    elif tool_name in ("Workflow", "run_workflow"):
+        script = str(ti.get("script") or ti.get("Script") or "")
+        for match in re.finditer(r'\bmodel\s*[:=]\s*["\']([^"\']+)["\']', script):
+            models_to_check.append(match.group(1).strip())
+
+    for m in models_to_check:
+        why = _model_disallowed(m, allowed, banned)
+        if why:
+            allow_hint = f" ({', '.join(allowed)})" if allowed else ""
+            return deny(
+                "E1:banned-model",
+                f"Model `{m}` in `{tool_name}` is disallowed ({why}).",
+                f"Use an allowed model{allow_hint} or omit `model` to inherit; ask the owner if quota runs out.",
+            )
+    return allow()
+
+
 def check_agent_spawn(tool_name: str, tool_input: dict[str, Any], ctx: AgentContext) -> Verdict:
-    """E3/E17: guard `Agent`, legacy `Task`, and `Workflow` spawns for explicit model and fan-out."""
+    """E1/E3/E17: guard `Agent`, legacy `Task`, `swarm`, and `Workflow` spawns for model policy, explicit model, and fan-out."""
     ti = tool_input if isinstance(tool_input, dict) else {}
     hits: list[Verdict] = []
+
+    policy_v = check_model_policy(tool_name, ti, ctx)
+    if not policy_v.is_allow:
+        return policy_v
 
     def _pins(stype: str) -> bool:
         if ctx.profile_pins_model is not None:

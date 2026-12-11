@@ -5,7 +5,7 @@ Enforcement ladder: **prose -> check/type -> test -> architecture** ("up" means 
 
 | ID | Rule | Enforced by | Level | Scope | Status | Last breach |
 |---|---|---|---|---|---|---|
-| `E1` | No disabled or banned model providers (e.g. OpenAI in Capy) | Harness Settings -> Models | setting | `adapter:capy` | external | 2026-12-01 |
+| `E1` | No disabled or banned model providers (e.g. OpenAI in Capy, Claude in Antigravity) | [`hooks/core/guard_agent.py`](../hooks/core/guard_agent.py) (`banned-model` via `pawstack-policy.json` / `PAWSTACK_BANNED_MODELS`) + Harness Settings -> Models | check (hook) + setting | `core` | in-repo | swarm workers self-switched to Claude on low Gemini quota |
 | `E2` | Configured commit identity (`PAWSTACK_COMMIT_IDENTITY` / `.pawstack/identity`); no names, paths, or secrets in repos, PR text, or settings (legal notices exempt) | [`hooks/core/guard_privacy.py`](../hooks/core/guard_privacy.py), [`hooks/git/pre_commit.py`](../hooks/git/pre_commit.py), [`hooks/git/pre_push.py`](../hooks/git/pre_push.py), [`hooks/shims/cli_gate.py`](../hooks/shims/cli_gate.py) + CI | check (hook + CI) | `core` | in-repo | surname/path/secret leak across PRs #1–#7 |
 | `E3` | One `MODELS.md` table (`role -> model, effort`); explicit subagent model | [`hooks/core/guard_agent.py`](../hooks/core/guard_agent.py) (`subagent-model`) + [`core/models.example.md`](models.example.md) | single source + hook | `core` | in-repo | 30+ sessions restating subagent model; ~70 missing-model errors |
 | `E4` | Watch your crew | Heartbeat automation per Captain | automation | `adapter:capy` | external | stalled crew thread unnoticed 15 h |

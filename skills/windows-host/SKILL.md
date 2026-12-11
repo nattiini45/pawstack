@@ -5,7 +5,7 @@ pack: ops-and-platform
 ---
 # Windows host
 1. Name the shell you are in: PowerShell 5.1, pwsh, Git Bash or cmd. Never infer it from the OS. PowerShell syntax only in PowerShell, POSIX only in Bash. Commands handed to the owner name their shell.
-2. PowerShell 5.1: chain with `;` and check `$LASTEXITCODE` (no `&&` or `||`); call `curl.exe`, not the `curl` alias; keep `.ps1` files ASCII; write `$env:VAR`, never a bare `$VAR`.
+2. PowerShell 5.1: chain with `;` and check `$LASTEXITCODE` (no `&&` or `||`); call `curl.exe`, not the `curl` alias; keep `.ps1` files ASCII; write `$env:VAR`, never a bare `$VAR`; use single-quoted here-strings (`@'...'@` + `.Replace()`) for text containing backticks; wrap collections in `@(...)` before `.Count` under `Set-StrictMode`.
 3. Git Bash: set `MSYS_NO_PATHCONV=1` for arguments that start with `/`; native programs get `C:/...` paths.
 4. Scripts over one line, or with quotes, apostrophes or backslashes, go in a file under {{PATH:scratch}} and run from there. Commit messages go through `-F`. No inline heredoc Python or Node.
 5. Text: set `PYTHONUTF8=1`; pass `encoding="utf-8"` on file I/O; write UTF-8 without BOM for JSON and JS; read PowerShell output as `utf-8-sig`. Edit JSON by parse and dump. Call the venv interpreter by path; `python` may be the Store alias.
