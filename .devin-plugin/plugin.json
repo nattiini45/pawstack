@@ -1,0 +1,6 @@
+{
+  "name": "pawstack",
+  "version": "0.1.0",
+  "description": "Pawstack Core rules, skills, and on-demand checks for Devin.",
+  "skills": "adapters/devin/skills"
+}
