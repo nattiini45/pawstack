@@ -1666,6 +1666,17 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         with self.assertRaises(self.refs.Unavailable):
             self.refs.list_guidance("fx", "reference/up", self.base)
 
+    def test_review_unwritable_cache_and_missing_list_dir_fail_closed(self) -> None:
+        blocker = Path(self.tmp) / "file-not-dir"
+        blocker.write_text("x", encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.refs.main(["--dir", str(blocker / "cache"), "fetch", "fx"]), 2)
+        self.assertIn("UNAVAILABLE", err.getvalue())
+        self.refs.fetch("fx", self.base)
+        with self.assertRaises(self.refs.Unavailable):
+            self.refs.list_guidance("fx", "no-such-dir", self.base)
+
     def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
         with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):
             with self.assertRaisesRegex(self.refs.Unavailable, "offline or unavailable"):

@@ -138,6 +138,8 @@ def list_guidance(family: str, sub: str, base: Path) -> list[str]:
     if sub and (Path(sub).is_absolute() or ".." in Path(sub).parts):
         raise Unavailable(f"{family}: {sub!r} is not inside the family root; refused")
     start = _no_symlinks(root, sub, family) if sub else root
+    if not start.is_dir():
+        raise Unavailable(f"{family}: {sub!r} is not a directory in the pinned tree")
     return sorted(p.relative_to(root).as_posix() for p in start.rglob("*")
                   if p.is_file() and not p.is_symlink() and p.name.endswith(READABLE_SUFFIXES))
 
@@ -155,7 +157,10 @@ def fetch(family: str, base: Path) -> Path:
                 shutil.rmtree(dest, ignore_errors=True)
     tmp = base / family / f".tmp-{pin['rev']}-{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
+    try:
+        tmp.mkdir(parents=True)
+    except OSError as exc:
+        raise Unavailable(f"{family}: cannot create cache directory under {base} ({exc})") from exc
     try:
         for step in (["init", "-q"],
                      ["sparse-checkout", "set", "--no-cone", f"/{pin['root']}/", "/LICENSE*", "/NOTICE*"],
