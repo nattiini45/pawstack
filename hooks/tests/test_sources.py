@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import shutil
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -232,6 +233,48 @@ class ExternalPackSourceTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(paw_install.main(["--uninstall", "--target-dir", str(target)]), 0)
         self.assertFalse((target / "skills" / "fixture-entry" / "SKILL.md").exists())
+
+    def test_check_budgets_prints_one_line_error_for_bad_toolkit(self) -> None:
+        f = self.path_sources(["fixture-entry"])
+        (self.tmp / "kit" / "pawstack-pack.json").unlink()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = paw_budgets.main(["--sources", str(f), "--sources-cache", str(self.cache)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.getvalue(), "ERROR: source fixture: pawstack-pack.json is missing\n")
+
+    def test_changed_path_source_says_what_changed(self) -> None:
+        f = self.path_sources(["fixture-entry", "fixture-old"])
+        target = self.tmp / "target"
+        _, first = self.install(target, f)
+        self.assertIn("source fixture: none -> path", first)
+        _, same = self.install(target, f)
+        self.assertNotIn("source fixture", same)
+        manifest_path = self.tmp / "kit" / "pawstack-pack.json"
+        old_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["packs"]["main"]["skills"] = ["fixture-entry"]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        new_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        _, changed = self.install(target, f)
+        self.assertIn(f"source fixture: path manifest {old_sha[:12]} -> {new_sha[:12]}", changed)
+        self.assertNotIn("path -> path", changed)
+
+    def test_unreachable_git_source_message_is_text(self) -> None:
+        missing = self.tmp / "nope"
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": missing.as_uri(), "rev": "c" * 40}})
+        with self.assertRaises(RuntimeError) as ctx:
+            self.toolkits(f)
+        msg = str(ctx.exception)
+        self.assertNotIn("['", msg)
+        self.assertIn("does not appear to be a git repository", msg)
+        self.assertNotIn("\n", msg)
+
+    def test_git_error_redacts_url_credentials(self) -> None:
+        self.assertEqual(
+            paw_sources._git_error_text("fatal: unable to access 'https://user:tok@host.invalid/x.git/': boom\n\nretry\n"),
+            "fatal: unable to access 'https://***@host.invalid/x.git/': boom retry",
+        )
 
     def test_install_aborts_before_write_when_source_missing(self) -> None:
         f = write_sources(self.tmp / "s.json", {"fixture": {"git": (self.tmp / "nope").as_uri(), "rev": "b" * 40}})

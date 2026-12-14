@@ -79,6 +79,11 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _git_error_text(stderr: str) -> str:
+    text = " ".join(line.strip() for line in stderr.splitlines() if line.strip())
+    return re.sub(r"://[^/@\s']+@", "://***@", text) or "no error output"
+
+
 def _verify_checkout(dest: Path, rev: str) -> bool:
     head = _git(["rev-parse", "HEAD"], dest)
     dirty = _git(["status", "--porcelain", "--ignored", "--untracked-files=all"], dest)
@@ -98,7 +103,7 @@ def fetch_git(name: str, url: str, rev: str, cache_dir: Path) -> Path:
         for step in (["init", "-q"], ["fetch", "-q", "--depth", "1", "--no-tags", url, rev], ["checkout", "-q", "--detach", rev]):
             res = _git(step, tmp)
             if res.returncode != 0:
-                raise RuntimeError(f"source {name}: git {step[0]} failed: {res.stderr.strip().splitlines()[-1:] or ''}")
+                raise RuntimeError(f"source {name}: git {step[0]} failed: {_git_error_text(res.stderr)}")
         if not _verify_checkout(tmp, rev):
             raise RuntimeError(f"source {name}: checkout does not match pinned rev {rev}")
         os.replace(tmp, dest)
