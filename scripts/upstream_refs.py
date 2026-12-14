@@ -11,7 +11,9 @@ Zero external dependencies (Python 3.10+ stdlib only).
 Checkouts live under --dir, `PAWSTACK_UPSTREAM_DIR`, or ~/.cache/pawstack/upstream, one per
 <family>/<rev>. Every read re-verifies the commit, the pinned tree id of the family root, and a
 clean family root and licence files (no edits, untracked files, hiding index flags or symlinks),
-and fails closed otherwise; `fetch` replaces a slot that fails verification. Only Markdown is served: launchers, scripts and
+and fails closed otherwise. `fetch` repairs only a slot it created: the new checkout is fetched
+first and the old one is kept beside it as <rev>.replaced-*; nothing is deleted, and any other
+directory in a slot is refused. Only Markdown is served: launchers, scripts and
 binaries in a checkout are never returned or run. Fetching disables git hooks, submodules and
 LFS filters, and checks out only the family root. Nothing here updates itself: changing a pin is
 a reviewed edit to PINS.
@@ -24,6 +26,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PINS: dict[str, dict[str, str]] = {
@@ -58,6 +61,7 @@ PINS: dict[str, dict[str, str]] = {
 }
 READABLE_SUFFIXES = (".md",)
 DEFAULT_DIR = "~/.cache/pawstack/upstream"
+OWNER_MARK = "pawstack-upstream-refs"
 _GIT_SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "-c", "submodule.recurse=false"]
 _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -147,14 +151,15 @@ def list_guidance(family: str, sub: str, base: Path) -> list[str]:
 def fetch(family: str, base: Path) -> Path:
     pin = _pin(family)
     dest = base / family / pin["rev"]
+    stale = None
     if dest.exists() or dest.is_symlink():
         try:
             return verified_root(family, base)
-        except Unavailable:
-            if dest.is_symlink():
-                dest.unlink()
-            else:
-                shutil.rmtree(dest, ignore_errors=True)
+        except Unavailable as exc:
+            if dest.is_symlink() or not (dest / ".git" / OWNER_MARK).is_file():
+                raise Unavailable(f"{family}: {dest} was not created by upstream_refs.py fetch; "
+                                  f"it is left untouched, move it aside to refetch") from exc
+            stale = exc
     tmp = base / family / f".tmp-{pin['rev']}-{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
     try:
@@ -170,7 +175,12 @@ def fetch(family: str, base: Path) -> Path:
             if res.returncode != 0:
                 last = (res.stderr.strip().splitlines() or [""])[-1]
                 raise Unavailable(f"{family}: git {step[0]} failed (offline or unavailable?): {last}")
+        (tmp / ".git" / OWNER_MARK).write_text(f"{family} {pin['rev']}\n", encoding="utf-8")
         try:
+            if stale is not None:
+                kept = dest.with_name(f"{dest.name}.replaced-{int(time.time())}-{os.getpid()}")
+                os.replace(dest, kept)
+                print(f"{family}: kept the unverified checkout at {kept} ({stale})", file=sys.stderr)
             os.replace(tmp, dest)
         except OSError as exc:
             raise Unavailable(f"{family}: could not place checkout at {dest} ({exc})") from exc

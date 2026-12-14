@@ -1677,6 +1677,35 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         with self.assertRaises(self.refs.Unavailable):
             self.refs.list_guidance("fx", "no-such-dir", self.base)
 
+    def test_repair_never_deletes_a_slot_it_cannot_verify_or_does_not_own(self) -> None:
+        U = self.refs.Unavailable
+        self.refs.fetch("fx", self.base)
+        slot = self.base / "fx" / self.pin["rev"]
+        sentinel = slot / "pkg/skill/reference/local-notes.md"
+        sentinel.write_text("keep me\n", encoding="utf-8")
+        with mock.patch.object(self.refs.subprocess, "run", side_effect=FileNotFoundError("git")):
+            with self.assertRaises(U):
+                self.refs.fetch("fx", self.base)
+        self.assertTrue(sentinel.is_file(), "git unavailable must not erase the slot")
+        with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "offline").as_uri()}):
+            with self.assertRaises(U):
+                self.refs.fetch("fx", self.base)
+        self.assertTrue(sentinel.is_file(), "offline refetch must not erase the slot")
+        self.refs.fetch("fx", self.base)
+        self.assertEqual(self.refs.guidance_path("fx", "reference/a.md", self.base).read_text(encoding="utf-8"), "FIXTURE-REFERENCE\n")
+        kept = [p for p in (self.base / "fx").iterdir() if p.name.startswith(self.pin["rev"] + ".replaced-")]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual((kept[0] / "pkg/skill/reference/local-notes.md").read_text(encoding="utf-8"), "keep me\n")
+
+        unowned = Path(self.tmp) / "other"
+        slot2 = unowned / "fx" / self.pin["rev"]
+        (slot2 / "mine").mkdir(parents=True)
+        (slot2 / "mine/data.txt").write_text("user data\n", encoding="utf-8")
+        with self.assertRaisesRegex(U, "not created by"):
+            self.refs.fetch("fx", unowned)
+        self.assertEqual((slot2 / "mine/data.txt").read_text(encoding="utf-8"), "user data\n")
+        self.assertEqual(sorted(p.name for p in (unowned / "fx").iterdir()), [self.pin["rev"]])
+
     def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
         with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):
             with self.assertRaisesRegex(self.refs.Unavailable, "offline or unavailable"):
