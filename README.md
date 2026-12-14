@@ -1,6 +1,6 @@
 # pawstack
 
-Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **nine harnesses**: **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, and **Hark**.
+Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **ten harnesses**: **Codex**, **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, and **Hark**.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
 
@@ -27,7 +27,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
     - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
     - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py` and `hermes_plugin/`), and `hooks/tests/test_hooks.py`.
-- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, and `workbuddy`.
+- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, and `codex`.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
 - `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
 - `dist/` — Gitignored compiled per-harness bundles.
@@ -67,6 +67,20 @@ Harness notes:
 - **WorkBuddy AI:** Claude-Code-compatible hooks merged into `settings.json`; approve the five pawstack entries in `/hooks`. Hooks run under Git Bash on Windows, so the installer pins an absolute, quoted interpreter (`sys.executable`, never a `WindowsApps` stub; override with `PAWSTACK_PYTHON`). Portable `dist/` keeps bare `python`.
 - **MiniMax Code:** compiles a local Plugin V1 package (`.minimax-plugin/plugin.json`, `hooks/hooks.json`, MIT paw icons). Portable builds use `${PLUGIN_ROOT}`; installed builds carry concrete quoted paths, so PowerShell never expands a POSIX variable.
 - **Hark:** the always-on core compiles to `project-skill.md` (the Hark *project skill*); playbooks become Hark custom skills. `dist/hark/hark-skills.json` carries both as `skill create` payloads. Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR.
+
+### Codex native plugin
+
+Build the selected packs locally before registering the marketplace. The generated bundle is not checked in, so register this checkout rather than its GitHub URL. Run from the repository root:
+
+```sh
+python -B scripts/build.py --host codex --pack core
+codex plugin marketplace add .
+codex plugin add pawstack@pawstack-local
+```
+
+Open a new local Codex chat and invoke a Pawstack skill, such as **pickup**. For automatic rule context, review the plugin's **SessionStart** hook in Codex (Settings → Hooks or `/hooks`). Only the approved hook reads the compiled rules; it does not block commands, and `/careful` and `/freeze` are advisory. Run the pre-PR gate explicitly. Python 3.10+ must be on PATH for the hook (use `python3` on macOS/Linux).
+
+To update, rebuild with the desired packs, then remove and re-add `pawstack@pawstack-local` so Codex copies the new bundle. Review the hook again if Codex requests it. To remove the plugin, run `codex plugin remove pawstack@pawstack-local`.
 
 ### External pack sources
 

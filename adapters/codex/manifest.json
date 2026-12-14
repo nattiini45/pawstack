@@ -1,0 +1,70 @@
+{
+  "id": "codex",
+  "bundle_notices": true,
+  "display_name": "OpenAI Codex",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "advisory",
+    "git_hooks_bypassed_by_pr_tool": true
+  },
+  "paths": {
+    "rules_file": "rules.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/codex.md",
+    "skills_subdir": "skills",
+    "scratch": "<repo>/.pawstack-tmp/<run>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "manual_only_policy": "codex",
+    "keep_fields": [
+      "name",
+      "description"
+    ],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "hooks": {
+    "mode": "advisory",
+    "shim": "cli_gate.py",
+    "config_file": "hooks/hooks.json",
+    "events": [
+      "SessionStart"
+    ]
+  },
+  "install": {
+    "default_target": "~/.codex/pawstack",
+    "python": "python",
+    "descriptive_tokens": [
+      "PATH:worker",
+      "PATH:quirks",
+      "PATH:skills",
+      "PATH:rules",
+      "PRE_PR_GATE"
+    ],
+    "post_install_note": "Use the native plugin marketplace setup in README.md; copying a bundle alone does not activate it."
+  },
+  "tokens": {
+    "LEAD": "Codex lead agent",
+    "TOOL:ask": "request_user_input or chat",
+    "TOOL:shell": "shell",
+    "TOOL:read": "file read",
+    "TOOL:edit": "apply_patch",
+    "TOOL:write": "apply_patch",
+    "TOOL:spawn": "spawn_agent",
+    "TOOL:message": "the subagent messaging tool",
+    "TOOL:schedule": "Codex automations when available",
+    "PATH:worker": "<Pawstack plugin root>/worker.md",
+    "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
+    "PATH:quirks": "<Pawstack plugin root>/bindings/codex.md",
+    "PATH:skills": "<Pawstack plugin root>/skills",
+    "PATH:rules": "<Pawstack plugin root>/rules.md",
+    "PRE_PR_GATE": "python -B \"<Pawstack plugin root>/hooks/shims/cli_gate.py\" pre-pr",
+    "CAPABILITY:safety_banner": "> **Safety Advisory (Codex):** SessionStart loads rules after hook review; it does not block tool calls. Run the pre-PR gate explicitly.",
+    "CAPABILITY:hook_runtime": "Native Codex SessionStart context + optional repository git hooks + explicit cli_gate.py; no Codex pre-tool enforcement."
+  }
+}

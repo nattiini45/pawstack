@@ -1364,6 +1364,62 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
                     proc.wait(timeout=5)
 
 
+class CodexAdapterBuildTests(unittest.TestCase):
+    def test_native_codex_plugin_and_session_hook(self) -> None:
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        sys.path.insert(0, str(_HOOKS_ROOT.parent / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+
+        with tempfile.TemporaryDirectory(prefix="pawstack codex ") as tmp:
+            root = Path(tmp)
+            bundle = paw_build.build_host_bundle(paw_build.REPO_ROOT, "codex", "core")
+            plugin = json.loads(bundle[".codex-plugin/plugin.json"])
+            self.assertEqual(plugin["name"], "pawstack")
+            self.assertEqual(plugin["skills"], "./skills")
+            for notice in ("LICENSE", "THIRD_PARTY.md"):
+                self.assertEqual(bundle[notice], (paw_build.REPO_ROOT / notice).read_bytes())
+            self.assertIn("skills/pickup/SKILL.md", bundle)
+            self.assertEqual(bundle["skills/ship-deploy/agents/openai.yaml"], b"policy:\n  allow_implicit_invocation: false\n")
+            self.assertNotIn("skills/pickup/agents/openai.yaml", bundle)
+            self.assertEqual(sum(name.endswith("/SKILL.md") for name in bundle), 12)
+            hook_path = plugin["hooks"].removeprefix("./")
+            hooks = json.loads(bundle[hook_path])["hooks"]
+            self.assertEqual(set(hooks), {"SessionStart"})
+            handler = hooks["SessionStart"][0]["hooks"][0]
+            key = "commandWindows" if os.name == "nt" else "command"
+            command = handler[key].split(" ", 1)[1]
+            for name in ("rules.md", "hooks/shims/codex_session_start.py"):
+                dest = root / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(bundle[name])
+            result = subprocess.run(
+                f'"{sys.executable}" {command}', shell=True,
+                env={**os.environ, "PLUGIN_ROOT": str(root)}, input="{}",
+                capture_output=True, text=True, encoding="utf-8", timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            hook_output = json.loads(result.stdout)["hookSpecificOutput"]
+            self.assertEqual(hook_output["hookEventName"], "SessionStart")
+            self.assertIn("Pawstack plugin root", hook_output["additionalContext"])
+            self.assertIn(bundle["rules.md"].decode("utf-8").strip(), hook_output["additionalContext"])
+            (root / "rules.md").unlink()
+            no_rules = subprocess.run(
+                f'"{sys.executable}" {command}', shell=True,
+                env={**os.environ, "PLUGIN_ROOT": str(root)}, input="{}",
+                capture_output=True, text=True, encoding="utf-8", timeout=10,
+            )
+            self.assertEqual(no_rules.returncode, 0, no_rules.stderr)
+            self.assertEqual(no_rules.stdout, "")
+
+
 class HarkAdapterBuildTests(unittest.TestCase):
     """Hark adapter: always-on core -> one project skill, playbooks -> custom skills (<= 160-char descriptions)."""
 
