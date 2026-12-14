@@ -1408,7 +1408,7 @@ class ModelPolicyGuardTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            ctx = AgentContext(cwd=tmp, config_dir=tmp, env={})
+            ctx = AgentContext(cwd=tmp, config_dir=tmp, env={}, state_dir=Path(tmp) / "state")
 
             # Banned provider in swarm add & swarm model switch -> DENY E1:banned-model
             v_add = check_agent_spawn("swarm", {"action": "add", "name": "w1", "model": "claude-opus-5-5-high"}, ctx)
@@ -1436,7 +1436,7 @@ class ModelPolicyGuardTests(unittest.TestCase):
             )
 
             # With no policy configured (e.g. Claude Code default), Claude models are allowed
-            ctx_open = AgentContext(cwd=tmp, config_dir=Path(tmp) / "none", env={})
+            ctx_open = AgentContext(cwd=tmp, config_dir=Path(tmp) / "none", env={}, state_dir=Path(tmp) / "state")
             self.assertEqual(
                 check_agent_spawn("Agent", {"subagent_type": "Explore", "model": "claude-sonnet-5-5"}, ctx_open).decision,
                 Decision.ALLOW,
