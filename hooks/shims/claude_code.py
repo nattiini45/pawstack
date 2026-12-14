@@ -30,7 +30,7 @@ from shims.common_io import (
     read_stdin_bounded,
     record_touched_file,
     run_shim_safely,
-    agents_md_stop_findings,
+    agents_md_stop_report,
     touched_uncommitted_files,
     unpushed_commit_count,
 )
@@ -125,14 +125,19 @@ def handle_payload(
         return 0, None
 
     if event == "Stop":
+        e27: tuple[list[str], list[str]] = ([], [])
+        if not (payload.get("stop_hook_active") or payload.get("continuationActive")):
+            e27 = agents_md_stop_report(hi.session_id, hi.cwd, state_dir=state_dir)
         v = check_stop(
             payload,
             touched_uncommitted=lambda: touched_uncommitted_files(hi.session_id, hi.cwd, state_dir=state_dir),
-            agents_md_findings=lambda: agents_md_stop_findings(hi.session_id, hi.cwd, state_dir=state_dir),
+            agents_md_findings=lambda: e27[0],
             unpushed_commits=lambda: unpushed_commit_count(hi.cwd),
         )
         if v.decision == Decision.BLOCK_ONCE:
             return 0, {"decision": "block", "reason": v.format_message()}
+        if e27[1] and host == "claude-code":
+            return 0, {"systemMessage": "[pawstack:E27] AGENTS.md notes (not blocking): " + "; ".join(e27[1][:5])}
         return 0, None
 
     if event == "SessionStart":

@@ -1734,6 +1734,127 @@ class TestE27AgentsMdLint(unittest.TestCase):
             self.assertEqual(gate.returncode, 0, gate.stderr)
             self.assertIn("1 older AGENTS.md finding", gate.stdout)
 
+    def _touch_and_stop(self, tmp: str, sdir: str, sid: str = "s3") -> tuple[int, object]:
+        from shims.claude_code import handle_payload
+
+        base = {"session_id": sid, "cwd": tmp}
+        handle_payload({**base, "tool_name": "Write", "tool_input": {"file_path": str(Path(tmp, "AGENTS.md"))}}, event_arg="PostToolUse", state_dir=sdir)
+        return handle_payload({**base}, event_arg="Stop", state_dir=sdir)
+
+    def test_f6_stop_says_when_base_is_unknown_without_blocking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as sdir:
+            _git(tmp, "init", "-q", "-b", "trunk")
+            _git(tmp, "config", "user.name", "Owner Dev")
+            _git(tmp, "config", "user.email", "owner@users.noreply.github.com")
+            Path(tmp, "docs").mkdir()
+            Path(tmp, "docs", "a.md").write_text("a\n", encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("Dead: `docs/gone.md`.\n", encoding="utf-8")
+            self._commit_all(tmp, "base", "AGENTS.md", "docs/a.md")
+            code, out = self._touch_and_stop(tmp, sdir)
+            self.assertIsInstance(out, dict)
+            self.assertNotEqual(out.get("decision"), "block")
+            self.assertIn("no base branch", out.get("systemMessage", ""))
+            from shims.claude_code import handle_payload
+
+            _, again = handle_payload({"session_id": "s3", "cwd": tmp}, event_arg="Stop", state_dir=sdir)
+            self.assertIsNone(again)
+
+    def test_f14_npm_script_with_colon_removed_on_branch_is_new(self) -> None:
+        from core.agents_md import lint_repo, split_new
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            Path(tmp, "package.json").write_text('{"scripts": {"test:unit": "x"}}', encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("- `npm run test:unit`\n", encoding="utf-8")
+            self._commit_all(tmp, "base", "package.json", "AGENTS.md")
+            _git(tmp, "checkout", "-q", "-b", "feature")
+            Path(tmp, "package.json").write_text('{"scripts": {"build": "y"}}', encoding="utf-8")
+            new, _ = split_new(tmp, lint_repo(tmp), base="main")
+            self.assertEqual([f.rule for f in new], ["E27:agents-md-dead-command"])
+
+    def test_f15_manifest_added_by_branch_is_new_failed_read_is_old(self) -> None:
+        from core import agents_md
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "- `npm run lint`\n")
+            Path(tmp, "package.json").write_text('{"scripts": {"test": "x"}}', encoding="utf-8")
+            new, _ = agents_md.split_new(tmp, agents_md.lint_repo(tmp), base="main")
+            self.assertEqual([f.rule for f in new], ["E27:agents-md-dead-command"])
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            Path(tmp, "package.json").write_text('{"scripts": {"test": "x"}}', encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("- `npm run lint`\n", encoding="utf-8")
+            self._commit_all(tmp, "base", "package.json", "AGENTS.md")
+            _git(tmp, "checkout", "-q", "-b", "feature")
+            real = agents_md.git_run
+
+            def no_show(cwd: str, *args: str, **kw: object) -> str | None:
+                return None if args and args[0] == "show" else real(cwd, *args, **kw)
+
+            with mock.patch.object(agents_md, "git_run", side_effect=no_show):
+                new, old = agents_md.split_new(tmp, agents_md.lint_repo(tmp), base="main")
+            self.assertEqual(new, [])
+            self.assertEqual(len(old), 1)
+
+    def test_f16_make_flags_are_not_targets(self) -> None:
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "- `make -C frontend build`\n- `make -j4 test`\n- `make --always-make build`\n")
+            Path(tmp, "Makefile").write_text("build:\n\techo hi\n", encoding="utf-8")
+            self.assertEqual(lint_repo(tmp), [])
+
+    def test_f17_unreadable_manifest_or_rules_file_is_reported_not_crashed(self) -> None:
+        from core import agents_md
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "- `npm run lint`\n")
+            Path(tmp, "package.json").write_text('{"scripts": {}}', encoding="utf-8")
+            real_read = Path.read_text
+
+            def deny(self_p: Path, *a: object, **k: object) -> str:
+                if self_p.name in ("package.json", "AGENTS.md"):
+                    raise PermissionError(13, "denied", str(self_p))
+                return real_read(self_p, *a, **k)
+
+            with mock.patch.object(Path, "read_text", deny):
+                found = agents_md.lint_repo(tmp)
+            self.assertEqual([f.rule for f in found], ["E27:agents-md-unreadable"])
+            self.assertFalse(found[0].fail)
+            with mock.patch.object(Path, "read_text", lambda s, *a, **k: deny(s, *a, **k) if s.name == "package.json" else real_read(s, *a, **k)):
+                found = agents_md.lint_repo(tmp)
+            self.assertEqual([f.rule for f in found], ["E27:agents-md-unreadable"])
+
+    def test_f18_pre_commit_ignores_untracked_rules_files(self) -> None:
+        sys.path.insert(0, str(_HOOKS_ROOT))
+        from git.pre_commit import run_pre_commit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "ok\n")
+            Path(tmp, "CLAUDE.md").write_text("key ghp_" + "d" * 30 + "\n", encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("ok, edited\n", encoding="utf-8")
+            _git(tmp, "add", "AGENTS.md")
+            fails = run_pre_commit(tmp, env={})
+            self.assertFalse(any("E27" in f for f in fails), fails)
+
+    def test_f19_stop_blocks_only_on_fail_level_and_notes_advisory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as sdir:
+            self._repo(tmp, "ok\n")
+            Path(tmp, "AGENTS.md").write_text("ok\nNow: `skills/nope/SKILL.md`.\n", encoding="utf-8")
+            self._commit_all(tmp, "dead line", "AGENTS.md")
+            code, out = self._touch_and_stop(tmp, sdir, "s4")
+            self.assertIsInstance(out, dict)
+            self.assertNotEqual(out.get("decision"), "block")
+            self.assertIn("E27:agents-md-dead-path", out.get("systemMessage", ""))
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as sdir:
+            self._repo(tmp, "ok\n")
+            Path(tmp, "AGENTS.md").write_text("- a repo fact that is long enough.\n" * 300, encoding="utf-8")
+            self._commit_all(tmp, "grow", "AGENTS.md")
+            code, out = self._touch_and_stop(tmp, sdir, "s5")
+            self.assertEqual(out["decision"], "block")
+            self.assertIn("E27:agents-md-budget", out["reason"])
+            self.assertNotIn("keep", out["reason"])
+
     def test_old_malformed_markers_with_unrelated_edit_do_not_fail_pre_pr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self._repo(tmp, "<!-- PAWSTACK:START -->\nrules\nfirst line\n")
@@ -1802,8 +1923,8 @@ class TestE27AgentsMdLint(unittest.TestCase):
             _git(tmp, "add", "AGENTS.md")
             _git(tmp, "commit", "-qm", "dead line")
             code, out = handle_payload({**base}, event_arg="Stop", state_dir=sdir)
-            self.assertEqual(out["decision"], "block")
-            self.assertIn("E27:agents-md-dead-path", out["reason"])
+            self.assertNotEqual(out.get("decision"), "block")
+            self.assertIn("E27:agents-md-dead-path", out["systemMessage"])
 
 
 if __name__ == "__main__":

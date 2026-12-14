@@ -233,13 +233,13 @@ def check_stop(
         reasons.append(f"{unpushed} commit(s) on this branch are not pushed")
         fixes.append("Push the branch if ready, or note the unpushed commits explicitly.")
 
-    # 4. E27: AGENTS.md rot this branch introduced (older rot never blocks).
+    # 4. E27: fail-level AGENTS.md rot this branch introduced (leak, cap, markers); advisory and older findings never block.
     agents = agents_md_findings() if agents_md_findings else []
     if agents:
         rule_ids.append("E27:agents-md")
         suffix = "; ..." if len(agents) > 3 else ""
         reasons.append(f"{len(agents)} new AGENTS.md finding(s) from this branch ({'; '.join(agents[:3])}{suffix})")
-        fixes.append("Update or delete each flagged line (or end an intentional one with `<!-- keep -->`); `cli_gate.py agents-md` lists everything.")
+        fixes.append("Remove the leaked value, repair the PAWSTACK markers so one pair remains, or trim the file under the 8 KB cap; `cli_gate.py agents-md` lists every finding.")
 
     if not reasons:
         return allow()

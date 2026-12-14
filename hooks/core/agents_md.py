@@ -26,7 +26,7 @@ _PATH_BAD = re.compile(r"[\s<>{}*$?|()\[\]=,;'\"]")
 _PATH_TAIL = re.compile(r"(?::\d+(?:-\d+)?|#.*)$")
 _PY = re.compile(r"^(?:python3?|py)\s+(?:-[A-Za-z]+\s+)*([^\s-][^\s]*\.py)\b")
 _RUN = re.compile(r"^(?:npm|pnpm|yarn|bun)\s+run\s+([\w:.@/-]+)")
-_MAKE = re.compile(r"^make\s+([\w.-]+)")
+_MAKE = re.compile(r"^make\s+(\S+)")
 _MAKEFILES = ("GNUmakefile", "makefile", "Makefile")
 _LEGAL = re.compile(r"(?:Copyright\s*\(c\)|Adapted (?:in part )?from|SPDX-License-Identifier)", re.IGNORECASE)
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -198,7 +198,15 @@ def _make_targets_text(text: str) -> set[str]:
     return set(re.findall(r"^([\w.-]+)\s*:(?!=)", text, re.MULTILINE))
 
 
-def _command_finding(cmd: str, repo: _Repo, here: Path) -> tuple[str, tuple[str, ...]] | None:
+def _read_manifest(man: Path) -> str | None:
+    try:
+        return man.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _command_finding(cmd: str, repo: _Repo, here: Path) -> tuple[str, str, tuple[str, ...]] | None:
+    """Return (rule, message, targets) for a checkable command that is dead or could not be checked."""
     root = repo.root
     cmd = cmd.strip().lstrip("$ ").strip()
     m = _PY.match(cmd)
@@ -206,23 +214,31 @@ def _command_finding(cmd: str, repo: _Repo, here: Path) -> tuple[str, tuple[str,
         script = m.group(1).removeprefix("./")
         if re.search(r"[<>{}$\"']", script) or (root / script).is_file() or (here / script).is_file():
             return None
-        return f"`{cmd}` runs `{script}`, which does not exist", (_rel(root, root / script), _rel(root, here / script))
+        return "E27:agents-md-dead-command", f"`{cmd}` runs `{script}`, which does not exist; update or delete the line.", (_rel(root, root / script), _rel(root, here / script))
     m = _RUN.match(cmd)
     if m:
         man = _manifest(here, root, ("package.json",))
         if man is None:
             return None
-        if m.group(1) in _npm_scripts_text(man.read_text(encoding="utf-8", errors="replace")):
-            return None
         mrel = _rel(root, man)
-        return f"`{cmd}`: no script `{m.group(1)}` in {mrel}", (f"npm:{mrel}:{m.group(1)}",)
+        text = _read_manifest(man)
+        if text is None:
+            return "E27:agents-md-unreadable", f"`{cmd}` not checked: {mrel} could not be read.", ()
+        if m.group(1) in _npm_scripts_text(text):
+            return None
+        return "E27:agents-md-dead-command", f"`{cmd}`: no script `{m.group(1)}` in {mrel}; update or delete the line.", (f"npm:{mrel}:{m.group(1)}",)
     m = _MAKE.match(cmd)
-    if m:
+    if m and not m.group(1).startswith("-"):
         man = _manifest(here, root, _MAKEFILES)
-        if man is None or m.group(1) in _make_targets_text(man.read_text(encoding="utf-8", errors="replace")):
+        if man is None:
             return None
         mrel = _rel(root, man)
-        return f"`{cmd}`: no make target `{m.group(1)}` in {mrel}", (f"make:{mrel}:{m.group(1)}",)
+        text = _read_manifest(man)
+        if text is None:
+            return "E27:agents-md-unreadable", f"`{cmd}` not checked: {mrel} could not be read.", ()
+        if m.group(1) in _make_targets_text(text):
+            return None
+        return "E27:agents-md-dead-command", f"`{cmd}`: no make target `{m.group(1)}` in {mrel}; update or delete the line.", (f"make:{mrel}:{m.group(1)}",)
     return None
 
 
@@ -270,7 +286,7 @@ def lint_text(top: str, rel: str, text: str, reference: str = "", repo: _Repo | 
         for span in spans:
             cmd = _command_finding(span, repo, here)
             if cmd:
-                found.append(Finding("E27:agents-md-dead-command", rel, no, cmd[0] + "; update or delete the line.", targets=cmd[1]))
+                found.append(Finding(cmd[0], rel, no, cmd[1], targets=cmd[2]))
                 continue
             if in_fence or " " in span.strip():
                 continue
@@ -297,12 +313,19 @@ def lint_repo(top: str, staged: bool = False, base: str | None = None, repo: _Re
     repo = repo or _Repo(top, base)
     out: list[Finding] = []
     for rel in rules_files(top):
-        text = git_run(top, "show", f":{rel}") if staged else None
-        if text is None:
+        if staged:
+            text = git_run(top, "show", f":{rel}")
+            if text is None:
+                continue
+        else:
             p = Path(top) / rel
             if not p.is_file():
                 continue
-            text = p.read_text(encoding="utf-8", errors="replace")
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                out.append(Finding("E27:agents-md-unreadable", rel, 1, "could not be read, so it was not linted."))
+                continue
         out.extend(lint_text(top, rel, text, reference, repo))
     return out
 
@@ -405,11 +428,15 @@ def split_new(
                     break
                 kind, _, rest = t.partition(":")
                 if kind in ("npm", "make") and rest:
-                    man, _, name = rest.rpartition(":")
-                    man_text = show(man)
-                    if man_text is not None:
-                        have = _npm_scripts_text(man_text) if kind == "npm" else _make_targets_text(man_text)
-                        is_new = name in have
+                    man, _, name = rest.partition(":")
+                    base_man = man if git_run(top, "cat-file", "-e", f"{mb}:{man}") is not None else renamed_from.get(man)
+                    if base_man is None:
+                        is_new = True
+                    else:
+                        man_text = show(base_man)
+                        if man_text is not None:
+                            have = _npm_scripts_text(man_text) if kind == "npm" else _make_targets_text(man_text)
+                            is_new = name in have
                 else:
                     t = t.rstrip("/")
                     is_new = t in removed or any(r.startswith(t + "/") for r in removed)

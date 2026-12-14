@@ -123,24 +123,42 @@ def touched_uncommitted_files(session_id: str, cwd: str, state_dir: str | Path |
     return out
 
 
-def agents_md_stop_findings(session_id: str, cwd: str, state_dir: str | Path | None = None) -> list[str]:
-    """E27 at Stop: lint only when this session wrote a file in the repo; return findings the branch introduced."""
+def agents_md_stop_report(session_id: str, cwd: str, state_dir: str | Path | None = None) -> tuple[list[str], list[str]]:
+    """E27 at Stop: lint only when this session wrote a file in the repo.
+
+    Returns (blocking, notes). Blocking = fail-level findings the branch introduced (leak, cap, markers),
+    matching pre-pr and pre-commit. Notes = advisory new findings and an unknown-base warning, each shown
+    at most once per session.
+    """
     try:
         from core import agents_md
         from core.shell_parse import git_run
-        from core.state import load_state
+        from core.state import load_state, update_state
 
-        touched = load_state(session_id, namespace="session", base_dir=state_dir).get("touched") or []
+        st = load_state(session_id, namespace="session", base_dir=state_dir)
+        touched = st.get("touched") or []
         top = git_run(cwd, "rev-parse", "--show-toplevel")
         if not touched or not top:
-            return []
+            return [], []
         root = os.path.normcase(os.path.abspath(top.strip()))
         if not any(os.path.normcase(os.path.abspath(p)).startswith(root + os.sep) for p in touched):
-            return []
-        new, _ = agents_md.lint_and_split(top.strip())
-        return [f.format() for f in new]
+            return [], []
+        notes: list[str] = []
+        new, _ = agents_md.lint_and_split(top.strip(), notes=notes)
+        blocking = [f.format() for f in new if f.fail]
+        notes += [f.format() for f in new if not f.fail]
+        shown = set(st.get("e27_shown") or [])
+        fresh = [n for n in notes if n not in shown]
+        if fresh:
+            update_state(session_id, lambda s: s.__setitem__("e27_shown", sorted(shown | set(fresh))), namespace="session", base_dir=state_dir)
+        return blocking, fresh
     except Exception:
-        return []
+        return [], []
+
+
+def agents_md_stop_findings(session_id: str, cwd: str, state_dir: str | Path | None = None) -> list[str]:
+    """Blocking E27 findings for shims with no non-blocking Stop channel."""
+    return agents_md_stop_report(session_id, cwd, state_dir=state_dir)[0]
 
 
 def unpushed_commit_count(cwd: str) -> int:
