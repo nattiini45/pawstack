@@ -123,6 +123,26 @@ def touched_uncommitted_files(session_id: str, cwd: str, state_dir: str | Path |
     return out
 
 
+def agents_md_stop_findings(session_id: str, cwd: str, state_dir: str | Path | None = None) -> list[str]:
+    """E27 at Stop: lint only when this session wrote a file in the repo; return findings the branch introduced."""
+    try:
+        from core import agents_md
+        from core.shell_parse import git_run
+        from core.state import load_state
+
+        touched = load_state(session_id, namespace="session", base_dir=state_dir).get("touched") or []
+        top = git_run(cwd, "rev-parse", "--show-toplevel")
+        if not touched or not top:
+            return []
+        root = os.path.normcase(os.path.abspath(top.strip()))
+        if not any(os.path.normcase(os.path.abspath(p)).startswith(root + os.sep) for p in touched):
+            return []
+        new, _ = agents_md.split_new(top.strip(), agents_md.lint_repo(top.strip()))
+        return [f.format() for f in new]
+    except Exception:
+        return []
+
+
 def unpushed_commit_count(cwd: str) -> int:
     from core.shell_parse import default_branch, git_run
 

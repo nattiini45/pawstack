@@ -7,6 +7,7 @@ Subcommands:
   pre-pr     [--repo <dir>] [--base <ref>] [--gate-diff <path>] [--log <file>]
   receipt    <path-to-run-receipt.json>
   budget     [--repo <dir>] [--home <dir>] [--warn <bytes>] [--cap <bytes>]
+  agents-md  [--repo <dir>]
   freeze     set <dir> [--session <id>] [--repo <dir>]
              clear     [--session <id>] [--repo <dir>]
              show      [--session <id>] [--repo <dir>]
@@ -26,6 +27,7 @@ _HOOKS_ROOT = Path(__file__).resolve().parents[1]
 if str(_HOOKS_ROOT) not in sys.path:
     sys.path.insert(0, str(_HOOKS_ROOT))
 
+from core.agents_md import lint_repo, split_new
 from core.guard_privacy import (
     DEFAULT_CODE_LEAK_PATTERNS,
     added_line_leaks,
@@ -144,7 +146,15 @@ def _cmd_pre_pr(args: argparse.Namespace) -> int:
         if hit["status"] == "over_cap":
             fails.append(f"[E21:rule-budget] `{hit['path']}` is {hit['bytes']} B (> {hit['cap']} B cap). Fix: trim or move detail into skills/.")
 
-    # 4. Gate-integrity diff scanner (scripts/gate_diff.py: RH-1..RH-16, PL-2) if available.
+    # 4. E27 repo AGENTS.md lint: fail/warn only on what this branch introduced.
+    notes: list[str] = []
+    new_md, old_md = split_new(top, lint_repo(top), base=base)
+    for f in new_md:
+        (fails if f.fail else notes).append(f"[{f.rule}] {f.path}:{f.line} {f.message}")
+    if old_md:
+        notes.append(f"[E27:agents-md] {len(old_md)} older AGENTS.md finding(s), not from this branch (not blocking; `cli_gate.py agents-md` lists them).")
+
+    # 5. Gate-integrity diff scanner (scripts/gate_diff.py: RH-1..RH-16, PL-2) if available.
     gate_diff_script = _find_gate_diff(args.gate_diff)
     gate_note = "gate_diff.py not present (skipped)"
     if gate_diff_script is not None:
@@ -170,6 +180,8 @@ def _cmd_pre_pr(args: argparse.Namespace) -> int:
                 except OSError:
                     pass
 
+    for n in notes:
+        sys.stdout.write(f"note: {n}\n")
     if fails:
         sys.stderr.write(f"pawstack cli_gate pre-pr FAILED ({gate_note}):\n")
         for f in fails:
@@ -210,6 +222,16 @@ def _cmd_budget(args: argparse.Namespace) -> int:
         sys.stderr.write(f"[pawstack:E21:rule-budget] {len(over)} rule file(s) exceed {args.cap} B cap. Fix: trim or offload to skills/.\n")
         return 1
     return 0
+
+
+def _cmd_agents_md(args: argparse.Namespace) -> int:
+    top = args.repo or git_run(os.getcwd(), "rev-parse", "--show-toplevel") or os.getcwd()
+    found = lint_repo(top)
+    for f in found:
+        sys.stdout.write(f"{'FAIL' if f.fail else 'WARN'} {f.format()}\n")
+    if not found:
+        sys.stdout.write("pawstack cli_gate agents-md: PASS (no findings)\n")
+    return 1 if any(f.fail for f in found) else 0
 
 
 def _cmd_freeze(args: argparse.Namespace) -> int:
@@ -265,6 +287,10 @@ def build_parser() -> argparse.ArgumentParser:
     bg.add_argument("--warn", type=int, default=RULE_BUDGET_WARN_BYTES)
     bg.add_argument("--cap", type=int, default=RULE_BUDGET_CAP_BYTES)
     bg.set_defaults(func=_cmd_budget)
+
+    am = sub.add_parser("agents-md", help="Lint repo AGENTS.md/CLAUDE.md/GEMINI.md: dead paths and commands, duplicates, budget, leaks (E27)")
+    am.add_argument("--repo", default=None)
+    am.set_defaults(func=_cmd_agents_md)
 
     fr = sub.add_parser("freeze", help="Set, clear, or inspect the fail-closed /freeze edit boundary (E12)")
     fr.add_argument("freeze_action", choices=["set", "clear", "show"])

@@ -932,7 +932,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             hooks = json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"], "pawstack")
             self.assertEqual(manifest["author"], "pawstack contributors")
-            self.assertEqual(len(manifest["skills"]), 34)
+            self.assertEqual(len(manifest["skills"]), 35)
             self.assertEqual(
                 set(hooks["hooks"]),
                 {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"},
@@ -1383,7 +1383,7 @@ class HarkAdapterBuildTests(unittest.TestCase):
         payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
         self.assertEqual(payload["project_skill"]["content"], rules)
         names = [s["name"] for s in payload["custom_skills"]]
-        self.assertEqual(len(names), 34)
+        self.assertEqual(len(names), 35)
         self.assertIn("tear-model-test", names)
         self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
         for skill in payload["custom_skills"]:
@@ -1441,6 +1441,165 @@ class ModelPolicyGuardTests(unittest.TestCase):
                 check_agent_spawn("Agent", {"subagent_type": "Explore", "model": "claude-sonnet-5-5"}, ctx_open).decision,
                 Decision.ALLOW,
             )
+
+
+class TestE27AgentsMdLint(unittest.TestCase):
+    """E27: repo AGENTS.md lint; blocks only on rot the branch introduced."""
+
+    def _repo(self, tmp: str, agents: str) -> str:
+        _init_repo(tmp)
+        Path(tmp, "skills", "commit").mkdir(parents=True)
+        Path(tmp, "skills", "commit", "SKILL.md").write_text("# commit\n", encoding="utf-8")
+        Path(tmp, "AGENTS.md").write_text(agents, encoding="utf-8")
+        _git(tmp, "add", "skills/commit/SKILL.md", "AGENTS.md")
+        _git(tmp, "commit", "-qm", "base")
+        _git(tmp, "checkout", "-q", "-b", "feature")
+        return tmp
+
+    def test_dead_path_stale_prefix_fixture(self) -> None:
+        # Real past mistake (CHANGELOG round 2): stale `/pawstack/` path prefixes that drifted from the layout.
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "# Repo rules\n\nCommit flow: `skills/pawstack/commit/SKILL.md`.\nLive: `skills/commit/SKILL.md`.\n")
+            found = lint_repo(tmp)
+            dead = [f for f in found if f.rule == "E27:agents-md-dead-path"]
+            self.assertEqual([(f.path, f.line) for f in dead], [("AGENTS.md", 3)])
+            self.assertIn("skills/pawstack/commit/SKILL.md", dead[0].message)
+
+    def test_budget_fixture_39kb(self) -> None:
+        # Real past mistake (rules-table E21): a 39 KB AGENTS.md silently truncated past 24 KB.
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            body = "".join(f"- rule number {i:05d} keeps a fact about this repo.\n" for i in range(800))
+            self._repo(tmp, body[:39_000])
+            budget = [f for f in lint_repo(tmp) if f.rule == "E27:agents-md-budget"]
+            self.assertEqual(len(budget), 1)
+            self.assertTrue(budget[0].fail)
+
+    def test_pawstack_block_and_keep_lines_are_ignored(self) -> None:
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(
+                tmp,
+                "<!-- PAWSTACK:START -->\nSee `skills/gone/SKILL.md`.\n<!-- PAWSTACK:END -->\n"
+                "Old: `skills/old/x.md` <!-- keep -->\n",
+            )
+            self.assertEqual(lint_repo(tmp), [])
+
+    def test_dead_command_checks_python_npm_make_and_skips_unknown(self) -> None:
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "x\n")
+            Path(tmp, "package.json").write_text('{"scripts": {"test": "x"}}', encoding="utf-8")
+            Path(tmp, "Makefile").write_text("build:\n\techo hi\n", encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text(
+                "- `python -B scripts/gone.py --check`\n- `npm run lint`\n- `npm run test`\n"
+                "- `make deploy`\n- `make build`\n- `cargo nextest run`\n",
+                encoding="utf-8",
+            )
+            dead = [(f.line, f.rule) for f in lint_repo(tmp)]
+            self.assertEqual(dead, [(1, "E27:agents-md-dead-command"), (2, "E27:agents-md-dead-command"), (4, "E27:agents-md-dead-command")])
+
+    def test_duplicate_lines(self) -> None:
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            line = "- Always run the unit tests before you open a pull request.\n"
+            self._repo(tmp, line + "other\n" + line.upper())
+            dup = [f for f in lint_repo(tmp) if f.rule == "E27:agents-md-duplicate"]
+            self.assertEqual([f.line for f in dup], [3])
+
+    def test_older_rot_never_blocks_unrelated_work(self) -> None:
+        from core.agents_md import lint_repo, split_new
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "Dead since long ago: `skills/gone/SKILL.md`.\n")
+            Path(tmp, "README.md").write_text("# changed\n", encoding="utf-8")
+            new, old = split_new(tmp, lint_repo(tmp), base="main")
+            self.assertEqual(new, [])
+            self.assertEqual(len(old), 1)
+            _git(tmp, "add", "README.md")
+            _git(tmp, "commit", "-qm", "unrelated")
+            gate = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["pre-pr", "--repo", tmp, "--base", "main"])
+            self.assertEqual(gate.returncode, 0, gate.stderr)
+            self.assertIn("E27", gate.stdout)
+
+    def test_branch_introduced_rot_is_new(self) -> None:
+        from core.agents_md import lint_repo, split_new
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "Commit flow: `skills/commit/SKILL.md`.\n")
+            _git(tmp, "rm", "-q", "skills/commit/SKILL.md")
+            new, _ = split_new(tmp, lint_repo(tmp), base="main")
+            self.assertEqual([f.rule for f in new], ["E27:agents-md-dead-path"])
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "ok\n")
+            Path(tmp, "AGENTS.md").write_text("ok\nNew: `skills/nope/SKILL.md`.\n", encoding="utf-8")
+            new, _ = split_new(tmp, lint_repo(tmp), base="main")
+            self.assertEqual([(f.rule, f.line) for f in new], [("E27:agents-md-dead-path", 2)])
+            _git(tmp, "add", "AGENTS.md")
+            _git(tmp, "commit", "-qm", "add dead line")
+            gate = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["pre-pr", "--repo", tmp, "--base", "main"])
+            self.assertEqual(gate.returncode, 0, gate.stderr)
+            self.assertIn("dead-path", gate.stdout + gate.stderr)
+
+    def test_branch_taking_file_over_cap_fails_pre_pr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "small\n")
+            Path(tmp, "AGENTS.md").write_text("- a repo fact that is long enough.\n" * 300, encoding="utf-8")
+            _git(tmp, "add", "AGENTS.md")
+            _git(tmp, "commit", "-qm", "grow")
+            gate = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["pre-pr", "--repo", tmp, "--base", "main"])
+            self.assertEqual(gate.returncode, 1)
+            self.assertIn("E27:agents-md-budget", gate.stderr)
+
+    def test_cli_agents_md_reports_everything(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "Dead since long ago: `skills/gone/SKILL.md`.\n")
+            out = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["agents-md", "--repo", tmp])
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("E27:agents-md-dead-path", out.stdout)
+            self.assertIn("AGENTS.md:1", out.stdout)
+
+    def test_stop_blocks_once_on_new_findings_then_allows(self) -> None:
+        msgs = lambda: ["AGENTS.md:2 [E27:agents-md-dead-path] `skills/nope/SKILL.md` does not exist."]
+        v = check_stop({}, agents_md_findings=msgs)
+        self.assertEqual(v.decision, Decision.BLOCK_ONCE)
+        self.assertIn("E27:agents-md", v.rule_id)
+        v2 = check_stop({"stop_hook_active": True}, agents_md_findings=msgs)
+        self.assertEqual(v2.decision, Decision.ALLOW)
+
+    def test_stop_helper_skips_lint_when_session_touched_nothing(self) -> None:
+        from shims.common_io import agents_md_stop_findings
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as sdir:
+            self._repo(tmp, "ok\n")
+            with mock.patch("core.agents_md.lint_repo") as lint:
+                self.assertEqual(agents_md_stop_findings("s1", tmp, state_dir=sdir), [])
+                lint.assert_not_called()
+
+    def test_stop_helper_old_rot_with_unrelated_touch_does_not_block(self) -> None:
+        from shims.claude_code import handle_payload
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as sdir:
+            self._repo(tmp, "Dead since long ago: `skills/gone/SKILL.md`.\n")
+            Path(tmp, "README.md").write_text("# changed\n", encoding="utf-8")
+            _git(tmp, "add", "README.md")
+            _git(tmp, "commit", "-qm", "unrelated")
+            base = {"session_id": "s2", "cwd": tmp}
+            handle_payload({**base, "tool_name": "Write", "tool_input": {"file_path": str(Path(tmp, "README.md"))}}, event_arg="PostToolUse", state_dir=sdir)
+            code, out = handle_payload({**base}, event_arg="Stop", state_dir=sdir)
+            self.assertIsNone(out)
+            Path(tmp, "AGENTS.md").write_text("Now: `skills/nope/SKILL.md`.\n", encoding="utf-8")
+            _git(tmp, "add", "AGENTS.md")
+            _git(tmp, "commit", "-qm", "dead line")
+            code, out = handle_payload({**base}, event_arg="Stop", state_dir=sdir)
+            self.assertEqual(out["decision"], "block")
+            self.assertIn("E27:agents-md-dead-path", out["reason"])
 
 
 if __name__ == "__main__":

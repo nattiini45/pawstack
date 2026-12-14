@@ -30,6 +30,7 @@ from shims.common_io import (
     read_stdin_bounded,
     record_touched_file,
     run_shim_safely,
+    agents_md_stop_findings,
     touched_uncommitted_files,
     unpushed_commit_count,
 )
@@ -127,6 +128,7 @@ def handle_payload(
         v = check_stop(
             payload,
             touched_uncommitted=lambda: touched_uncommitted_files(hi.session_id, hi.cwd, state_dir=state_dir),
+            agents_md_findings=lambda: agents_md_stop_findings(hi.session_id, hi.cwd, state_dir=state_dir),
             unpushed_commits=lambda: unpushed_commit_count(hi.cwd),
         )
         if v.decision == Decision.BLOCK_ONCE:

@@ -18,6 +18,7 @@ Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical ru
    - `guard_session.py`: `SessionStart` (offline-safe `fetch=False` default, opt-in via `PAWSTACK_START_FETCH=1`, behind/diverged/gone, dirty count, `OWNER.md`/`DECISIONS.md` tail, compact ledger re-inject, 20 KB/24 KB rule-budget scan incl. `.agents/rules/*.md` & `~/.gemini/antigravity/*.md`) + `PreCompact` ledger snapshot.
    - `guard_agent.py`: `subagent-model` (`Agent|Task|Workflow`, exempts `fork` & pinned profiles), `fan-out` (>10 ask), `db-change` (MCP `apply_migration` deny / SQL writes & `supabase` CLI ask), `paid-spend` (`.pawstack/spend.json` cap), `gif-deny`.
    - `guard_rules.py`: Case-insensitive basename/nested/home protected rule-file guard, run-receipt validator (accepts `artifact_hash: ""`), handoff consistency guard (safe on `git rm HANDOFF.md`).
+   - `agents_md.py`: **E27** repo `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` lint (dead paths and `python`/`npm run`/`make` commands, duplicates, 4 KB/8 KB budget outside markers, leaks, markers; skips the PAWSTACK block and `<!-- keep -->` lines) and `split_new`, which keeps only findings the branch introduced against the merge-base. Runs at Stop when the session wrote a file, in `pre-pr`, and in pre-commit when a rules file is staged.
    - `guard_harness.py`: Hermes-only `guard_patch` & sliding-window `guard_loop` (catches `A->B->A->B`); Qoder-only `edit_reread` (clears only on Read tools), `prompt_context`, opt-in `stop_prose`.
 2. **`hooks/git/` — Portable Git hooks:**
    - `pre-commit` / `pre_commit.py`: Forbidden paths, >5 MB, identity, lockfile metadata check (never checks host `node` major!), diff leaks, Python UTF-8, handoff consistency.
@@ -25,7 +26,7 @@ Zero-dependency Python 3.10+ stdlib enforcement engine implementing canonical ru
 3. **`hooks/shims/` — Thin per-harness shims & direct CLI gate:**
    - CLI convention: `python -B "<hooks_dir>/shims/<host>.py" <event_name>` (256 KiB bounded stdin, `isatty()` guard, fail-open outer wrapper).
    - `claude_code.py` (5 events, incl. warn-only `PreToolUse` `additionalContext`), `workbuddy.py` (Claude-compatible 5 events with `{"continue": false}` Stop + global marked-block `AGENTS.md` re-injection), `mcode.py` (Plugin V1 6 events: lowercase tool mapping, Windows PowerShell detection, lazy `PLUGIN_DATA` state, top-level `UserPromptSubmit` context, silent `PreCompact`), `antigravity.py` (`toolCall.args.CommandLine` → `decision`/`force_ask`/`continue`/`injectSteps`), `qoder.py` (exit 2 + E11 stderr), `zcode.py` (advisory/gate slot, skips duplicate read-before-edit), `hermes_plugin/` (`plugin.yaml` + `__init__.py` in-process `pre_llm_call` + `pre_tool_call` + `transform_tool_result` + `pre_verify`).
-   - `cli_gate.py`: Direct zero-`sh.exe` CLI (`pre-commit`, `pre-push`, `pre-pr`, `receipt`, `budget`, `freeze set|clear|show`) for Capy, Hark, ZCode, CI, and restricted Windows sandboxes where MSYS2 `sh.exe` cannot run.
+   - `cli_gate.py`: Direct zero-`sh.exe` CLI (`pre-commit`, `pre-push`, `pre-pr`, `receipt`, `budget`, `agents-md`, `freeze set|clear|show`) for Capy, Hark, ZCode, CI, and restricted Windows sandboxes where MSYS2 `sh.exe` cannot run.
 
 ## Optional Per-Repo Config (`.pawstack/`)
 
