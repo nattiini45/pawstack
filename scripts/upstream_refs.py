@@ -9,8 +9,9 @@ Zero external dependencies (Python 3.10+ stdlib only).
   upstream_refs.py list <family> [subdir]    guidance files under the family root
 
 Checkouts live under --dir, `PAWSTACK_UPSTREAM_DIR`, or ~/.cache/pawstack/upstream, one per
-<family>/<rev>. Every read re-verifies the commit, the pinned tree id of the family root and a
-clean worktree, and fails closed otherwise. Only Markdown is served: launchers, scripts and
+<family>/<rev>. Every read re-verifies the commit, the pinned tree id of the family root, and a
+clean family root and licence files (no edits, untracked files, hiding index flags or symlinks),
+and fails closed otherwise; `fetch` replaces a slot that fails verification. Only Markdown is served: launchers, scripts and
 binaries in a checkout are never returned or run. Fetching disables git hooks, submodules and
 LFS filters, and checks out only the family root. Nothing here updates itself: changing a pin is
 a reviewed edit to PINS.
@@ -66,8 +67,20 @@ class Unavailable(Exception):
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *_GIT_SAFE, *args], cwd=cwd, capture_output=True, text=True,
-                          env={**os.environ, **_GIT_ENV})
+    try:
+        return subprocess.run(["git", *_GIT_SAFE, *args], cwd=cwd, capture_output=True, text=True,
+                              env={**os.environ, **_GIT_ENV})
+    except OSError as exc:
+        raise Unavailable(f"git is not available ({exc})") from exc
+
+
+def _no_symlinks(start: Path, rel: str, what: str) -> Path:
+    cur = start
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise Unavailable(f"{what}: {rel} passes through a symlink; refused")
+    return cur
 
 
 def base_dir(arg: str | None) -> Path:
@@ -84,18 +97,24 @@ def verified_root(family: str, base: Path) -> Path:
     pin = _pin(family)
     checkout = base / family / pin["rev"]
     hint = f"run: upstream_refs.py fetch {family}"
+    repair = f"rerun: upstream_refs.py fetch {family}"
     if checkout.is_symlink() or not (checkout / ".git").is_dir():
         raise Unavailable(f"{family}: no checkout at {checkout} ({hint})")
     head = _git(["rev-parse", "HEAD"], checkout)
     if head.returncode != 0 or head.stdout.strip() != pin["rev"]:
-        raise Unavailable(f"{family}: checkout is not at pinned commit {pin['rev']}; refused")
+        raise Unavailable(f"{family}: checkout is not at pinned commit {pin['rev']}; refused ({repair})")
     tree = _git(["rev-parse", f"HEAD:{pin['root']}"], checkout)
-    if tree.returncode != 0 or tree.stdout.strip() != pin["tree"]:
+    kind = _git(["cat-file", "-t", f"HEAD:{pin['root']}"], checkout)
+    if tree.returncode != 0 or tree.stdout.strip() != pin["tree"] or kind.stdout.strip() != "tree":
         raise Unavailable(f"{family}: {pin['root']} does not match pinned tree {pin['tree']}; refused")
-    dirty = _git(["status", "--porcelain", "--ignored", "--untracked-files=all", "--", pin["root"]], checkout)
+    root = _no_symlinks(checkout, pin["root"], family)
+    scope = ["--", pin["root"], "LICENSE*", "NOTICE*"]
+    flags = _git(["ls-files", "-v", *scope], checkout)
+    if flags.returncode != 0 or any(line[:1].islower() or line[:1] == "S" for line in flags.stdout.splitlines()):
+        raise Unavailable(f"{family}: checkout hides changes with index flags; refused ({repair})")
+    dirty = _git(["status", "--porcelain", "--ignored", "--untracked-files=all", *scope], checkout)
     if dirty.returncode != 0 or dirty.stdout.strip():
-        raise Unavailable(f"{family}: checkout has local changes under {pin['root']}; refused")
-    root = checkout / pin["root"]
+        raise Unavailable(f"{family}: checkout has local changes under {pin['root']} or its licence files; refused ({repair})")
     if not root.is_dir():
         raise Unavailable(f"{family}: {pin['root']} is not checked out; refused")
     return root
@@ -108,11 +127,7 @@ def guidance_path(family: str, rel: str, base: Path) -> Path:
         raise Unavailable(f"{family}: {rel!r} is not a relative path inside the family root; refused")
     if not target.name.endswith(READABLE_SUFFIXES):
         raise Unavailable(f"{family}: {rel} is not Markdown guidance; launchers, scripts and binaries are never served")
-    cur = root
-    for part in Path(rel).parts:
-        cur = cur / part
-        if cur.is_symlink():
-            raise Unavailable(f"{family}: {rel} passes through a symlink; refused")
+    _no_symlinks(root, rel, family)
     if not target.is_file():
         raise Unavailable(f"{family}: {rel} is not in the pinned tree")
     return target.resolve()
@@ -120,9 +135,9 @@ def guidance_path(family: str, rel: str, base: Path) -> Path:
 
 def list_guidance(family: str, sub: str, base: Path) -> list[str]:
     root = verified_root(family, base)
-    start = root / sub if sub else root
     if sub and (Path(sub).is_absolute() or ".." in Path(sub).parts):
         raise Unavailable(f"{family}: {sub!r} is not inside the family root; refused")
+    start = _no_symlinks(root, sub, family) if sub else root
     return sorted(p.relative_to(root).as_posix() for p in start.rglob("*")
                   if p.is_file() and not p.is_symlink() and p.name.endswith(READABLE_SUFFIXES))
 
@@ -130,8 +145,14 @@ def list_guidance(family: str, sub: str, base: Path) -> list[str]:
 def fetch(family: str, base: Path) -> Path:
     pin = _pin(family)
     dest = base / family / pin["rev"]
-    if dest.exists():
-        return verified_root(family, base)
+    if dest.exists() or dest.is_symlink():
+        try:
+            return verified_root(family, base)
+        except Unavailable:
+            if dest.is_symlink():
+                dest.unlink()
+            else:
+                shutil.rmtree(dest, ignore_errors=True)
     tmp = base / family / f".tmp-{pin['rev']}-{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
@@ -144,7 +165,10 @@ def fetch(family: str, base: Path) -> Path:
             if res.returncode != 0:
                 last = (res.stderr.strip().splitlines() or [""])[-1]
                 raise Unavailable(f"{family}: git {step[0]} failed (offline or unavailable?): {last}")
-        os.replace(tmp, dest)
+        try:
+            os.replace(tmp, dest)
+        except OSError as exc:
+            raise Unavailable(f"{family}: could not place checkout at {dest} ({exc})") from exc
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     try:

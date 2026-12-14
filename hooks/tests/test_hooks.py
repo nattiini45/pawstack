@@ -1556,6 +1556,7 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         (src / "pkg/skill/reference/a.md").write_text("FIXTURE-REFERENCE\n", encoding="utf-8")
         (src / "pkg/skill/scripts/run.sh").write_text("echo never\n", encoding="utf-8")
         (src / "other.md").write_text("outside root\n", encoding="utf-8")
+        (src / "LICENSE").write_text("fixture licence\n", encoding="utf-8")
         os.symlink("a.md", src / "pkg/skill/reference/link.md")
         _git(str(src), "init", "-q")
         _git(str(src), "add", "-A")
@@ -1612,6 +1613,58 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         _git(str(checkout), "checkout", "-q", "--detach", "FETCH_HEAD")
         with self.assertRaisesRegex(self.refs.Unavailable, "not at pinned commit"):
             self.refs.guidance_path("fx", "reference/a.md", self.base)
+
+    def _commit_src(self, msg: str) -> None:
+        src = self.pin["url"].removeprefix("file://")
+        _git(src, "add", "-A")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", msg)
+        self.pin["rev"] = _git(src, "rev-parse", "HEAD").stdout.strip()
+        self.pin["tree"] = _git(src, "rev-parse", "HEAD:pkg/skill").stdout.strip()
+
+    def test_review_index_bits_licence_tamper_and_ancestor_symlink_are_refused(self) -> None:
+        U = self.refs.Unavailable
+        self.refs.fetch("fx", self.base)
+        checkout = self.base / "fx" / self.pin["rev"]
+        (checkout / "pkg/skill/reference/a.md").write_text("tampered\n", encoding="utf-8")
+        _git(str(checkout), "update-index", "--skip-worktree", "pkg/skill/reference/a.md")
+        with self.assertRaises(U):
+            self.refs.guidance_path("fx", "reference/a.md", self.base)
+        _git(str(checkout), "update-index", "--no-skip-worktree", "pkg/skill/reference/a.md")
+        _git(str(checkout), "checkout", "-q", "--", "pkg/skill/reference/a.md")
+        (checkout / "LICENSE").write_text("doctored\n", encoding="utf-8")
+        with self.assertRaises(U):
+            self.refs.verified_root("fx", self.base)
+        _git(str(checkout), "checkout", "-q", "--", "LICENSE")
+        self.refs.verified_root("fx", self.base)
+        mirror = Path(self.tmp) / "mirror"
+        shutil.copytree(checkout / "pkg", mirror)
+        (mirror / "skill/reference/injected.md").write_text("injected\n", encoding="utf-8")
+        shutil.move(str(checkout / "pkg"), str(Path(self.tmp) / "pkg-real"))
+        os.symlink(mirror, checkout / "pkg")
+        with self.assertRaises(U):
+            self.refs.guidance_path("fx", "reference/injected.md", self.base)
+
+    def test_review_fetch_repairs_an_unverified_slot(self) -> None:
+        self.refs.fetch("fx", self.base)
+        target = self.base / "fx" / self.pin["rev"] / "pkg/skill/reference/a.md"
+        target.write_text("tampered\n", encoding="utf-8")
+        self.refs.fetch("fx", self.base)
+        self.assertEqual(self.refs.guidance_path("fx", "reference/a.md", self.base).read_text(encoding="utf-8"), "FIXTURE-REFERENCE\n")
+
+    def test_review_missing_git_keeps_the_labelled_exit_2_contract(self) -> None:
+        err = io.StringIO()
+        with mock.patch.object(self.refs.subprocess, "run", side_effect=FileNotFoundError("git")), \
+                mock.patch("sys.stderr", err), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.refs.main(["--dir", str(self.base), "fetch", "fx"]), 2)
+        self.assertIn("UNAVAILABLE", err.getvalue())
+
+    def test_review_list_refuses_a_symlinked_subdir(self) -> None:
+        src = Path(self.pin["url"].removeprefix("file://"))
+        os.symlink("../..", src / "pkg/skill/reference/up")
+        self._commit_src("symlinked dir")
+        self.refs.fetch("fx", self.base)
+        with self.assertRaises(self.refs.Unavailable):
+            self.refs.list_guidance("fx", "reference/up", self.base)
 
     def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
         with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):

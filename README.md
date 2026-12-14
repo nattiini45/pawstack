@@ -77,7 +77,7 @@ python -B scripts/upstream_refs.py fetch all      # pinned commit, family folder
 python -B scripts/upstream_refs.py status         # verified / UNAVAILABLE per family
 ```
 
-Checkouts go to `~/.cache/pawstack/upstream` (override `--dir` or `PAWSTACK_UPSTREAM_DIR`), outside the install target. Installed skills call the installed copy (`<root>/scripts/upstream_refs.py path <family> <file>`), which re-verifies commit, tree id and a clean worktree on every read and serves Markdown only: upstream launchers, CLIs and npm packages are never fetched, served or run, and the skills say so. Without a verified checkout the skills use their own fallback and label it. Read each upstream licence in its checkout before relying on it.
+Checkouts go to `~/.cache/pawstack/upstream` (override `--dir` or `PAWSTACK_UPSTREAM_DIR`), outside the install target. Installed skills call the installed copy (`<root>/scripts/upstream_refs.py path <family> <file>`), which re-verifies commit, tree id and a clean family root plus licence files (no edits, untracked files, hiding index flags or symlinks) on every read; `fetch` replaces a slot that fails verification, and serves Markdown only: upstream launchers, CLIs and npm packages are never fetched, served or run, and the skills say so. Without a verified checkout the skills use their own fallback and label it. Read each upstream licence in its checkout before relying on it.
 
 ### External pack sources
 
