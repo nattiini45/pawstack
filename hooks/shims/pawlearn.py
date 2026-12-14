@@ -43,9 +43,8 @@ def _session_state(d: Path, sid: str) -> tuple[Path, dict]:
 
 
 def _save(p: Path, st: dict) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
     st["steps"] = st.get("steps", [])[-40:]
-    p.write_text(json.dumps(st), encoding="utf-8")
+    learn.private_write(p, json.dumps(st))
 
 
 def _resp_text(resp) -> str:
@@ -91,6 +90,8 @@ def _pr_key(cmd: str) -> str:
 
 def _pending_for(pending: dict, key: str) -> str | None:
     """'exact' when the merged PR is the one seen with open findings; 'ambiguous' when it might be."""
+    if key == "current":
+        return "ambiguous" if any(pending.values()) else None
     if pending.get(key):
         return "exact"
     if pending.get("current") or (key == "current" and any(pending.values())):

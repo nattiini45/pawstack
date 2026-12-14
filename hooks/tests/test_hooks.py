@@ -2533,7 +2533,7 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         self.assertEqual(go("a2", [("", dirty)], "gh pr merge 8"), 0, "unnumbered view then numbered merge is ambiguous")
         self.assertEqual(go("a3", [("7", dirty), ("8", clean)], "gh pr merge 8"), 0)
         self.assertEqual(go("a4", [("7", dirty), ("8", clean)], "gh pr merge 7"), 1)
-        self.assertEqual(go("a5", [("", dirty)], "gh pr merge --squash"), 2)
+        self.assertEqual(go("a5", [("", dirty)], "gh pr merge --squash"), 1, "unnumbered view and merge are ambiguous too")
 
     def test_round5_attribution_resolved_wording_bookkeeping_and_marker_dirs(self) -> None:
         housekeep, learn, pawlearn = _learn_mods()[0], _learn_mods()[1], _learn_mods()[4]
@@ -2624,6 +2624,54 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         wiring.apply(s, wiring.fragment("claude-code", "python", win, learn=True, housekeep=False))
         self.assertEqual(wiring.unwire(s)["removed"], 4)
         self.assertEqual(json.loads(s.read_text(encoding="utf-8")), {})
+
+    def test_review_round2_pr23_findings(self) -> None:
+        housekeep, learn, pawlearn = _learn_mods()[0], _learn_mods()[1], _learn_mods()[4]
+        from core import wiring
+        root = self.tmp / "scratch"
+        owned = housekeep.new_scratch(root, "sA", "x")
+        swapped = {"done": False}
+        real_rename = os.rename
+
+        def racing_rename(src, dst, *a, **k):
+            if not swapped["done"] and str(src) == str(owned):
+                swapped["done"] = True
+                real_rename(owned, self.tmp / "moved-away")
+                owned.mkdir()
+                (owned / "user.txt").write_text("user data", encoding="utf-8")
+            return real_rename(src, dst, *a, **k)
+        with mock.patch("os.rename", racing_rename):
+            housekeep.sweep(root, "sA", apply=True)
+        self.assertTrue((owned / "user.txt").is_file(), "a dir swapped in after the last check must survive")
+        ok = housekeep.new_scratch(root, "sA", "ok")
+        housekeep.sweep(root, "sA", apply=True)
+        self.assertFalse(ok.exists())
+        self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".pawstack-sweep")], [])
+        for bad in ('/x/a"b/pawlearn.py', "/x/$(id)/pawlearn.py", "/x/`id`/pawlearn.py"):
+            with self.assertRaises(ValueError):
+                wiring.fragment("claude-code", "python3", bad, learn=True, housekeep=False)
+        with self.assertRaises(ValueError):
+            wiring.fragment("claude-code", "python3; rm -rf x", "/x/pawlearn.py", learn=True, housekeep=False)
+        d = learn.store_dir()
+        dirty = learn._FIXTURES["review.approved-with-findings"][0]
+        pawlearn.handle_event("PostToolUse", {"session_id": "cur", "tool_name": "Bash", "tool_input": {"command": "gh pr view --json reviews"},
+                                              "tool_response": {"stdout": json.dumps(dirty), "interrupted": False}}, "claude-code")
+        pawlearn.handle_event("PreToolUse", {"session_id": "cur", "tool_name": "Bash", "tool_input": {"command": "gh pr merge --squash"}}, "claude-code")
+        self.assertEqual(sum(1 for r in learn.observations(d) if r["cls"] == "review.approved-with-findings"), 0)
+        s = self.tmp / "s.json"
+        shim = "/x/hooks/shims/pawlearn.py"
+        pre = wiring.fragment("claude-code", "python3", shim, learn=True, housekeep=False)["hooks"]["PreToolUse"][0]
+        s.write_text(json.dumps({"hooks": {"PreToolUse": [pre]}}), encoding="utf-8")
+        wiring.apply(s, wiring.fragment("claude-code", "python3", shim, learn=True, housekeep=False))
+        wiring.unwire(s)
+        self.assertEqual(json.loads(s.read_text(encoding="utf-8")), {"hooks": {"PreToolUse": [pre]}}, "--off removes only what wire added")
+        self.assertFalse(learn.approvals_with_findings({"reviews": [{"state": "APPROVED", "body":
+            "Approved.\n| | Finding | Status |\n|---|---|---|\n| minor | **F1** migration drops a column | fixed |\n| low | **F2** typo | resolved |"}]}))
+        self.assertTrue(learn.approvals_with_findings({"reviews": [{"state": "APPROVED", "body":
+            "Approved.\n| | Finding | Status |\n|---|---|---|\n| minor | **F1** migration drops a column | fixed |\n| low | **F2** typo | open |"}]}))
+        learn.record(d, "cmd:git push:timeout", "mistake", "m", "verified")
+        self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(d / "observations.jsonl").st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

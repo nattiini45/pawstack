@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import time
 from typing import Any
@@ -206,6 +207,17 @@ def classify(root: Path, session: str) -> list[dict[str, Any]]:
     return out
 
 
+def _marker_session(d: Path) -> str | None:
+    m = d / MARKER
+    if m.is_symlink() or not m.is_file():
+        return None
+    try:
+        meta = json.loads(m.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return meta.get("session") if isinstance(meta, dict) else None
+
+
 def sweep(root: Path, session: str, apply: bool) -> dict[str, Any]:
     plan = classify(root, session)
     deleted, kept = [], []
@@ -217,7 +229,19 @@ def sweep(root: Path, session: str, apply: bool) -> dict[str, Any]:
                 e["action"], e["reason"] = "keep", "changed during sweep: re-check failed, review"
                 kept.append(e)
                 continue
-            shutil.rmtree(p)
+            q = root / f".pawstack-sweep-{os.urandom(6).hex()}"
+            os.rename(p, q)
+            st = os.lstat(q)
+            same = not stat.S_ISLNK(st.st_mode) and st.st_ino == e.get("ino") and _marker_session(q) == _sid(session)
+            if not same:
+                if not os.path.lexists(p):
+                    os.rename(q, p)
+                e["action"] = "keep"
+                e["reason"] = "changed during sweep: identity check after isolation failed, review" + (
+                    "" if os.path.lexists(p) and not os.path.lexists(q) else f" (left at {q.name})")
+                kept.append(e)
+                continue
+            shutil.rmtree(q)
             deleted.append(e)
         elif e["action"] == "delete":
             deleted.append(e)

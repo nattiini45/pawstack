@@ -51,10 +51,25 @@ def enabled(repo: str | None = None) -> bool:
     return (store_dir(repo) / "enabled").is_file()
 
 
+def private_dir(d: Path) -> Path:
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(d, 0o700)
+    return d
+
+
+def private_write(p: Path, text: str) -> None:
+    private_dir(p.parent)
+    tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+
+
 def enable(repo: str | None = None) -> Path:
-    d = store_dir(repo)
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "enabled").write_text("opt-in\n", encoding="utf-8")
+    d = private_dir(store_dir(repo))
+    private_write(d / "enabled", "opt-in\n")
     return d
 
 
@@ -78,10 +93,7 @@ def _read_jsonl(p: Path) -> list[dict[str, Any]]:
 
 
 def _write_jsonl(p: Path, rows: list[dict[str, Any]]) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows), encoding="utf-8")
-    os.replace(tmp, p)
+    private_write(p, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
 
 
 def observations(d: Path) -> list[dict[str, Any]]:
@@ -127,6 +139,7 @@ _CLEAN = re.compile(r"\b(?:no|zero|0)\s+(?:open\s+|remaining\s+|non-blocking\s+)
 
 
 _STRUCTURED = re.compile(r"\*\*(\d+)\s+blocking\*\*[^\n]*?[·|]\s*(\d+)\s+non-blocking\b", re.I)
+_RESOLVED_ROW = re.compile(r"^\|.*\|\s*(?:~~)?(?:fixed|resolved|closed|done|addressed)(?:~~)?\s*\|?\s*$", re.I | re.M)
 _FIXED_BEFORE = re.compile(r"\b(?:fix(?:es|ed)?|resolve[sd]?|address(?:es|ed)?|close[sd]?)\s+(?:\w+\s+){0,2}$", re.I)
 _FIXED_AFTER = re.compile(r"^\s+(?:\w+\s+){0,2}?(?:were|was|have\s+been|has\s+been|are|got)\s+(?:all\s+|now\s+)?(?:fixed|resolved|addressed|closed)\b", re.I)
 
@@ -140,6 +153,7 @@ def review_findings(body: str) -> list[str]:
     m = _STRUCTURED.search(text)
     if m:
         return ["open-count"] if int(m.group(1)) + int(m.group(2)) > 0 else []
+    text = _RESOLVED_ROW.sub("", text)
     fc = _FINDING_MARKERS["findings-count"]
     text = fc.sub(lambda x: "" if (_FIXED_BEFORE.search(text[max(0, x.start() - 40):x.start()])
                                    or _FIXED_AFTER.match(text[x.end():x.end() + 60])) else x.group(0), text)
@@ -385,23 +399,23 @@ def propose(d: Path) -> list[dict[str, Any]]:
             continue
         fx = _fixture_for(les["cls"], les["meta"])
         pdir = d / "proposals" / les["id"]
-        pdir.mkdir(parents=True, exist_ok=True)
+        private_dir(pdir)
         info = {"id": les["id"], "cls": les["cls"], "statement": lesson_statement(les["cls"], les["meta"]),
                 "evidence": les["evidence"], "status": "proposed", "auto_applied": False}
         if fx:
             dirty, clean = fx
-            (pdir / "fixture_dirty.json").write_text(json.dumps(dirty, indent=2) + "\n", encoding="utf-8")
-            (pdir / "fixture_clean.json").write_text(json.dumps(clean, indent=2) + "\n", encoding="utf-8")
-            (pdir / "test_candidate.py.txt").write_text(_test_text(les["cls"]), encoding="utf-8")
+            private_write(pdir / "fixture_dirty.json", json.dumps(dirty, indent=2) + "\n")
+            private_write(pdir / "fixture_clean.json", json.dumps(clean, indent=2) + "\n")
+            private_write(pdir / "test_candidate.py.txt", _test_text(les["cls"]))
             hook = {"event": "PreToolUse", "when": "gh pr merge|gh pr ready" if les["cls"].startswith("review.") else les["cls"].split(":")[1],
                     "detector": les["cls"], "decision": "warn", "fix": info["statement"]}
-            (pdir / "hook_candidate.json").write_text(json.dumps(hook, indent=2) + "\n", encoding="utf-8")
+            private_write(pdir / "hook_candidate.json", json.dumps(hook, indent=2) + "\n")
             info["reproduce"] = f"pawlearn reproduce {les['id']}"
             info["repro"] = reproduce(les["cls"], dirty, clean)
         else:
             info["reproduce"] = None
             info["note"] = "no built-in detector for this class: lesson text only, needs a hand-written check"
-        (pdir / "proposal.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        private_write(pdir / "proposal.json", json.dumps(info, indent=2) + "\n")
         out.append(info)
     return out
 
@@ -461,13 +475,12 @@ def skill_drafts(d: Path, skill_dirs: list[Path], min_sessions: int = 2, min_ste
         else:
             item["status"] = "draft"
             sdir = d / "proposals" / "skills" / slug
-            sdir.mkdir(parents=True, exist_ok=True)
+            private_dir(sdir)
             body = "\n".join(f"{i}. Run `{s}` and confirm it succeeds before the next step." for i, s in enumerate(steps, 1))
-            (sdir / "SKILL.md").write_text(
+            private_write(sdir / "SKILL.md", 
                 f"---\nname: {slug}\ndescription: Use when repeating the corroborated sequence {steps[0]} -> {steps[-1]}. Draft, rename before review.\n---\n"
                 f"<!-- DRAFT from {n} independent successful sessions; not installed; review before adding to skills/ and packs.json -->\n"
-                f"# {slug}\n{body}\n\n**Reply:** each step's command and result, and the first step that failed if any.\n",
-                encoding="utf-8")
+                f"# {slug}\n{body}\n\n**Reply:** each step's command and result, and the first step that failed if any.\n")
             item["path"] = str(sdir / "SKILL.md")
         out.append(item)
     return out
@@ -492,10 +505,7 @@ def load_lessons(d: Path) -> dict[str, Any]:
 
 
 def save_lessons(d: Path, data: dict[str, Any]) -> None:
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = lessons_file(d).with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, lessons_file(d))
+    private_write(lessons_file(d), json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def review(d: Path, lesson_id: str, accept: bool, scope: str = "repo") -> dict[str, Any]:

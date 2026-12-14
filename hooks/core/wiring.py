@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,12 @@ def _cmd(python: str, shim: str, event: str, host: str) -> str:
     return f'{python} -B "{shim}" event {event} --host {host}'
 
 
+_UNSAFE = re.compile(r'["$`!\n\r;&|<>(){}*?\'\\]')
+
+
 def fragment(host: str, python: str, shim: str, learn: bool, housekeep: bool) -> dict[str, Any]:
+    if _UNSAFE.search(shim.replace("\\", "/")) or not re.fullmatch(r"[A-Za-z0-9_./:\\-]+", python):
+        raise ValueError("interpreter or hook path holds shell-special characters; install pawstack under a plain path")
     spec = HOSTS[host]
     if housekeep and not spec["housekeep"]:
         raise ValueError(f"{host} has no verified session-end event; use the CLI: pawlearn housekeep --session <id> --root <dir> --apply")
@@ -75,13 +81,20 @@ def apply(path: Path, frag: dict[str, Any]) -> dict[str, Any]:
         data["_pawlearn_added_hooks_key"] = True
     hooks = data.setdefault("hooks", {})
     added = 0
+    mine = list(data.get("_pawlearn_added", []))
     for ev, entries in frag["hooks"].items():
         groups = hooks.setdefault(ev, [])
         present = {h.get("command") for g in groups if isinstance(g, dict) for h in g.get("hooks", []) if isinstance(h, dict)}
         for e in entries:
-            if e["hooks"][0]["command"] not in present:
+            cmd = e["hooks"][0]["command"]
+            if cmd not in present:
                 groups.append(e)
+                mine.append(cmd)
                 added += 1
+        if not groups:
+            del hooks[ev]
+    if mine:
+        data["_pawlearn_added"] = sorted(set(mine))
     _write(path, data)
     return {"settings": str(path), "added": added}
 
@@ -89,6 +102,7 @@ def apply(path: Path, frag: dict[str, Any]) -> dict[str, Any]:
 def unwire(path: Path) -> dict[str, Any]:
     data = _load(path)
     had_hooks = "hooks" in data
+    ours_cmds = set(data.pop("_pawlearn_added", []) or [])
     hooks = data.get("hooks")
     removed = 0
     if isinstance(hooks, dict):
@@ -96,7 +110,7 @@ def unwire(path: Path) -> dict[str, Any]:
             keep = []
             for g in hooks[ev] if isinstance(hooks[ev], list) else []:
                 hs = g.get("hooks", []) if isinstance(g, dict) else []
-                mine = [h for h in hs if isinstance(h, dict) and MARK in str(h.get("command", "")).replace("\\", "/")]
+                mine = [h for h in hs if isinstance(h, dict) and h.get("command") in ours_cmds]
                 removed += len(mine)
                 rest = [h for h in hs if h not in mine]
                 if rest:
@@ -110,6 +124,6 @@ def unwire(path: Path) -> dict[str, Any]:
     ours = data.pop("_pawlearn_added_hooks_key", None)
     if ours and had_hooks and not hooks:
         del data["hooks"]
-    if (removed or ours) and path.exists():
+    if (removed or ours or ours_cmds) and path.exists():
         _write(path, data)
     return {"settings": str(path), "removed": removed}
