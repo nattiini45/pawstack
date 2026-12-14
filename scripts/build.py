@@ -208,6 +208,24 @@ def load_packs(root: Path) -> dict[str, Any]:
     return json.loads(read_utf8(root / "packs.json"))
 
 
+def merge_toolkits(root: Path, packs_data: dict[str, Any], toolkits: list[Any]) -> tuple[dict[str, Any], dict[str, Path]]:
+    """Add external toolkit packs as `<source>:<pack>`; return merged packs and each skill's source dir."""
+    merged = {**packs_data, "packs": dict(packs_data["packs"]), "manual_only": list(packs_data.get("manual_only", []))}
+    skill_dirs: dict[str, Path] = {}
+    owner: dict[str, str] = {p.parent.name: "pawstack" for p in (root / "skills").glob("*/SKILL.md")}
+    for kit in toolkits:
+        for pack, info in kit.packs.items():
+            merged["packs"][f"{kit.name}:{pack}"] = {**info, "default": False}
+            for skill in info["skills"]:
+                prior = owner.get(skill)
+                if prior is not None and prior != kit.name:
+                    raise ValueError(f"source {kit.name}: skill {skill!r} collides with {prior}")
+                owner[skill] = kit.name
+                skill_dirs[skill] = kit.skill_file(skill).parent
+        merged["manual_only"].extend(s for s in kit.manual_only if s not in merged["manual_only"])
+    return merged, skill_dirs
+
+
 def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
     packs_map = packs_data["packs"]
     if pack_arg == "all":
@@ -559,9 +577,10 @@ def build_host_bundle(
     host: str,
     pack_arg: str,
     install_root: Path | None = None,
+    toolkits: list[Any] | None = None,
 ) -> dict[str, bytes]:
     """Compile a single harness bundle in memory as {relative_posix_path: utf8_lf_bytes}."""
-    packs_data = load_packs(root)
+    packs_data, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [])
     selected_skills = resolve_pack_skills(packs_data, pack_arg, host=host)
     manual_only_set = set(packs_data.get("manual_only", []))
     manifest, quirks_raw = load_adapter(root, host)
@@ -615,7 +634,7 @@ def build_host_bundle(
     # 3. Skills
     skills_subdir = paths["skills_subdir"].strip("/")
     for skill in selected_skills:
-        src = root / "skills" / skill / "SKILL.md"
+        src = skill_dirs.get(skill, root / "skills" / skill) / "SKILL.md"
         if not src.is_file():
             raise FileNotFoundError(f"Missing canonical skill file: {src}")
         raw = read_utf8(src)
@@ -666,6 +685,8 @@ def build_host_bundle(
             for rel, content in sorted(files.items())
         },
     }
+    if toolkits:
+        manifest_summary["sources"] = {kit.name: kit.ledger_entry() for kit in toolkits}
     files["build-manifest.json"] = (json.dumps(manifest_summary, indent=2) + "\n").encode("utf-8")
     return files
 
@@ -714,6 +735,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", default=None, help="Source repository root (default: parent of scripts/)")
     parser.add_argument("--install-root", default=None, help="Optional absolute install path for concrete hook/file bindings")
     parser.add_argument("--check", action="store_true", help="Verify existing output matches compiled bytes without writing")
+    parser.add_argument("--sources", default=None, help="Private external pack sources file (see scripts/sources.py)")
+    parser.add_argument("--sources-cache", default=None, help="Cache dir for fetched git sources")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
@@ -731,6 +754,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: unknown --host {args.host!r}. Valid: {', '.join(harness_ids)}, all", file=sys.stderr)
         return 2
 
+    toolkits = None
+    if args.sources:
+        import sources as paw_sources
+
+        try:
+            toolkits = paw_sources.resolve_all(Path(args.sources), Path(args.sources_cache) if args.sources_cache else None)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
     all_issues: list[str] = []
     for host in hosts:
         dest = out_base / host
@@ -744,7 +777,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 pack_for_host = "core"
         try:
-            bundle = build_host_bundle(root, host, pack_for_host, install_root=install_root)
+            bundle = build_host_bundle(root, host, pack_for_host, install_root=install_root, toolkits=toolkits)
         except Exception as exc:
             print(f"ERROR [{host}]: {exc}", file=sys.stderr)
             return 1

@@ -68,6 +68,27 @@ Harness notes:
 - **MiniMax Code:** compiles a local Plugin V1 package (`.minimax-plugin/plugin.json`, `hooks/hooks.json`, MIT paw icons). Portable builds use `${PLUGIN_ROOT}`; installed builds carry concrete quoted paths, so PowerShell never expands a POSIX variable.
 - **Hark:** the always-on core compiles to `project-skill.md` (the Hark *project skill*); playbooks become Hark custom skills. `dist/hark/hark-skills.json` carries both as `skill create` payloads. Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR.
 
+### External pack sources
+
+A toolkit that lives in another repository can ship its own packs in pawstack skill format and be installed alongside pawstack's skills. Its location stays out of this repo: list it in a private sources file on the installing machine, then select its packs as `<source>:<pack>`:
+
+```json
+{"schema_version": 1, "sources": {
+  "mytools": {"git": "https://git.example.invalid/team/mytools.git", "rev": "0123456789abcdef0123456789abcdef01234567"},
+  "localtools": {"path": "~/src/localtools"}}}
+```
+
+
+```sh
+python -B scripts/install.py --host claude-code --pack core,mytools:main --sources ~/.config/pawstack/sources.json
+python -B scripts/check_budgets.py --sources ~/.config/pawstack/sources.json
+```
+
+- **Kinds:** `{"git": "<url>", "rev": "<40-hex commit>"}` (fetched once into `~/.cache/pawstack/sources/<name>/<rev>`, override with `--sources-cache`; branches and tags are refused) or `{"path": "<local checkout>"}`.
+- **Toolkit layout:** `pawstack-pack.json` (`schema_version`, `name`, `packs` with `skills`, optional `entry_skill` and `manual_only`) plus `skills/<skill>/SKILL.md`. Skills pass the same name, description and body budgets as pawstack's own and may not reuse a pawstack skill name.
+- **Trust:** only `pawstack-pack.json` and the listed `SKILL.md` files are read; git hooks, submodules and LFS filters are disabled during fetch, symlinks are refused, and nothing from the toolkit runs. A modified cached checkout is refused. Review the toolkit's diff before changing `rev`; the installer prints `source <name>: <old> -> <new>` and the per-file changes.
+- **Lifecycle:** the ledger records each source's kind, rev and manifest hash (never its URL); `--status` shows them, a rev bump prunes retired skills, and `--uninstall` removes them. An unreachable source with no cached rev stops the install before anything is written. `--pack all` includes every source's packs.
+
 Set commit identity per machine or repo via `PAWSTACK_COMMIT_IDENTITY` or `.pawstack/identity` (never hardcode personal names in shared repos).
 
 ## Context budgets (CI-enforced)
