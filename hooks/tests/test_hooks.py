@@ -1817,9 +1817,17 @@ class TestE27AgentsMdLint(unittest.TestCase):
                     raise PermissionError(13, "denied", str(self_p))
                 return real_read(self_p, *a, **k)
 
-            with mock.patch.object(Path, "read_text", deny):
+            real_bytes = Path.read_bytes
+
+            def deny_bytes(self_p: Path) -> bytes:
+                if self_p.name == "AGENTS.md":
+                    raise PermissionError(13, "denied", str(self_p))
+                return real_bytes(self_p)
+
+            with mock.patch.object(Path, "read_text", deny), mock.patch.object(Path, "read_bytes", deny_bytes):
                 found = agents_md.lint_repo(tmp)
-            self.assertEqual([f.rule for f in found], ["E27:agents-md-unreadable"])
+            self.assertEqual([(f.rule, f.line) for f in found], [("E27:agents-md-unreadable", 1)])
+            self.assertIn("not linted", found[0].message)
             self.assertFalse(found[0].fail)
             with mock.patch.object(Path, "read_text", lambda s, *a, **k: deny(s, *a, **k) if s.name == "package.json" else real_read(s, *a, **k)):
                 found = agents_md.lint_repo(tmp)
@@ -1854,6 +1862,64 @@ class TestE27AgentsMdLint(unittest.TestCase):
             self.assertEqual(out["decision"], "block")
             self.assertIn("E27:agents-md-budget", out["reason"])
             self.assertNotIn("keep", out["reason"])
+
+    def test_f21_private_term_canary_outside_and_inside_block(self) -> None:
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "ok\n")
+            Path(tmp, ".pawstack").mkdir()
+            Path(tmp, ".pawstack", "private-terms").write_text("zzcanaryterm\n", encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("outside zzcanaryterm\n", encoding="utf-8")
+            outside = [f for f in lint_repo(tmp) if f.rule == "E27:agents-md-leak"]
+            self.assertEqual([f.line for f in outside], [1])
+            Path(tmp, "AGENTS.md").write_text("<!-- PAWSTACK:START -->\ninside zzcanaryterm\n<!-- PAWSTACK:END -->\n", encoding="utf-8")
+            inside = [f for f in lint_repo(tmp) if f.rule == "E27:agents-md-leak"]
+            self.assertEqual([(f.line, f.fail) for f in inside], [(2, True)])
+            self.assertNotIn("zzcanaryterm", inside[0].message)
+
+    def test_f20_budget_measures_raw_bytes_crlf_and_no_final_newline(self) -> None:
+        from core.agents_md import CAP_BYTES, lint_repo
+
+        def over(tmp: str, staged: bool) -> bool:
+            return any(f.rule == "E27:agents-md-budget" and f.fail for f in lint_repo(tmp, staged=staged))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "ok\n")
+            _git(tmp, "config", "core.autocrlf", "false")
+            line = b"x" * 98 + b"\r\n"
+            raw = line * 80 + b"y" * (CAP_BYTES + 10 - 80 * len(line)) + b"\r\n"
+            self.assertGreater(len(raw), CAP_BYTES)
+            self.assertLessEqual(len(raw.replace(b"\r\n", b"\n")), CAP_BYTES)
+            Path(tmp, "AGENTS.md").write_bytes(raw)
+            self.assertTrue(over(tmp, False))
+            _git(tmp, "add", "AGENTS.md")
+            self.assertTrue(over(tmp, True))
+            exact = b"z" * CAP_BYTES
+            Path(tmp, "AGENTS.md").write_bytes(exact)
+            self.assertFalse(over(tmp, False))
+            _git(tmp, "add", "AGENTS.md")
+            self.assertFalse(over(tmp, True))
+
+    def test_f22_staged_lint_checks_paths_against_the_index(self) -> None:
+        from core.agents_md import lint_repo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            Path(tmp, "docs").mkdir()
+            Path(tmp, "docs", "a.md").write_text("a\n", encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("ok\n", encoding="utf-8")
+            self._commit_all(tmp, "base", "docs", "AGENTS.md")
+            Path(tmp, "docs", "new.md").write_text("n\n", encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("See `docs/new.md` and `docs/a.md`.\n", encoding="utf-8")
+            _git(tmp, "add", "AGENTS.md")
+            self.assertEqual([f.rule for f in lint_repo(tmp)], [])
+            staged = [(f.rule, f.message) for f in lint_repo(tmp, staged=True)]
+            self.assertEqual(len(staged), 1)
+            self.assertEqual(staged[0][0], "E27:agents-md-dead-path")
+            self.assertIn("docs/new.md", staged[0][1])
+            _git(tmp, "add", "docs/new.md")
+            self.assertEqual(lint_repo(tmp, staged=True), [])
 
     def test_old_malformed_markers_with_unrelated_edit_do_not_fail_pre_pr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -84,15 +84,32 @@ def _scan_markers(lines: list[str]) -> tuple[list[int], list[int], bool]:
     return starts, ends, stray
 
 
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+$")
+
+
+def _lines_keepends(text: str) -> list[str]:
+    """Lines with their original endings, so byte counts match the file (CRLF, no final newline)."""
+    return _LINE.findall(text)
+
+
+def _lines(text: str) -> list[str]:
+    return [line.rstrip("\r\n") for line in _lines_keepends(text)]
+
+
 def markers_ok(text: str) -> bool:
-    starts, ends, stray = _scan_markers(text.splitlines())
+    starts, ends, stray = _scan_markers(_lines(text))
     if stray:
         return False
     return (not starts and not ends) or (len(starts) == 1 and len(ends) == 1 and starts[0] < ends[0])
 
 
+def _block(text: str) -> tuple[int, int] | None:
+    starts, ends, _ = _scan_markers(_lines(text))
+    return (starts[0], ends[0]) if markers_ok(text) and starts else None
+
+
 def _outside_lines(text: str) -> tuple[list[tuple[int, str]], list[str]]:
-    lines = text.splitlines()
+    lines = _lines(text)
     starts, ends, _ = _scan_markers(lines)
     block = (starts[0], ends[0]) if markers_ok(text) and starts else None
     outside: list[tuple[int, str]] = []
@@ -107,8 +124,28 @@ def _outside_lines(text: str) -> tuple[list[tuple[int, str]], list[str]]:
 
 
 def outside_bytes(text: str) -> int:
-    outside, _ = _outside_lines(text)
-    return sum(len(line.encode("utf-8")) + 1 for _, line in outside)
+    """Bytes outside the PAWSTACK block, counted from the original line endings."""
+    block = _block(text)
+    return sum(
+        len(line.encode("utf-8", errors="surrogateescape"))
+        for i, line in enumerate(_lines_keepends(text))
+        if not (block and block[0] <= i <= block[1])
+    )
+
+
+def _git_text(top: str, *args: str) -> str | None:
+    """Raw git output decoded without newline translation or stripping (for byte-exact reads)."""
+    kwargs: dict[str, object] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            ["git", *args], cwd=top, capture_output=True, timeout=8, stdin=subprocess.DEVNULL,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **kwargs,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout.decode("utf-8", errors="replace") if res.returncode == 0 else None
 
 
 def _rel(root: Path, p: Path) -> str:
@@ -121,10 +158,12 @@ def _rel(root: Path, p: Path) -> str:
 class _Repo:
     """Per-run repo facts, each read once so git spawns stay constant however many tokens a file has."""
 
-    def __init__(self, top: str, base: str | None = None) -> None:
+    def __init__(self, top: str, base: str | None = None, staged: bool = False) -> None:
         self.top = top
         self.root = Path(top)
         self.base = base
+        self.staged = staged
+        self._index: tuple[frozenset[str], frozenset[str]] | None = None
         self._head_dirs: frozenset[str] | None = None
         self._base_dirs: frozenset[str] | None = None
         self._resolved: tuple[str, str] | None = None
@@ -146,6 +185,37 @@ class _Repo:
             out = "" if note else (git_run(self.top, "ls-tree", "-r", "-d", "--name-only", mb) or "")
             self._base_dirs = frozenset(out.split())
         return self._base_dirs
+
+    def index(self) -> tuple[frozenset[str], frozenset[str]]:
+        """(files, dirs) in the index, read once per run."""
+        if self._index is None:
+            files = frozenset(f for f in (git_run(self.top, "ls-files", "-z") or "").split("\0") if f)
+            dirs = {posixpath.dirname(f) for f in files}
+            for d in list(dirs):
+                while d:
+                    dirs.add(d)
+                    d = posixpath.dirname(d)
+            self._index = (files, frozenset(dirs))
+        return self._index
+
+    def exists(self, rel: str, kind: str = "any") -> bool:
+        """Does `rel` exist in the snapshot being linted (index when staged, else the worktree)?"""
+        rel = posixpath.normpath(rel)
+        if rel.startswith(".."):
+            return (self.root / rel).exists()
+        if self.staged:
+            files, dirs = self.index()
+            return (rel in files) if kind == "file" else (rel in files or rel in dirs)
+        p = self.root / rel
+        return p.is_file() if kind == "file" else p.exists()
+
+    def read(self, rel: str) -> str | None:
+        if self.staged:
+            return _git_text(self.top, "show", f":{rel}")
+        try:
+            return (self.root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
 
     def known_dir(self, rel: str) -> bool:
         return rel in self.head_dirs() or rel in self.base_dirs()
@@ -178,10 +248,10 @@ def _path_candidate(tok: str, repo: _Repo, here: Path) -> str | None:
     return rel.rstrip("/")
 
 
-def _manifest(here: Path, root: Path, names: tuple[str, ...]) -> Path | None:
-    for d in (here, root):
+def _manifest(here: Path, repo: _Repo, names: tuple[str, ...]) -> Path | None:
+    for d in (here, repo.root):
         for n in names:
-            if (d / n).is_file():
+            if repo.exists(_rel(repo.root, d / n), "file"):
                 return d / n
     return None
 
@@ -198,13 +268,6 @@ def _make_targets_text(text: str) -> set[str]:
     return set(re.findall(r"^([\w.-]+)\s*:(?!=)", text, re.MULTILINE))
 
 
-def _read_manifest(man: Path) -> str | None:
-    try:
-        return man.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-
-
 def _command_finding(cmd: str, repo: _Repo, here: Path) -> tuple[str, str, tuple[str, ...]] | None:
     """Return (rule, message, targets) for a checkable command that is dead or could not be checked."""
     root = repo.root
@@ -212,16 +275,16 @@ def _command_finding(cmd: str, repo: _Repo, here: Path) -> tuple[str, str, tuple
     m = _PY.match(cmd)
     if m:
         script = m.group(1).removeprefix("./")
-        if re.search(r"[<>{}$\"']", script) or (root / script).is_file() or (here / script).is_file():
+        if re.search(r"[<>{}$\"']", script) or repo.exists(_rel(root, root / script), "file") or repo.exists(_rel(root, here / script), "file"):
             return None
         return "E27:agents-md-dead-command", f"`{cmd}` runs `{script}`, which does not exist; update or delete the line.", (_rel(root, root / script), _rel(root, here / script))
     m = _RUN.match(cmd)
     if m:
-        man = _manifest(here, root, ("package.json",))
+        man = _manifest(here, repo, ("package.json",))
         if man is None:
             return None
         mrel = _rel(root, man)
-        text = _read_manifest(man)
+        text = repo.read(mrel)
         if text is None:
             return "E27:agents-md-unreadable", f"`{cmd}` not checked: {mrel} could not be read.", ()
         if m.group(1) in _npm_scripts_text(text):
@@ -229,11 +292,11 @@ def _command_finding(cmd: str, repo: _Repo, here: Path) -> tuple[str, str, tuple
         return "E27:agents-md-dead-command", f"`{cmd}`: no script `{m.group(1)}` in {mrel}; update or delete the line.", (f"npm:{mrel}:{m.group(1)}",)
     m = _MAKE.match(cmd)
     if m and not m.group(1).startswith("-"):
-        man = _manifest(here, root, _MAKEFILES)
+        man = _manifest(here, repo, _MAKEFILES)
         if man is None:
             return None
         mrel = _rel(root, man)
-        text = _read_manifest(man)
+        text = repo.read(mrel)
         if text is None:
             return "E27:agents-md-unreadable", f"`{cmd}` not checked: {mrel} could not be read.", ()
         if m.group(1) in _make_targets_text(text):
@@ -250,7 +313,7 @@ def lint_text(top: str, rel: str, text: str, reference: str = "", repo: _Repo | 
     found: list[Finding] = []
 
     if not markers_ok(text):
-        starts, ends, _ = _scan_markers(text.splitlines())
+        starts, ends, _ = _scan_markers(_lines(text))
         found.append(Finding("E27:agents-md-markers", rel, 1, f"malformed PAWSTACK markers ({len(starts)} start, {len(ends)} end on their own lines, or a marker inside other text); repair so exactly one pair remains, each alone on its line.", True))
 
     size = outside_bytes(text)
@@ -268,13 +331,14 @@ def lint_text(top: str, rel: str, text: str, reference: str = "", repo: _Repo | 
     custom = load_terms(top) + load_wrong_names(top)
     paths: list[tuple[int, str, tuple[str, ...]]] = []
     in_fence = False
+    for no, line in enumerate(_lines(text), 1):
+        leak = find_leak(line, DEFAULT_CODE_LEAK_PATTERNS) or (None if _LEGAL.search(line) else find_leak(line, custom))
+        if leak:
+            found.append(Finding("E27:agents-md-leak", rel, no, f"{leak['name']}; remove it, the file may be public.", True))
     for no, line in outside:
         if _FENCE.match(line):
             in_fence = not in_fence
             continue
-        leak = find_leak(line, DEFAULT_CODE_LEAK_PATTERNS) or (None if _LEGAL.search(line) else find_leak(line, custom))
-        if leak:
-            found.append(Finding("E27:agents-md-leak", rel, no, f"{leak['name']} (`{leak['match'][:40]}`); remove it, the file may be public.", True))
         if KEEP in line:
             continue
         key = _norm(line)
@@ -291,7 +355,7 @@ def lint_text(top: str, rel: str, text: str, reference: str = "", repo: _Repo | 
             if in_fence or " " in span.strip():
                 continue
             cand = _path_candidate(span, repo, here)
-            if cand and not ((root / cand).exists() or (here / cand).exists()):
+            if cand and not (repo.exists(_rel(root, root / cand)) or repo.exists(_rel(root, here / cand))):
                 paths.append((no, cand, (_rel(root, root / cand), _rel(root, here / cand))))
     ignored = repo.ignored(sorted({t for _, _, ts in paths for t in ts}))
     for no, cand, ts in paths:
@@ -301,7 +365,7 @@ def lint_text(top: str, rel: str, text: str, reference: str = "", repo: _Repo | 
 
 
 def lint_file(top: str, rel: str, reference: str = "") -> list[Finding]:
-    return lint_text(top, rel, (Path(top) / rel).read_text(encoding="utf-8", errors="replace"), reference)
+    return lint_text(top, rel, (Path(top) / rel).read_bytes().decode("utf-8", errors="replace"), reference)
 
 
 def lint_repo(top: str, staged: bool = False, base: str | None = None, repo: _Repo | None = None) -> list[Finding]:
@@ -310,11 +374,11 @@ def lint_repo(top: str, staged: bool = False, base: str | None = None, repo: _Re
     reference = ""
     if ref_file and Path(ref_file).is_file():
         reference = Path(ref_file).read_text(encoding="utf-8", errors="replace")
-    repo = repo or _Repo(top, base)
+    repo = repo or _Repo(top, base, staged)
     out: list[Finding] = []
     for rel in rules_files(top):
         if staged:
-            text = git_run(top, "show", f":{rel}")
+            text = _git_text(top, "show", f":{rel}")
             if text is None:
                 continue
         else:
@@ -322,7 +386,7 @@ def lint_repo(top: str, staged: bool = False, base: str | None = None, repo: _Re
             if not p.is_file():
                 continue
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
+                text = p.read_bytes().decode("utf-8", errors="replace")
             except OSError:
                 out.append(Finding("E27:agents-md-unreadable", rel, 1, "could not be read, so it was not linted."))
                 continue
@@ -394,7 +458,7 @@ def split_new(
 
     def show(path: str) -> str | None:
         if path not in show_cache:
-            show_cache[path] = git_run(top, "show", f"{mb}:{path}")
+            show_cache[path] = _git_text(top, "show", f"{mb}:{path}")
         return show_cache[path]
 
     def file_lines(rel: str) -> set[int] | None:
@@ -448,5 +512,5 @@ def lint_and_split(
     top: str, base: str | None = None, staged: bool = False, notes: list[str] | None = None
 ) -> tuple[list[Finding], list[Finding]]:
     """Lint and split with one base resolution, for the hooks and gates."""
-    repo = _Repo(top, base)
+    repo = _Repo(top, base, staged)
     return split_new(top, lint_repo(top, staged=staged, repo=repo), base=base, staged=staged, notes=notes, repo=repo)
