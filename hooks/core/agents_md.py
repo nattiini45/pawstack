@@ -121,15 +121,34 @@ def _rel(root: Path, p: Path) -> str:
 class _Repo:
     """Per-run repo facts, each read once so git spawns stay constant however many tokens a file has."""
 
-    def __init__(self, top: str) -> None:
+    def __init__(self, top: str, base: str | None = None) -> None:
         self.top = top
         self.root = Path(top)
+        self.base = base
         self._head_dirs: frozenset[str] | None = None
+        self._base_dirs: frozenset[str] | None = None
+        self._resolved: tuple[str, str] | None = None
+
+    def resolve(self) -> tuple[str, str]:
+        if self._resolved is None:
+            self._resolved = resolve_base(self.top, self.base)
+        return self._resolved
 
     def head_dirs(self) -> frozenset[str]:
         if self._head_dirs is None:
             self._head_dirs = frozenset((git_run(self.top, "ls-tree", "-r", "-d", "--name-only", "HEAD") or "").split())
         return self._head_dirs
+
+    def base_dirs(self) -> frozenset[str]:
+        """Directories at the merge-base, so a path whose directory the branch moved away is still checked."""
+        if self._base_dirs is None:
+            mb, note = self.resolve()
+            out = "" if note else (git_run(self.top, "ls-tree", "-r", "-d", "--name-only", mb) or "")
+            self._base_dirs = frozenset(out.split())
+        return self._base_dirs
+
+    def known_dir(self, rel: str) -> bool:
+        return rel in self.head_dirs() or rel in self.base_dirs()
 
     def ignored(self, paths: list[str]) -> set[str]:
         if not paths:
@@ -154,7 +173,7 @@ def _path_candidate(tok: str, repo: _Repo, here: Path) -> str | None:
         return None
     rel = tok[2:] if tok.startswith("./") else tok
     first = rel.split("/", 1)[0]
-    if not tok.startswith("./") and not ((repo.root / first).is_dir() or (here / first).is_dir() or first in repo.head_dirs() or _rel(repo.root, here / first) in repo.head_dirs()):
+    if not tok.startswith("./") and not ((repo.root / first).is_dir() or (here / first).is_dir() or repo.known_dir(first) or repo.known_dir(_rel(repo.root, here / first))):
         return None
     return rel.rstrip("/")
 
@@ -269,13 +288,13 @@ def lint_file(top: str, rel: str, reference: str = "") -> list[Finding]:
     return lint_text(top, rel, (Path(top) / rel).read_text(encoding="utf-8", errors="replace"), reference)
 
 
-def lint_repo(top: str, staged: bool = False) -> list[Finding]:
+def lint_repo(top: str, staged: bool = False, base: str | None = None, repo: _Repo | None = None) -> list[Finding]:
     """Lint every rules file; `staged=True` lints the index copy (pre-commit), else the worktree."""
     ref_file = os.environ.get("PAWSTACK_RULES_FILE", "")
     reference = ""
     if ref_file and Path(ref_file).is_file():
         reference = Path(ref_file).read_text(encoding="utf-8", errors="replace")
-    repo = _Repo(top)
+    repo = repo or _Repo(top, base)
     out: list[Finding] = []
     for rel in rules_files(top):
         text = git_run(top, "show", f":{rel}") if staged else None
@@ -325,6 +344,7 @@ def split_new(
     base: str | None = None,
     staged: bool = False,
     notes: list[str] | None = None,
+    repo: _Repo | None = None,
 ) -> tuple[list[Finding], list[Finding]]:
     """Split findings into (introduced by the branch or uncommitted work, already there at the merge-base).
 
@@ -332,7 +352,7 @@ def split_new(
     """
     if not findings:
         return [], []
-    mb, note = resolve_base(top, base)
+    mb, note = repo.resolve() if repo is not None else resolve_base(top, base)
     if note and notes is not None:
         notes.append(note)
     status = git_run(top, *(["diff", "--name-status", "-M", "--no-color"] + (["--cached"] if staged else []) + [mb])) or ""
@@ -395,3 +415,11 @@ def split_new(
                     is_new = t in removed or any(r.startswith(t + "/") for r in removed)
         (new if is_new else old).append(f)
     return new, old
+
+
+def lint_and_split(
+    top: str, base: str | None = None, staged: bool = False, notes: list[str] | None = None
+) -> tuple[list[Finding], list[Finding]]:
+    """Lint and split with one base resolution, for the hooks and gates."""
+    repo = _Repo(top, base)
+    return split_new(top, lint_repo(top, staged=staged, repo=repo), base=base, staged=staged, notes=notes, repo=repo)

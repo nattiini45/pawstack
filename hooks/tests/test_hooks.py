@@ -1551,6 +1551,25 @@ class TestE27AgentsMdLint(unittest.TestCase):
         _git(tmp, "add", *paths)
         _git(tmp, "commit", "-qm", msg)
 
+    def test_branch_moving_a_cited_top_level_dir_is_caught(self) -> None:
+        from core.agents_md import lint_repo, split_new
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _init_repo(tmp)
+            Path(tmp, "docs").mkdir()
+            Path(tmp, "docs", "guide.md").write_text("g\n", encoding="utf-8")
+            Path(tmp, "AGENTS.md").write_text("Read `docs/guide.md` before changing the API.\n", encoding="utf-8")
+            self._commit_all(tmp, "base", "docs", "AGENTS.md")
+            _git(tmp, "checkout", "-q", "-b", "feature")
+            _git(tmp, "mv", "docs", "documentation")
+            _git(tmp, "commit", "-qm", "move docs")
+            out = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["agents-md", "--repo", tmp])
+            self.assertIn("E27:agents-md-dead-path", out.stdout)
+            new, _ = split_new(tmp, lint_repo(tmp), base="main")
+            self.assertEqual([f.rule for f in new], ["E27:agents-md-dead-path"])
+            gate = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["pre-pr", "--repo", tmp, "--base", "main"])
+            self.assertIn("E27:agents-md-dead-path", gate.stdout)
+
     def test_f2_touching_package_json_keeps_old_dead_npm_command_old(self) -> None:
         from core.agents_md import lint_repo, split_new
 
@@ -1630,24 +1649,30 @@ class TestE27AgentsMdLint(unittest.TestCase):
             self.assertEqual([f.rule for f in old], ["E27:agents-md-leak"])
 
     def test_f8_git_spawns_per_lint_are_bounded(self) -> None:
-        from core.agents_md import lint_repo, split_new
+        from core.agents_md import lint_and_split
 
-        with tempfile.TemporaryDirectory() as tmp:
-            body = "".join(f"- `skills/gone{i}/SKILL.md` and `nope{i}/x.md`\n" for i in range(50))
-            self._repo(tmp, "ok\n")
-            Path(tmp, "AGENTS.md").write_text(body, encoding="utf-8")
-            real = subprocess.run
-            calls: list[object] = []
+        def spawns(n: int) -> tuple[int, int]:
+            with tempfile.TemporaryDirectory() as tmp:
+                body = "".join(f"- `skills/gone{i}/SKILL.md` and `nope{i}/x.md`\n" for i in range(n // 2))
+                self._repo(tmp, "ok\n")
+                Path(tmp, "AGENTS.md").write_text(body, encoding="utf-8")
+                real = subprocess.run
+                calls: list[object] = []
 
-            def counting(*a: object, **k: object) -> object:
-                calls.append(a)
-                return real(*a, **k)
+                def counting(*a: object, **k: object) -> object:
+                    calls.append(a)
+                    return real(*a, **k)
 
-            with mock.patch("subprocess.run", side_effect=counting):
-                found = lint_repo(tmp)
-                split_new(tmp, found, base="main")
-            self.assertGreaterEqual(len([f for f in found if f.rule == "E27:agents-md-dead-path"]), 50)
-            self.assertLessEqual(len(calls), 12)
+                with mock.patch("subprocess.run", side_effect=counting):
+                    new, old = lint_and_split(tmp)
+                    found = new + old
+                return len(calls), len([f for f in found if f.rule == "E27:agents-md-dead-path"])
+
+        small, _ = spawns(2)
+        big, dead = spawns(100)
+        self.assertEqual(dead, 50)
+        self.assertEqual(big, small)
+        self.assertLessEqual(big, 16)
 
     def test_f9_nested_manifests_and_missing_manifest(self) -> None:
         from core.agents_md import lint_repo

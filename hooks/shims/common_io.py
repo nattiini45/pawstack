@@ -137,7 +137,7 @@ def agents_md_stop_findings(session_id: str, cwd: str, state_dir: str | Path | N
         root = os.path.normcase(os.path.abspath(top.strip()))
         if not any(os.path.normcase(os.path.abspath(p)).startswith(root + os.sep) for p in touched):
             return []
-        new, _ = agents_md.split_new(top.strip(), agents_md.lint_repo(top.strip()))
+        new, _ = agents_md.lint_and_split(top.strip())
         return [f.format() for f in new]
     except Exception:
         return []

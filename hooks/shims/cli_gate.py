@@ -27,7 +27,7 @@ _HOOKS_ROOT = Path(__file__).resolve().parents[1]
 if str(_HOOKS_ROOT) not in sys.path:
     sys.path.insert(0, str(_HOOKS_ROOT))
 
-from core.agents_md import lint_repo, split_new
+from core.agents_md import lint_and_split, lint_repo
 from core.guard_privacy import (
     DEFAULT_CODE_LEAK_PATTERNS,
     added_line_leaks,
@@ -148,7 +148,7 @@ def _cmd_pre_pr(args: argparse.Namespace) -> int:
 
     # 4. E27 repo AGENTS.md lint: fail/warn only on what this branch introduced.
     notes: list[str] = []
-    new_md, old_md = split_new(top, lint_repo(top), base=base, notes=notes)
+    new_md, old_md = lint_and_split(top, base=base, notes=notes)
     for f in new_md:
         (fails if f.fail else notes).append(f"[{f.rule}] {f.path}:{f.line} {f.message}")
     if old_md:
