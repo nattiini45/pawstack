@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import json
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -97,11 +99,49 @@ class ExternalPackSourceTests(unittest.TestCase):
         self.assertIn("skills/fixture-entry/SKILL.md", bundle)
 
     def test_no_sources_is_byte_identical(self) -> None:
+        kits = self.toolkits(self.path_sources(["fixture-entry"]))
         for host in paw_build.discover_harness_ids(ROOT):
-            self.assertEqual(
-                paw_build.build_host_bundle(ROOT, host, "all"),
-                paw_build.build_host_bundle(ROOT, host, "all", toolkits=[]),
-            )
+            with self.subTest(host=host):
+                plain = paw_build.build_host_bundle(ROOT, host, "core")
+                self.assertNotIn("sources", json.loads(plain["build-manifest.json"]))
+                self.assertEqual(plain, paw_build.build_host_bundle(ROOT, host, "core", toolkits=kits))
+
+    def test_source_named_pawstack_cannot_replace_repo_skills(self) -> None:
+        write_toolkit(self.tmp / "kit", ["pickup"])
+        f = write_sources(self.tmp / "s.json", {"pawstack": {"path": str(self.tmp / "kit")}})
+        with self.assertRaisesRegex(ValueError, "collides with pawstack"):
+            paw_build.build_host_bundle(ROOT, "capy", "core,pawstack:main", toolkits=self.toolkits(f))
+
+    def test_collision_only_checked_for_selected_packs(self) -> None:
+        kit = write_toolkit(self.tmp / "kit", ["fixture-entry"])
+        manifest = json.loads((kit / "pawstack-pack.json").read_text(encoding="utf-8"))
+        manifest["packs"]["legacy"] = {"skills": ["commit"]}
+        (kit / "pawstack-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (kit / "skills" / "commit").mkdir()
+        (kit / "skills" / "commit" / "SKILL.md").write_text(SKILL.format(name="commit"), encoding="utf-8")
+        kits = self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"path": str(kit)}}))
+        bundle = paw_build.build_host_bundle(ROOT, "capy", "core,fixture:main", toolkits=kits)
+        self.assertEqual(bundle["skills/commit/SKILL.md"], paw_build.build_host_bundle(ROOT, "capy", "core")["skills/commit/SKILL.md"])
+        with self.assertRaisesRegex(ValueError, "collides with pawstack"):
+            paw_build.build_host_bundle(ROOT, "capy", "fixture:legacy", toolkits=kits)
+
+    def test_non_string_skill_name_refused(self) -> None:
+        kit = write_toolkit(self.tmp / "kit", ["fixture-entry"])
+        for bad in (["fixture-entry", 5], [5]):
+            with self.subTest(bad=bad):
+                manifest = json.loads((kit / "pawstack-pack.json").read_text(encoding="utf-8"))
+                manifest["packs"]["main"]["skills"] = bad
+                (kit / "pawstack-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "invalid skill name 5"):
+                    paw_sources.load_toolkit("fixture", "path", kit, None)
+
+    def test_trailing_newline_refused_in_name_and_rev(self) -> None:
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": "https://example.invalid/k.git", "rev": "a" * 40 + "\n"}})
+        with self.assertRaisesRegex(ValueError, "40-hex"):
+            paw_sources.load_sources(f)
+        f = write_sources(self.tmp / "s.json", {"fixture\n": {"path": "/x"}})
+        with self.assertRaisesRegex(ValueError, "source name"):
+            paw_sources.load_sources(f)
 
     def test_sources_rejects_unpinned_rev(self) -> None:
         f = write_sources(self.tmp / "s.json", {"fixture": {"git": "https://example.invalid/kit.git", "rev": "main"}})
@@ -180,16 +220,48 @@ class ExternalPackSourceTests(unittest.TestCase):
             self.toolkits(f)
 
     def test_fetch_runs_no_toolkit_hooks(self) -> None:
-        repo, _ = self.git_kit(["fixture-entry"])
-        hook = repo / ".githooks" / "post-checkout"
-        hook.parent.mkdir()
+        repo, rev = self.git_kit(["fixture-entry"])
+        template = self.tmp / "template"
+        (template / "hooks").mkdir(parents=True)
         marker = self.tmp / "ran"
+        hook = template / "hooks" / "post-checkout"
         hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
         hook.chmod(0o755)
-        git("config", "core.hooksPath", ".githooks", cwd=repo)
-        rev = commit_all(repo, "hook")
-        self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": rev}}))
+        with mock.patch.dict(os.environ, {"GIT_TEMPLATE_DIR": str(template)}):
+            self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": rev}}))
+        self.assertTrue((self.cache / "fixture" / rev / ".git" / "hooks" / "post-checkout").is_file())
         self.assertFalse(marker.exists())
+
+    def _protocol_v0(self):
+        return mock.patch.dict(
+            os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.version", "GIT_CONFIG_VALUE_0": "0"}
+        )
+
+    def test_fetch_falls_back_when_server_refuses_commit_fetch(self) -> None:
+        repo, first = self.git_kit(["fixture-entry"])
+        (repo / "README.md").write_text("later\n", encoding="utf-8")
+        commit_all(repo, "later")
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": first}})
+        with self._protocol_v0():
+            kits = self.toolkits(f)
+        self.assertEqual(kits[0].rev, first)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=kits[0].root), first)
+        self.assertFalse((kits[0].root / "README.md").exists())
+
+    def test_fetch_fallback_still_refuses_unknown_commit(self) -> None:
+        repo, _ = self.git_kit(["fixture-entry"])
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": "d" * 40}})
+        with self._protocol_v0(), self.assertRaisesRegex(RuntimeError, "source fixture: rev d{40} not found"):
+            self.toolkits(f)
+        self.assertFalse((self.cache / "fixture" / ("d" * 40)).exists())
+
+    def test_ledger_records_only_contributing_sources(self) -> None:
+        f = self.path_sources(["fixture-entry"])
+        target = self.tmp / "target"
+        _, out = self.install(target, f, pack="core")
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("sources", ledger)
+        self.assertNotIn("source fixture", out)
 
     # install lifecycle -------------------------------------------------
 

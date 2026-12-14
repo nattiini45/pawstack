@@ -28,8 +28,8 @@ from typing import Any
 
 TOOLKIT_MANIFEST = "pawstack-pack.json"
 DEFAULT_CACHE_DIR = Path("~/.cache/pawstack/sources")
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-REV_RE = re.compile(r"^[0-9a-f]{40}$")
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+REV_RE = re.compile(r"[0-9a-f]{40}\Z")
 
 
 @dataclass(frozen=True)
@@ -93,6 +93,12 @@ def _verify_checkout(dest: Path, rev: str) -> bool:
     return head.returncode == 0 and head.stdout.strip() == rev and dirty.returncode == 0 and not dirty.stdout.strip()
 
 
+def _run_git(name: str, url: str, args: list[str], cwd: Path) -> None:
+    res = _git(args, cwd)
+    if res.returncode != 0:
+        raise RuntimeError(f"source {name}: git {args[0]} failed: {_git_error_text(res.stderr, url)}")
+
+
 def fetch_git(name: str, url: str, rev: str, cache_dir: Path) -> Path:
     dest = cache_dir / name / rev
     if dest.is_dir():
@@ -103,10 +109,12 @@ def fetch_git(name: str, url: str, rev: str, cache_dir: Path) -> Path:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
-        for step in (["init", "-q"], ["fetch", "-q", "--depth", "1", "--no-tags", url, rev], ["checkout", "-q", "--detach", rev]):
-            res = _git(step, tmp)
-            if res.returncode != 0:
-                raise RuntimeError(f"source {name}: git {step[0]} failed: {_git_error_text(res.stderr, url)}")
+        _run_git(name, url, ["init", "-q"], tmp)
+        if _git(["fetch", "-q", "--depth", "1", "--no-tags", url, rev], tmp).returncode != 0:
+            _run_git(name, url, ["fetch", "-q", "--no-tags", url, "+refs/heads/*:refs/pawstack/heads/*", "+refs/tags/*:refs/pawstack/tags/*"], tmp)
+            if _git(["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], tmp).returncode != 0:
+                raise RuntimeError(f"source {name}: rev {rev} not found in the source's branches or tags")
+        _run_git(name, url, ["checkout", "-q", "--detach", rev], tmp)
         if not _verify_checkout(tmp, rev):
             raise RuntimeError(f"source {name}: checkout does not match pinned rev {rev}")
         os.replace(tmp, dest)
@@ -137,7 +145,7 @@ def load_toolkit(name: str, kind: str, root: Path, rev: str | None) -> Toolkit:
         if not NAME_RE.match(pack) or not isinstance(info, dict) or not isinstance(info.get("skills"), list):
             raise ValueError(f"{label}: pack {pack!r} needs a valid name and a 'skills' list")
         for skill in info["skills"]:
-            if not NAME_RE.match(str(skill)):
+            if not isinstance(skill, str) or not NAME_RE.match(skill):
                 raise ValueError(f"{label}: invalid skill name {skill!r}")
             skills.add(skill)
     for skill in sorted(skills):

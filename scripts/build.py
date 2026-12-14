@@ -208,25 +208,45 @@ def load_packs(root: Path) -> dict[str, Any]:
     return json.loads(read_utf8(root / "packs.json"))
 
 
-def merge_toolkits(root: Path, packs_data: dict[str, Any], toolkits: list[Any]) -> tuple[dict[str, Any], dict[str, Path]]:
-    """Add external toolkit packs as `<source>:<pack>`; return merged packs and each skill's source dir."""
+def merge_toolkits(
+    root: Path, packs_data: dict[str, Any], toolkits: list[Any], selected_packs: list[str] | None = None
+) -> tuple[dict[str, Any], dict[str, Path]]:
+    """Add external toolkit packs as `<source>:<pack>`; return merged packs and each selected skill's source dir.
+
+    Collisions are checked only for toolkit packs in `selected_packs` (all packs when None).
+    """
     merged = {**packs_data, "packs": dict(packs_data["packs"]), "manual_only": list(packs_data.get("manual_only", []))}
     skill_dirs: dict[str, Path] = {}
-    owner: dict[str, str] = {p.parent.name: "pawstack" for p in (root / "skills").glob("*/SKILL.md")}
+    owner: dict[str, str | None] = {p.parent.name: None for p in (root / "skills").glob("*/SKILL.md")}
     for kit in toolkits:
         for pack, info in kit.packs.items():
-            merged["packs"][f"{kit.name}:{pack}"] = {**info, "default": False}
+            key = f"{kit.name}:{pack}"
+            merged["packs"][key] = {**info, "default": False}
+            if selected_packs is not None and key not in selected_packs:
+                continue
             for skill in info["skills"]:
-                prior = owner.get(skill)
-                if prior is not None and prior != kit.name:
-                    raise ValueError(f"source {kit.name}: skill {skill!r} collides with {prior}")
+                if skill in owner and owner[skill] != kit.name:
+                    raise ValueError(f"source {kit.name}: skill {skill!r} collides with {owner[skill] or 'pawstack'}")
                 owner[skill] = kit.name
                 skill_dirs[skill] = kit.skill_file(skill).parent
         merged["manual_only"].extend(s for s in kit.manual_only if s not in merged["manual_only"])
     return merged, skill_dirs
 
 
+def contributing_toolkits(toolkits: list[Any], selected_packs: list[str]) -> list[Any]:
+    return [kit for kit in toolkits if any(f"{kit.name}:{pack}" in selected_packs for pack in kit.packs)]
+
+
 def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
+    skills: list[str] = []
+    for p in select_packs(packs_data, pack_arg, host):
+        for s in packs_data["packs"][p]["skills"]:
+            if s not in skills:
+                skills.append(s)
+    return skills
+
+
+def select_packs(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
     packs_map = packs_data["packs"]
     if pack_arg == "all":
         selected_packs = [
@@ -244,12 +264,7 @@ def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | N
                 raise ValueError(
                     f"Pack {p!r} is restricted to hosts {allowed_hosts}; cannot build for host {host!r}"
                 )
-    skills: list[str] = []
-    for p in selected_packs:
-        for s in packs_map[p]["skills"]:
-            if s not in skills:
-                skills.append(s)
-    return skills
+    return selected_packs
 
 
 def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> dict[str, str]:
@@ -580,7 +595,10 @@ def build_host_bundle(
     toolkits: list[Any] | None = None,
 ) -> dict[str, bytes]:
     """Compile a single harness bundle in memory as {relative_posix_path: utf8_lf_bytes}."""
-    packs_data, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [])
+    packs_data, _ = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=[])
+    selected_packs = select_packs(packs_data, pack_arg, host=host)
+    _, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=selected_packs)
+    toolkits = contributing_toolkits(toolkits or [], selected_packs)
     selected_skills = resolve_pack_skills(packs_data, pack_arg, host=host)
     manual_only_set = set(packs_data.get("manual_only", []))
     manifest, quirks_raw = load_adapter(root, host)

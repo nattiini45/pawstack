@@ -347,7 +347,7 @@ def run_install(
     prior_files: dict[str, str] = dict(prior_ledger.get("files", {}))
     actions: list[str] = []
     prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
-    new_sources = {kit.name: kit.ledger_entry() for kit in toolkits or []}
+    new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
     for name in sorted(set(prior_sources) | set(new_sources)):
         old, new = prior_sources.get(name), new_sources.get(name)
         if old != new:
