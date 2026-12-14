@@ -54,7 +54,12 @@ class Toolkit:
 
 
 def load_sources(path: Path) -> dict[str, dict[str, str]]:
-    data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    try:
+        data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: not valid JSON ({exc}); expected a JSON object with schema_version 1 and 'sources'") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: top level is a JSON {type(data).__name__}; expected a JSON object with schema_version 1 and 'sources'")
     if data.get("schema_version") != 1 or not isinstance(data.get("sources"), dict):
         raise ValueError(f"{path}: expected schema_version 1 and a 'sources' object")
     out: dict[str, dict[str, str]] = {}
@@ -80,11 +85,10 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
 
 
 def _git_error_text(stderr: str, url: str | None = None) -> str:
+    if url and "@" in url.split("://", 1)[-1]:
+        return "git output withheld because the source URL contains credentials; use the machine's git credential helper instead"
     text = " ".join(line.strip() for line in stderr.splitlines() if line.strip())
-    rest = url.split("://", 1)[1] if url and "://" in url else ""
-    if "@" in rest:
-        text = text.replace(rest.rsplit("@", 1)[0] + "@", "***@")
-    return re.sub(r"://[^/\s']*@", "://***@", text) or "no error output"
+    return re.sub(r"://[^\s'\"]*@", "://***@", text) or "no error output"
 
 
 def _verify_checkout(dest: Path, rev: str) -> bool:

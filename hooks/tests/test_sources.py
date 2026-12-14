@@ -320,15 +320,35 @@ class ExternalPackSourceTests(unittest.TestCase):
             paw_sources._git_error_text("fatal: 'https://user:p@ss@host.invalid/x.git' failed"),
             "fatal: 'https://***@host.invalid/x.git' failed",
         )
-        slash_url = "https://user:abc/def@host.invalid/x.git"
         self.assertEqual(
-            paw_sources._git_error_text(f"fatal: '{slash_url}' failed", slash_url),
+            paw_sources._git_error_text("fatal: 'https://user:abc/def@host.invalid/x.git' failed"),
             "fatal: 'https://***@host.invalid/x.git' failed",
         )
-        clean_url = "https://host.invalid/team/x.git"
-        clean = f"fatal: '{clean_url}' and 'file:///tmp/x' and 'https://host.invalid/a@b' failed"
+        withheld = paw_sources._git_error_text("fatal: host: ss", "https://user:p@ss/w0rd@host.invalid/x.git")
+        self.assertIn("withheld", withheld)
+        self.assertNotIn("host: ss", withheld)
+        clean = "fatal: 'https://host.invalid/team/x.git' and 'file:///tmp/x' failed"
         self.assertEqual(paw_sources._git_error_text(clean), clean)
-        self.assertEqual(paw_sources._git_error_text(clean, clean_url), clean)
+
+    def test_unreachable_source_with_credentials_leaks_nothing(self) -> None:
+        url = "https://user:p@ss/w0rd@host.invalid/x.git"
+        f = write_sources(self.tmp / "s.json", {"demo": {"git": url, "rev": "e" * 40}})
+        with self.assertRaises(RuntimeError) as ctx:
+            self.toolkits(f)
+        msg = str(ctx.exception)
+        self.assertIn("source demo: git fetch failed: ", msg)
+        for part in ("user", "p@ss", "w0rd", "ss/"):
+            self.assertNotIn(part, msg.replace("source demo", ""))
+
+    def test_sources_file_not_an_object_is_named(self) -> None:
+        f = self.tmp / "s.json"
+        for raw in ("[]", "not json"):
+            with self.subTest(raw=raw):
+                f.write_text(raw, encoding="utf-8")
+                with self.assertRaises(ValueError) as ctx:
+                    paw_sources.load_sources(f)
+                self.assertIn(str(f), str(ctx.exception))
+                self.assertIn("JSON object", str(ctx.exception))
 
     def test_check_budgets_one_line_error_for_non_object_sources(self) -> None:
         f = self.tmp / "s.json"
