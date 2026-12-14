@@ -26,6 +26,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -160,10 +161,9 @@ def fetch(family: str, base: Path) -> Path:
                 raise Unavailable(f"{family}: {dest} was not created by upstream_refs.py fetch; "
                                   f"it is left untouched, move it aside to refetch") from exc
             stale = exc
-    tmp = base / family / f".tmp-{pin['rev']}-{os.getpid()}"
-    shutil.rmtree(tmp, ignore_errors=True)
     try:
-        tmp.mkdir(parents=True)
+        (base / family).mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=f".tmp-{pin['rev']}-", dir=base / family))
     except OSError as exc:
         raise Unavailable(f"{family}: cannot create cache directory under {base} ({exc})") from exc
     try:

@@ -1706,6 +1706,19 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         self.assertEqual((slot2 / "mine/data.txt").read_text(encoding="utf-8"), "user data\n")
         self.assertEqual(sorted(p.name for p in (unowned / "fx").iterdir()), [self.pin["rev"]])
 
+    def test_fetch_never_removes_staging_paths_it_did_not_create(self) -> None:
+        fam_dir = self.base / "fx"
+        decoy = fam_dir / f".tmp-{self.pin['rev']}-{os.getpid()}"
+        decoy.mkdir(parents=True)
+        (decoy / "sentinel.txt").write_text("unrelated\n", encoding="utf-8")
+        with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "offline").as_uri()}):
+            with self.assertRaises(self.refs.Unavailable):
+                self.refs.fetch("fx", self.base)
+        self.assertEqual((decoy / "sentinel.txt").read_text(encoding="utf-8"), "unrelated\n")
+        self.refs.fetch("fx", self.base)
+        self.assertEqual((decoy / "sentinel.txt").read_text(encoding="utf-8"), "unrelated\n")
+        self.assertEqual(sorted(p.name for p in fam_dir.iterdir()), sorted([decoy.name, self.pin["rev"]]))
+
     def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
         with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):
             with self.assertRaisesRegex(self.refs.Unavailable, "offline or unavailable"):
