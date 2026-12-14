@@ -1547,6 +1547,23 @@ class TestE27AgentsMdLint(unittest.TestCase):
             self.assertEqual(gate.returncode, 0, gate.stderr)
             self.assertIn("dead-path", gate.stdout + gate.stderr)
 
+    def test_old_malformed_markers_with_unrelated_edit_do_not_fail_pre_pr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "<!-- PAWSTACK:START -->\nrules\nfirst line\n")
+            Path(tmp, "AGENTS.md").write_text("<!-- PAWSTACK:START -->\nrules\nfirst line, edited\n", encoding="utf-8")
+            _git(tmp, "add", "AGENTS.md")
+            _git(tmp, "commit", "-qm", "unrelated edit")
+            gate = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["pre-pr", "--repo", tmp, "--base", "main"])
+            self.assertEqual(gate.returncode, 0, gate.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, "first line\n")
+            Path(tmp, "AGENTS.md").write_text("<!-- PAWSTACK:START -->\nfirst line\n", encoding="utf-8")
+            _git(tmp, "add", "AGENTS.md")
+            _git(tmp, "commit", "-qm", "break markers")
+            gate = _run_py(_HOOKS_ROOT / "shims" / "cli_gate.py", ["pre-pr", "--repo", tmp, "--base", "main"])
+            self.assertEqual(gate.returncode, 1)
+            self.assertIn("E27:agents-md-markers", gate.stderr)
+
     def test_branch_taking_file_over_cap_fails_pre_pr(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self._repo(tmp, "small\n")

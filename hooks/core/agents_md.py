@@ -79,6 +79,13 @@ def outside_bytes(text: str) -> int:
     return sum(len(line.encode("utf-8")) + 1 for _, line in outside)
 
 
+def markers_ok(text: str) -> bool:
+    starts, ends = text.count(MARK_START), text.count(MARK_END)
+    if (starts, ends) == (0, 0):
+        return True
+    return (starts, ends) == (1, 1) and text.index(MARK_START) < text.index(MARK_END)
+
+
 def _path_candidate(tok: str, top: Path, here: Path) -> str | None:
     tok = _PATH_TAIL.sub("", tok.strip())
     if "/" not in tok or _PATH_BAD.search(tok) or tok.startswith(("/", "~", "-", "@", "http:", "https:", "git@")):
@@ -150,7 +157,7 @@ def lint_file(top: str, rel: str, reference: str = "") -> list[Finding]:
     found: list[Finding] = []
 
     starts, ends = text.count(MARK_START), text.count(MARK_END)
-    if (starts, ends) not in ((0, 0), (1, 1)) or (starts == 1 and text.index(MARK_START) > text.index(MARK_END)):
+    if not markers_ok(text):
         found.append(Finding("E27:agents-md-markers", rel, 1, f"malformed PAWSTACK markers ({starts} start, {ends} end); repair so exactly one pair remains.", True))
 
     size = outside_bytes(text)
@@ -262,7 +269,7 @@ def split_new(top: str, findings: list[Finding], base: str | None = None) -> tup
             limit = CAP_BYTES if f.fail else TARGET_BYTES
             is_new = outside_bytes(base_text) <= limit
         elif f.rule == "E27:agents-md-markers":
-            is_new = bool(lines)
+            is_new = markers_ok(git_run(top, "show", f"{mb}:{f.path}") or "")
         else:
             is_new = f.line in lines
             if not is_new and f.target:
