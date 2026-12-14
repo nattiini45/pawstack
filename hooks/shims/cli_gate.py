@@ -148,7 +148,7 @@ def _cmd_pre_pr(args: argparse.Namespace) -> int:
 
     # 4. E27 repo AGENTS.md lint: fail/warn only on what this branch introduced.
     notes: list[str] = []
-    new_md, old_md = split_new(top, lint_repo(top), base=base)
+    new_md, old_md = split_new(top, lint_repo(top), base=base, notes=notes)
     for f in new_md:
         (fails if f.fail else notes).append(f"[{f.rule}] {f.path}:{f.line} {f.message}")
     if old_md:

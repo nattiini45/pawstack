@@ -167,7 +167,7 @@ def run_pre_commit(repo_root: str | None = None, env: Mapping[str, str] | None =
 
     # 7. E27: a staged AGENTS.md/CLAUDE.md/GEMINI.md must not add fail-level rot (older rot never blocks).
     if any(p.rsplit("/", 1)[-1].lower() in RULES_BASENAMES for p in staged):
-        new_md, _ = split_new(top, lint_repo(top))
+        new_md, _ = split_new(top, lint_repo(top, staged=True), staged=True)
         for f in new_md:
             if f.fail:
                 fails.append(f"[{f.rule}] {f.path}:{f.line} {f.message}")
