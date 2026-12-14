@@ -14,6 +14,7 @@ _HOOKS_ROOT = Path(__file__).resolve().parents[1]
 if str(_HOOKS_ROOT) not in sys.path:
     sys.path.insert(0, str(_HOOKS_ROOT))
 
+from core.agents_md import RULES_BASENAMES, lint_and_split
 from core.guard_privacy import (
     DEFAULT_CODE_LEAK_PATTERNS,
     added_line_leaks,
@@ -163,6 +164,13 @@ def run_pre_commit(repo_root: str | None = None, env: Mapping[str, str] | None =
     handoff_v = check_handoff_consistency(top)
     if not handoff_v.is_allow:
         fails.append(handoff_v.format_message())
+
+    # 7. E27: a staged AGENTS.md/CLAUDE.md/GEMINI.md must not add fail-level rot (older rot never blocks).
+    if any(p.rsplit("/", 1)[-1].lower() in RULES_BASENAMES for p in staged):
+        new_md, _ = lint_and_split(top, staged=True)
+        for f in new_md:
+            if f.fail:
+                fails.append(f"[{f.rule}] {f.path}:{f.line} {f.message}")
 
     return fails
 

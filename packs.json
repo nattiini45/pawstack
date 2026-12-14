@@ -80,6 +80,7 @@
       "hosts": null,
       "skills": [
         "session-learn",
+        "agents-md-refine",
         "eval-blind",
         "secret-handling"
       ]
@@ -124,6 +125,7 @@
     "cleanup",
     "paid-spend",
     "session-learn",
+    "agents-md-refine",
     "eval-blind",
     "store-console-ops",
     "gateway-lifecycle-safety",
