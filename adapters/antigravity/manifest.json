@@ -56,6 +56,7 @@
     "PATH:skills": "~/.gemini/config/skills",
     "PATH:rules": "~/.gemini/config/GEMINI.md",
     "PRE_PR_GATE": "python -B \"~/.gemini/config/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"~/.gemini/config/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Enforced (Antigravity):** Wired via `hooks.json` (`PreToolUse`, `Stop`, `SessionStart`) with bounded stdin and fail-closed `/freeze`.",
     "CAPABILITY:hook_runtime": "Native `hooks.json` (`antigravity.py` on `PreToolUse`, `Stop`, `SessionStart`) + per-repo git hooks + `cli_gate.py`."
   }

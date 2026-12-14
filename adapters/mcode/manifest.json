@@ -81,6 +81,7 @@
     "PATH:skills": "~/.minimax/plugins/pawstack/skills",
     "PATH:rules": "~/.minimax/plugins/pawstack/rules.md",
     "PRE_PR_GATE": "python -B \"~/.minimax/plugins/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"~/.minimax/plugins/pawstack/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Enforced (MiniMax Code):** Native local Plugin Hooks on SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, and PreCompact; writable state stays in PLUGIN_DATA.",
     "CAPABILITY:hook_runtime": "Native MiniMax Plugin V1 Hooks (`mcode.py` on 6 events) + `cli_gate.py`; Python 3.10+ required."
   }

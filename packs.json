@@ -34,6 +34,22 @@
         "unslop"
       ]
     },
+    "engineering-flow": {
+      "description": "Idea-to-review feature path that uses the owner's engineering skill set when installed and a pawstack fallback when not.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "feature-flow"
+      ]
+    },
+    "web-ui": {
+      "description": "Routes web platform, component behaviour and design questions to the owner's UI guides, with named fallbacks when a guide is absent.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "ui-route"
+      ]
+    },
     "verify-and-qa": {
       "description": "App verification harnesses, scientific bug diagnosis, metric hillclimbing, DB migrations, real-device passes, and Tear model-based tests.",
       "default": false,

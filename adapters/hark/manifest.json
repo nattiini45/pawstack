@@ -58,6 +58,7 @@
     "PATH:skills": "Hark custom skills",
     "PATH:rules": "the Hark project skill",
     "PRE_PR_GATE": "python3 -B \"/workspace/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python3 -B \"/workspace/pawstack/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Advisory (Hark):** Hark has no pre-tool hook API; `/careful` and `/freeze` are advisory here. Run `cli_gate.py pre-pr` in the sandbox before every PR and rely on CI checks.",
     "CAPABILITY:hook_runtime": "Advisory project-skill rules + mandatory `cli_gate.py pre-pr` in the sandbox (Hark's GitHub API writes bypass local git hooks)."
   }

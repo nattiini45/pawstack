@@ -54,6 +54,7 @@
     "PATH:skills": "~/.hermes/skills/pawstack",
     "PATH:rules": "~/.hermes/AGENTS.md",
     "PRE_PR_GATE": "python3 -B \"~/.hermes/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python3 -B \"~/.hermes/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Enforced (Hermes):** Wired via native `plugins/pawstack-guard` (`pre_llm_call`, patch/loop/rule guards) + per-repo git hooks + `cli_gate.py`.",
     "CAPABILITY:hook_runtime": "Native Python plugin (`plugins/pawstack-guard/__init__.py`) + per-repo git hooks + `cli_gate.py`."
   }

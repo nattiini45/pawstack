@@ -38,7 +38,7 @@ HARNESS_IDS = discover_harness_ids()
 # Path tokens that must always match the install layout (install.default_target or
 # install.portable_root + manifest paths). build.py derives them at install time and
 # load_adapter() rejects manifests whose portable values drift from that layout.
-LAYOUT_TOKENS = ("PATH:worker", "PATH:quirks", "PATH:skills", "PATH:rules", "PRE_PR_GATE")
+LAYOUT_TOKENS = ("PATH:worker", "PATH:quirks", "PATH:skills", "PATH:rules", "PRE_PR_GATE", "UPSTREAM_REFS")
 ADAPTER_PLACEHOLDER_RE = re.compile(r"@[A-Z][A-Z_]*@")
 
 CANONICAL_TOKENS = frozenset({
@@ -57,6 +57,7 @@ CANONICAL_TOKENS = frozenset({
     "PATH:skills",
     "PATH:rules",
     "PRE_PR_GATE",
+    "UPSTREAM_REFS",
     "CAPABILITY:safety_banner",
     "CAPABILITY:hook_runtime",
 })
@@ -261,6 +262,7 @@ def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> d
         "PATH:skills": f"{root_str}/{paths['skills_subdir']}",
         "PATH:rules": f"{root_str}/{paths['rules_file']}",
         "PRE_PR_GATE": f'{python_cmd} -B "{root_str}/hooks/shims/cli_gate.py" pre-pr',
+        "UPSTREAM_REFS": f'{python_cmd} -B "{root_str}/scripts/upstream_refs.py"',
     }
     for key in manifest.get("install", {}).get("descriptive_tokens", []):
         out.pop(key, None)
@@ -661,7 +663,7 @@ def build_host_bundle(
             files[f"hooks/{rel}"] = data
 
     # 4b. Runtime helper scripts (keeps installed bundles self-contained for cli_gate/skills)
-    for helper_name in ("gate_diff.py", "worktree_audit.py", "decision_log.py"):
+    for helper_name in ("gate_diff.py", "worktree_audit.py", "decision_log.py", "upstream_refs.py"):
         helper_src = root / "scripts" / helper_name
         if helper_src.is_file():
             files[f"scripts/{helper_name}"] = normalize_lf(helper_src.read_text(encoding="utf-8-sig")).encode("utf-8")
