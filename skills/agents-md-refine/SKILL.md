@@ -11,7 +11,7 @@ manual_only: true
 4. Add a line only when this work proved it by run (command ran and output was read, or the file exists at HEAD), it will hold in six months, and it happened twice or the owner said it. Prefer lines that name a path or command, so the lint can expire them later. Drop SHAs, versions, counts and dates.
 5. Over the 4 KB target, every addition removes at least as many bytes. A line that was broken twice becomes a check, test or skill instead, and the prose goes.
 6. Scrub: no person or device names, home paths, internal hosts or IPs, private URLs, session or thread ids. The file may be public.
-7. Landing: a fix for a finding the current branch introduced rides in that branch's PR; older rot and new facts go out as their own small docs PR that the owner merges; on repos with `protect-rules`, put the diff in the report instead.
+7. Landing: a fix for a finding the current branch introduced rides in that branch's PR; older rot and new facts (and each weekly sweep) go out as one small docs PR per repo that waits for the owner's merge; on repos with `protect-rules`, put the diff in the report instead.
 8. Re-run the subcommand; it must show no new findings and no fail.
 
 **Reply:** findings fixed, lines added or removed with their evidence, bytes before and after, where it landed.
