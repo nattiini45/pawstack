@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PINS: dict[str, dict[str, str]] = {
     "engineering": {
@@ -72,11 +72,24 @@ class Unavailable(Exception):
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         return subprocess.run(["git", *_GIT_SAFE, *args], cwd=cwd, capture_output=True, text=True,
-                              env={**os.environ, **_GIT_ENV})
+                              env={**env, **_GIT_ENV})
     except OSError as exc:
         raise Unavailable(f"git is not available ({exc})") from exc
+
+
+def _check_rel(rel: str, what: str) -> None:
+    for flavour in (PurePosixPath(rel), PureWindowsPath(rel)):
+        if flavour.anchor or flavour.drive or ".." in flavour.parts:
+            raise Unavailable(f"{what}: {rel!r} is not a relative path inside the family root; refused")
+
+
+def _inside(root: Path, target: Path, rel: str, what: str) -> Path:
+    if not target.resolve().is_relative_to(root.resolve()):
+        raise Unavailable(f"{what}: {rel!r} is not a relative path inside the family root; refused")
+    return target
 
 
 def _no_symlinks(start: Path, rel: str, what: str) -> Path:
@@ -126,23 +139,24 @@ def verified_root(family: str, base: Path) -> Path:
 
 
 def guidance_path(family: str, rel: str, base: Path) -> Path:
+    if not rel:
+        raise Unavailable(f"{family}: {rel!r} is not a relative path inside the family root; refused")
+    _check_rel(rel, family)
     root = verified_root(family, base)
     target = root / rel
-    if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
-        raise Unavailable(f"{family}: {rel!r} is not a relative path inside the family root; refused")
     if not target.name.endswith(READABLE_SUFFIXES):
         raise Unavailable(f"{family}: {rel} is not Markdown guidance; launchers, scripts and binaries are never served")
     _no_symlinks(root, rel, family)
     if not target.is_file():
         raise Unavailable(f"{family}: {rel} is not in the pinned tree")
-    return target.resolve()
+    return _inside(root, target, rel, family).resolve()
 
 
 def list_guidance(family: str, sub: str, base: Path) -> list[str]:
+    if sub:
+        _check_rel(sub, family)
     root = verified_root(family, base)
-    if sub and (Path(sub).is_absolute() or ".." in Path(sub).parts):
-        raise Unavailable(f"{family}: {sub!r} is not inside the family root; refused")
-    start = _no_symlinks(root, sub, family) if sub else root
+    start = _inside(root, _no_symlinks(root, sub, family), sub, family) if sub else root
     if not start.is_dir():
         raise Unavailable(f"{family}: {sub!r} is not a directory in the pinned tree")
     return sorted(p.relative_to(root).as_posix() for p in start.rglob("*")

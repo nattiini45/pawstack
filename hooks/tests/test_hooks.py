@@ -1719,6 +1719,41 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         self.assertEqual((decoy / "sentinel.txt").read_text(encoding="utf-8"), "unrelated\n")
         self.assertEqual(sorted(p.name for p in fam_dir.iterdir()), sorted([decoy.name, self.pin["rev"]]))
 
+    def test_paths_stay_inside_the_family_root_under_windows_and_posix_anchors(self) -> None:
+        self.refs.fetch("fx", self.base)
+        for rel in ("\\Users\\x\\notes.md", "C:notes.md", "C:\\x\\notes.md", "\\\\server\\share\\a.md",
+                    "/etc/a.md", "//server/a.md", "reference\\..\\..\\a.md", "../a.md"):
+            with self.assertRaisesRegex(self.refs.Unavailable, "relative path", msg=rel):
+                self.refs.guidance_path("fx", rel, self.base)
+            with self.assertRaisesRegex(self.refs.Unavailable, "relative path", msg=rel):
+                self.refs.list_guidance("fx", rel, self.base)
+
+    def test_helper_git_ignores_inherited_repository_overrides(self) -> None:
+        caller = Path(self.tmp) / "caller"
+        caller.mkdir()
+        (caller / "work.txt").write_text("caller work\n", encoding="utf-8")
+        _git(str(caller), "init", "-q")
+        _git(str(caller), "add", "-A")
+        _git(str(caller), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "caller")
+        (caller / "work.txt").write_text("uncommitted edit\n", encoding="utf-8")
+
+        def snapshot() -> tuple[str, str, bytes, list[str]]:
+            return (_git(str(caller), "rev-parse", "HEAD").stdout, _git(str(caller), "status", "--porcelain").stdout,
+                    (caller / ".git" / "index").read_bytes(), sorted(p.name for p in caller.iterdir()))
+
+        before = snapshot()
+        overrides = {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(caller),
+                     "GIT_INDEX_FILE": str(caller / ".git" / "index")}
+        with mock.patch.dict(os.environ, overrides):
+            self.refs.fetch("fx", self.base)
+            self.refs.verified_root("fx", self.base)
+            self.refs.guidance_path("fx", "reference/a.md", self.base)
+            self.refs.list_guidance("fx", "", self.base)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 0)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual((caller / "work.txt").read_text(encoding="utf-8"), "uncommitted edit\n")
+
     def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
         with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):
             with self.assertRaisesRegex(self.refs.Unavailable, "offline or unavailable"):
