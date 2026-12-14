@@ -14,7 +14,8 @@ Stdlib-only, local, everything off by default. Nothing here edits `AGENTS.md`/`C
 
 - `wire` without `--settings` prints the fragment for review and writes nothing. With `--settings` it adds only missing pawlearn entries next to existing hooks and records them in a `_pawlearn_added` key. `--off` removes exactly those recorded entries; a pawlearn hook you added yourself stays. `wire` refuses an interpreter or hook path that contains shell-special characters.
 - `SessionEnd` deletes nothing unless the machine opt-in file exists. Wiring, environment variables and repo config never enable deletion.
-- The opt-in root must be a real directory. It may not be `/`, home, an ancestor of home or a git checkout.
+- The opt-in root must be a real directory. It may not be `/`, home, an ancestor of home, or anywhere inside a git checkout or git directory. This is checked at opt-in and again on every sweep, including `pawlearn housekeep --root`.
+- **Platform support for deletion:** deletion runs only where it can be bound to the verified directory by file descriptor: POSIX with `O_NOFOLLOW`, `O_DIRECTORY` and `dir_fd`/fd-`scandir` support (Linux, macOS). On Windows, or anywhere this support is missing, sweeps report candidates only and never fall back to deleting by path.
 
 ## Events per host
 
@@ -55,7 +56,7 @@ Outcomes are never guessed:
   - symlinks and dirs resolving outside the root;
   - dirs holding a git tree with modified, untracked or ignored files, commits not on a remote (detached HEAD included) or stashes.
 
-  Symlinks inside an owned dir are unlinked, never followed. Every planned deletion is re-checked against the same inode right before removal.
+  Symlinks inside an owned dir are unlinked, never followed. Every planned deletion is re-classified, then opened by descriptor with no-follow and checked for the planned inode and this session's marker. Its contents are removed through descriptors bound to that verified directory; a directory substituted at the path is never entered. Anything moved into an owned directory during the sweep counts as its content.
 - **Records** hold only class ids, hashed session ids, counts and command heads (the program plus known subcommand words, or the Python script name; no arguments, values, paths or output). Bounded: 90 days, 2,000 rows. The store directory is created 0700 and its files 0600. `pawlearn` commands and its store are never observed.
 - **Promotion** needs one of two things: 2 independent verified sessions (retries in one session count once), or 1 explicit `pawlearn correct`. Prompt-heuristic hits (`UserPromptSubmit` text that looks like a correction) are shown but never promote. Untrusted imperatives in tool output never count.
 - **Review detector** looks only at each reviewer's latest non-comment review (ordered by `submittedAt`). It reads the structured counts (`**N blocking** · M non-blocking`), finding-table rows (`| minor | **F1** …`, except rows whose status cell says fixed, resolved, closed or done), severity tags, findings headings and open checkboxes. Merging PR N counts as a mistake only after the same session saw an approval with open findings on PR N, with no clean re-review since. If either the view or the merge has no PR number, the match is ambiguous: an accepted lesson still gives its advisory, but nothing is recorded as evidence. A view without a number also makes every earlier numbered result uncertain until that PR is viewed by number again. Counts described as resolved ("fixes 3 issues", "3 issues were fixed", "have been resolved") are not open findings. An explicit structured count always wins.

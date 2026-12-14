@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import stat
 import subprocess
 import time
@@ -39,9 +38,23 @@ def _root_problem(root: Path) -> str | None:
         return "scratch root must be an existing real directory given as an absolute path"
     real = root.resolve()
     home = Path.home().resolve()
-    if real in (Path(real.anchor), home) or home.is_relative_to(real) or (real / ".git").exists():
-        return "refusing a root that is /, home, an ancestor of home or a git checkout"
+    if real in (Path(real.anchor), home) or home.is_relative_to(real):
+        return "refusing a root that is /, home or an ancestor of home"
+    if _inside_git(real):
+        return "refusing a root inside a git checkout or git directory"
     return None
+
+
+def _inside_git(real: Path) -> bool:
+    for d in (real, *real.parents):
+        if (d / ".git").exists() or ((d / "HEAD").is_file() and (d / "objects").is_dir() and (d / "refs").is_dir()):
+            return True
+    try:
+        r = subprocess.run(["git", "-C", str(real), "rev-parse", "--is-inside-work-tree", "--is-inside-git-dir"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and "true" in r.stdout
 
 
 def machine_optin(root: Path) -> Path:
@@ -207,41 +220,107 @@ def classify(root: Path, session: str) -> list[dict[str, Any]]:
     return out
 
 
-def _marker_session(d: Path) -> str | None:
-    m = d / MARKER
-    if m.is_symlink() or not m.is_file():
+_NOFOLLOW_DIR = getattr(os, "O_RDONLY", 0) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+_FD_SUPPORT = (os.name == "posix" and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+               and {os.open, os.unlink, os.rmdir, os.stat} <= os.supports_dir_fd and os.scandir in os.supports_fd)
+
+
+def fd_delete_supported() -> bool:
+    """Deletion needs descriptor-bound, no-follow traversal; without it sweeps only report candidates."""
+    return _FD_SUPPORT
+
+
+def _open_verified(root_fd: int, name: str, ino: int, sid: str) -> int | None:
+    """Open the child by descriptor and confirm it is the planned directory with this session's marker."""
+    try:
+        fd = os.open(name, _NOFOLLOW_DIR, dir_fd=root_fd)
+    except OSError:
         return None
     try:
-        meta = json.loads(m.read_text(encoding="utf-8"))
+        if os.fstat(fd).st_ino != ino:
+            raise OSError("identity changed")
+        mfd = os.open(MARKER, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            if not stat.S_ISREG(os.fstat(mfd).st_mode):
+                raise OSError("marker is not a file")
+            with os.fdopen(os.dup(mfd), "rb") as fh:
+                meta = json.loads(fh.read(4096).decode("utf-8"))
+        finally:
+            os.close(mfd)
+        if not isinstance(meta, dict) or meta.get("session") != sid:
+            raise OSError("marker changed")
+        return fd
     except (OSError, ValueError):
+        os.close(fd)
         return None
-    return meta.get("session") if isinstance(meta, dict) else None
+
+
+def _rm_contents(fd: int) -> None:
+    """Remove everything inside the directory held by fd, never resolving a path from the root."""
+    with os.scandir(fd) as it:
+        entries = list(it)
+    for ent in entries:
+        st = os.stat(ent.name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(st.st_mode):
+            sub = os.open(ent.name, _NOFOLLOW_DIR, dir_fd=fd)
+            try:
+                if os.fstat(sub).st_ino != st.st_ino:
+                    raise OSError("entry changed during removal")
+                _rm_contents(sub)
+            finally:
+                os.close(sub)
+            os.rmdir(ent.name, dir_fd=fd)
+        else:
+            os.unlink(ent.name, dir_fd=fd)
+
+
+def _bound_delete(root: Path, name: str, ino: int, session: str) -> str | None:
+    """Delete root/name only through descriptors bound to the verified directory. Returns a reason on refusal."""
+    root_fd = os.open(str(root), _NOFOLLOW_DIR)
+    try:
+        fd = _open_verified(root_fd, name, ino, _sid(session))
+        if fd is None:
+            return "changed during sweep: identity or marker check failed, review"
+        try:
+            _rm_contents(fd)
+        except OSError:
+            return "changed during removal: stopped, review what is left"
+        finally:
+            os.close(fd)
+        try:
+            os.rmdir(name, dir_fd=root_fd)
+        except OSError:
+            return "contents removed but the entry now holds something else: review"
+        return None
+    finally:
+        os.close(root_fd)
 
 
 def sweep(root: Path, session: str, apply: bool) -> dict[str, Any]:
     plan = classify(root, session)
     deleted, kept = [], []
+    problem = _root_problem(root)
+    bound = fd_delete_supported()
     for e in plan:
-        if e["action"] == "delete" and apply:
+        if e["action"] == "delete" and (problem or not bound):
+            e["action"] = "keep"
+            e["reason"] = (f"candidate only: {problem}" if problem
+                           else "candidate only: this platform cannot bind deletion to the verified directory")
+            kept.append(e)
+        elif e["action"] == "delete" and apply:
             p = Path(e["path"])
             now = next((x for x in classify(root, session) if x["path"] == e["path"]), None)
             if p.is_symlink() or not p.is_dir() or not now or now["action"] != "delete" or now.get("ino") != e.get("ino"):
                 e["action"], e["reason"] = "keep", "changed during sweep: re-check failed, review"
                 kept.append(e)
                 continue
-            q = root / f".pawstack-sweep-{os.urandom(6).hex()}"
-            os.rename(p, q)
-            st = os.lstat(q)
-            same = not stat.S_ISLNK(st.st_mode) and st.st_ino == e.get("ino") and _marker_session(q) == _sid(session)
-            if not same:
-                if not os.path.lexists(p):
-                    os.rename(q, p)
-                e["action"] = "keep"
-                e["reason"] = "changed during sweep: identity check after isolation failed, review" + (
-                    "" if os.path.lexists(p) and not os.path.lexists(q) else f" (left at {q.name})")
+            why = _bound_delete(root, p.name, e["ino"], session)
+            if why:
+                e["action"], e["reason"] = "keep", why
                 kept.append(e)
                 continue
-            shutil.rmtree(q)
             deleted.append(e)
         elif e["action"] == "delete":
             deleted.append(e)

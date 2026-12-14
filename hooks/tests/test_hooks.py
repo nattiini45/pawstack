@@ -2966,18 +2966,19 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         from core import wiring
         root = self.tmp / "scratch"
         owned = housekeep.new_scratch(root, "sA", "x")
-        swapped = {"done": False}
-        real_rename = os.rename
+        (owned / "data.bin").write_bytes(b"x")
+        real_open_verified = housekeep._open_verified
 
-        def racing_rename(src, dst, *a, **k):
-            if not swapped["done"] and str(src) == str(owned):
-                swapped["done"] = True
-                real_rename(owned, self.tmp / "moved-away")
-                owned.mkdir()
-                (owned / "user.txt").write_text("user data", encoding="utf-8")
-            return real_rename(src, dst, *a, **k)
-        with mock.patch("os.rename", racing_rename):
-            housekeep.sweep(root, "sA", apply=True)
+        def swap_after_validation(*a, **k):
+            fd = real_open_verified(*a, **k)
+            os.rename(owned, self.tmp / "moved-away")
+            owned.mkdir()
+            (owned / "user.txt").write_text("user data", encoding="utf-8")
+            return fd
+        with mock.patch.object(housekeep, "_open_verified", swap_after_validation):
+            res = housekeep.sweep(root, "sA", apply=True)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "moved-away").iterdir()), [], "deletion stays bound to the verified dir")
+        self.assertEqual(res["deleted"], [])
         self.assertTrue((owned / "user.txt").is_file(), "a dir swapped in after the last check must survive")
         ok = housekeep.new_scratch(root, "sA", "ok")
         housekeep.sweep(root, "sA", apply=True)
@@ -3008,6 +3009,45 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         learn.record(d, "cmd:git push:timeout", "mistake", "m", "verified")
         self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
         self.assertEqual(os.stat(d / "observations.jsonl").st_mode & 0o777, 0o600)
+
+    def test_review_round3_pr23_findings(self) -> None:
+        housekeep = _learn_mods()[0]
+        co = self.tmp / "co"
+        (co / ".git").mkdir(parents=True)
+        inner = co / "sub" / "scratch"
+        inner.mkdir(parents=True)
+        home = self.tmp / "home"
+        (home / ".pawstack").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            with self.assertRaises(ValueError):
+                housekeep.machine_optin(inner)
+            (home / ".pawstack" / "housekeep.json").write_text(json.dumps({"scratch_root": str(inner)}), encoding="utf-8")
+            self.assertIsNone(housekeep.machine_optin_root())
+        d = housekeep.new_scratch(inner, "sA", "x")
+        (d / "work.py").write_text("untracked", encoding="utf-8")
+        res = housekeep.sweep(inner, "sA", apply=True)
+        self.assertTrue((d / "work.py").is_file(), "a root inside a checkout never deletes")
+        self.assertIn("inside a git", " ".join(e["reason"] for e in res["review"]))
+        root = self.tmp / "scratch"
+        owned = housekeep.new_scratch(root, "sA", "y")
+        real_open = os.open
+
+        def swap_before_open(path, flags, *a, **k):
+            if path == owned.name and k.get("dir_fd") is not None and owned.exists() and not (self.tmp / "moved").exists():
+                os.rename(owned, self.tmp / "moved")
+                owned.mkdir()
+                (owned / "user.txt").write_text("user", encoding="utf-8")
+            return real_open(path, flags, *a, **k)
+        with mock.patch("os.open", swap_before_open):
+            housekeep.sweep(root, "sA", apply=True)
+        self.assertTrue((owned / "user.txt").is_file(), "a dir substituted before the bound open survives")
+        other = housekeep.new_scratch(root, "sA", "z")
+        with mock.patch.object(housekeep, "fd_delete_supported", lambda: False):
+            res = housekeep.sweep(root, "sA", apply=True)
+        self.assertTrue(other.exists(), "no path-based fallback when binding is unsupported")
+        self.assertIn("cannot bind deletion", " ".join(e["reason"] for e in res["review"]))
+        housekeep.sweep(root, "sA", apply=True)
+        self.assertFalse(other.exists())
 
 
 if __name__ == "__main__":
