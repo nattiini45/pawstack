@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -932,7 +933,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             hooks = json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"], "pawstack")
             self.assertEqual(manifest["author"], "pawstack contributors")
-            self.assertEqual(len(manifest["skills"]), 35)
+            self.assertEqual(len(manifest["skills"]), 37)
             self.assertEqual(
                 set(hooks["hooks"]),
                 {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"},
@@ -1383,7 +1384,7 @@ class HarkAdapterBuildTests(unittest.TestCase):
         payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
         self.assertEqual(payload["project_skill"]["content"], rules)
         names = [s["name"] for s in payload["custom_skills"]]
-        self.assertEqual(len(names), 35)
+        self.assertEqual(len(names), 37)
         self.assertIn("tear-model-test", names)
         self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
         for skill in payload["custom_skills"]:
@@ -1441,6 +1442,341 @@ class ModelPolicyGuardTests(unittest.TestCase):
                 check_agent_spawn("Agent", {"subagent_type": "Explore", "model": "claude-sonnet-5-5"}, ctx_open).decision,
                 Decision.ALLOW,
             )
+
+def _load_upstream_refs():
+    sys.path.insert(0, str(_HOOKS_ROOT.parent / "scripts"))
+    try:
+        import upstream_refs
+    finally:
+        sys.path.pop(0)
+    return upstream_refs
+
+
+class TestNativeSkillBridges(unittest.TestCase):
+    """Opt-in bridges to upstream engineering and UI guidance: pinned, read on demand, never bundled or run."""
+
+    BRIDGE_FAMILIES = {"feature-flow": ["engineering"], "ui-route": ["modern-web-guidance", "ui-sdk", "impeccable"]}
+    UPSTREAM_NAMES = {
+        "claude-handoff", "code-review", "codebase-design", "diagnosing-bugs", "domain-modeling",
+        "git-guardrails-claude-code", "grill-me", "grill-with-docs", "grilling", "handoff", "implement-spec",
+        "implement", "improve-codebase-architecture", "loop-me", "migrate-to-shoehorn", "pr", "prototype",
+        "research", "retro", "scaffold-exercises", "setup-pre-commit", "setup-ts-deep-modules", "tdd", "teach",
+        "to-questionnaire", "to-spec", "to-tickets", "triage", "wait-what", "wayfinder", "wizard", "writing-beats",
+        "writing-for-agents", "writing-fragments", "writing-shape", "impeccable", "ui-sdk", "modern-web-guidance",
+    }
+
+    def setUp(self) -> None:
+        self.root = _HOOKS_ROOT.parent
+        self.packs = json.loads((self.root / "packs.json").read_text(encoding="utf-8"))
+        self.refs = _load_upstream_refs()
+
+    def _body(self, skill: str) -> str:
+        return (self.root / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_bridge_packs_are_opt_in_for_every_host(self) -> None:
+        packs = self.packs["packs"]
+        self.assertEqual(packs["engineering-flow"]["skills"], ["feature-flow"])
+        self.assertEqual(packs["web-ui"]["skills"], ["ui-route"])
+        for name in ("engineering-flow", "web-ui"):
+            self.assertFalse(packs[name]["default"], name)
+            self.assertIsNone(packs[name]["hosts"], name)
+        self.assertEqual(self.packs["default_packs"], ["core"])
+        self.assertFalse({"feature-flow", "ui-route"} & set(packs["core"]["skills"]))
+
+    def test_bridge_names_never_shadow_an_installed_upstream_skill(self) -> None:
+        pawstack_skills = {p.parent.name for p in (self.root / "skills").glob("*/SKILL.md")}
+        self.assertEqual(pawstack_skills & self.UPSTREAM_NAMES, set())
+
+    def test_pins_are_one_source_of_truth_and_bridges_never_fetch_or_run_upstream(self) -> None:
+        notices = (self.root / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        for skill, families in self.BRIDGE_FAMILIES.items():
+            body = self._body(skill)
+            for fam in families:
+                pin = self.refs.PINS[fam]
+                self.assertRegex(pin["rev"], r"^[0-9a-f]{40}$")
+                self.assertRegex(pin["tree"], r"^[0-9a-f]{40}$")
+                self.assertTrue(pin["url"].startswith("https://github.com/"), fam)
+                coord = pin["url"].removeprefix("https://")
+                self.assertIn(f"{coord}@{pin['rev']}", body, skill)
+                self.assertIn(pin["rev"], notices, fam)
+                self.assertIn(f"`{pin['root']}`", notices, fam)
+            self.assertIn("{{UPSTREAM_REFS}} status", body, skill)
+            self.assertIn("fallback", body, skill)
+            for banned in ("@latest", "npx ", "curl ", "pip install", "npm install"):
+                self.assertNotIn(banned, body, f"{skill}: {banned}")
+
+    def test_engineering_bridge_keeps_manual_commands_manual(self) -> None:
+        body = self._body("feature-flow")
+        for f in ("grill-with-docs", "to-spec", "tdd", "code-review", "retro"):
+            self.assertIn(f"`engineering/{f}/SKILL.md`", body)
+        self.assertIn("never run a manual-only", body)
+        self.assertIn("tracker", body)
+
+    def test_ui_bridge_routes_by_concern_and_stays_off_backend_and_native(self) -> None:
+        body = self._body("ui-route")
+        desc = body.split("description:", 1)[1].split("\n", 1)[0]
+        self.assertIn("Not for backend", desc)
+        for owner in ("modern-web-guidance", "ui-sdk", "impeccable"):
+            self.assertIn(f"`{owner}`", body)
+        self.assertIn("Native apps", body)
+        self.assertIn("look-change", body)
+        self.assertIn("launcher is never served", body)
+
+    def test_every_host_bundle_ships_the_resolver_the_bridges_call(self) -> None:
+        sys.path.insert(0, str(self.root / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        for host in paw_build.HARNESS_IDS:
+            bundle = paw_build.build_host_bundle(self.root, host, "engineering-flow,web-ui")
+            self.assertIn("scripts/upstream_refs.py", bundle, host)
+            skills = [k for k in bundle if k.endswith(("feature-flow/SKILL.md", "ui-route/SKILL.md"))]
+            texts = [bundle[k].decode("utf-8") for k in skills]
+            if host == "hark":
+                payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
+                texts = [s["content"] for s in payload["custom_skills"] if s["name"] in ("feature-flow", "ui-route")]
+            self.assertEqual(len(texts), 2, host)
+            for text in texts:
+                self.assertNotRegex(text, r"\{\{[^{}]+\}\}", host)
+                self.assertIn("scripts/upstream_refs.py\" status", text, host)
+
+
+class TestUpstreamRefsResolver(unittest.TestCase):
+    """Deterministic, offline: a local git fixture stands in for an upstream; real pins are proved separately."""
+
+    def setUp(self) -> None:
+        self.refs = _load_upstream_refs()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        src = Path(self.tmp) / "upstream"
+        (src / "pkg/skill/reference").mkdir(parents=True)
+        (src / "pkg/skill/scripts").mkdir()
+        (src / "pkg/skill/SKILL.md").write_text("---\nname: fx\n---\nsee [a](reference/a.md)\n", encoding="utf-8")
+        (src / "pkg/skill/reference/a.md").write_text("FIXTURE-REFERENCE\n", encoding="utf-8")
+        (src / "pkg/skill/scripts/run.sh").write_text("echo never\n", encoding="utf-8")
+        (src / "other.md").write_text("outside root\n", encoding="utf-8")
+        (src / "LICENSE").write_text("fixture licence\n", encoding="utf-8")
+        os.symlink("a.md", src / "pkg/skill/reference/link.md")
+        _git(str(src), "init", "-q")
+        _git(str(src), "add", "-A")
+        _git(str(src), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "fx")
+        rev = _git(str(src), "rev-parse", "HEAD").stdout.strip()
+        tree = _git(str(src), "rev-parse", "HEAD:pkg/skill").stdout.strip()
+        self.src = src
+        self.pin = {"url": src.as_uri(), "rev": rev, "root": "pkg/skill", "tree": tree, "licence": "MIT"}
+        patcher = mock.patch.dict(self.refs.PINS, {"fx": self.pin}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.base = Path(self.tmp) / "cache"
+
+    def test_fetch_then_reach_a_linked_reference(self) -> None:
+        self.refs.fetch("fx", self.base)
+        skill = self.refs.guidance_path("fx", "SKILL.md", self.base)
+        self.assertIn("reference/a.md", skill.read_text(encoding="utf-8"))
+        ref = self.refs.guidance_path("fx", "reference/a.md", self.base)
+        self.assertEqual(ref.read_text(encoding="utf-8"), "FIXTURE-REFERENCE\n")
+        self.assertEqual(self.refs.list_guidance("fx", "", self.base), ["SKILL.md", "reference/a.md"])
+        checkout = self.base / "fx" / self.pin["rev"]
+        self.assertFalse((checkout / "other.md").exists(), "only the family root is checked out")
+        self.refs.fetch("fx", self.base)  # idempotent
+
+    def test_fails_closed_without_a_verified_checkout(self) -> None:
+        U = self.refs.Unavailable
+        with self.assertRaisesRegex(U, "fetch fx"):
+            self.refs.guidance_path("fx", "SKILL.md", self.base)
+        self.refs.fetch("fx", self.base)
+        for rel in ("scripts/run.sh", "../SKILL.md", "/etc/passwd", "reference/link.md", "reference/none.md"):
+            with self.assertRaises(U, msg=rel):
+                self.refs.guidance_path("fx", rel, self.base)
+        target = self.base / "fx" / self.pin["rev"] / "pkg/skill/reference/a.md"
+        target.write_text("tampered\n", encoding="utf-8")
+        with self.assertRaisesRegex(U, "local changes"):
+            self.refs.guidance_path("fx", "reference/a.md", self.base)
+        _git(str(target.parents[3]), "checkout", "-q", "--", "pkg/skill/reference/a.md")
+        self.refs.guidance_path("fx", "reference/a.md", self.base)
+        with mock.patch.dict(self.refs.PINS["fx"], {"tree": "0" * 40}):
+            with self.assertRaisesRegex(U, "pinned tree"):
+                self.refs.guidance_path("fx", "SKILL.md", self.base)
+        with mock.patch.dict(self.refs.PINS["fx"], {"rev": "1" * 40}):
+            with self.assertRaises(U):
+                self.refs.guidance_path("fx", "SKILL.md", self.base)
+        with self.assertRaisesRegex(U, "unknown family"):
+            self.refs.guidance_path("nope", "SKILL.md", self.base)
+
+    def test_wrong_commit_in_the_pinned_slot_is_refused(self) -> None:
+        self.refs.fetch("fx", self.base)
+        src = str(self.src)
+        (Path(src) / "pkg/skill/reference/a.md").write_text("v2\n", encoding="utf-8")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "v2")
+        checkout = self.base / "fx" / self.pin["rev"]
+        _git(str(checkout), "fetch", "-q", src, "HEAD")
+        _git(str(checkout), "checkout", "-q", "--detach", "FETCH_HEAD")
+        with self.assertRaisesRegex(self.refs.Unavailable, "not at pinned commit"):
+            self.refs.guidance_path("fx", "reference/a.md", self.base)
+
+    def _commit_src(self, msg: str) -> None:
+        src = str(self.src)
+        _git(src, "add", "-A")
+        _git(src, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", msg)
+        self.pin["rev"] = _git(src, "rev-parse", "HEAD").stdout.strip()
+        self.pin["tree"] = _git(src, "rev-parse", "HEAD:pkg/skill").stdout.strip()
+
+    def test_review_index_bits_licence_tamper_and_ancestor_symlink_are_refused(self) -> None:
+        U = self.refs.Unavailable
+        self.refs.fetch("fx", self.base)
+        checkout = self.base / "fx" / self.pin["rev"]
+        (checkout / "pkg/skill/reference/a.md").write_text("tampered\n", encoding="utf-8")
+        _git(str(checkout), "update-index", "--skip-worktree", "pkg/skill/reference/a.md")
+        with self.assertRaises(U):
+            self.refs.guidance_path("fx", "reference/a.md", self.base)
+        _git(str(checkout), "update-index", "--no-skip-worktree", "pkg/skill/reference/a.md")
+        _git(str(checkout), "checkout", "-q", "--", "pkg/skill/reference/a.md")
+        (checkout / "LICENSE").write_text("doctored\n", encoding="utf-8")
+        with self.assertRaises(U):
+            self.refs.verified_root("fx", self.base)
+        _git(str(checkout), "checkout", "-q", "--", "LICENSE")
+        self.refs.verified_root("fx", self.base)
+        mirror = Path(self.tmp) / "mirror"
+        shutil.copytree(checkout / "pkg", mirror)
+        (mirror / "skill/reference/injected.md").write_text("injected\n", encoding="utf-8")
+        shutil.move(str(checkout / "pkg"), str(Path(self.tmp) / "pkg-real"))
+        os.symlink(mirror, checkout / "pkg")
+        with self.assertRaises(U):
+            self.refs.guidance_path("fx", "reference/injected.md", self.base)
+
+    def test_review_fetch_repairs_an_unverified_slot(self) -> None:
+        self.refs.fetch("fx", self.base)
+        target = self.base / "fx" / self.pin["rev"] / "pkg/skill/reference/a.md"
+        target.write_text("tampered\n", encoding="utf-8")
+        self.refs.fetch("fx", self.base)
+        self.assertEqual(self.refs.guidance_path("fx", "reference/a.md", self.base).read_text(encoding="utf-8"), "FIXTURE-REFERENCE\n")
+
+    def test_review_missing_git_keeps_the_labelled_exit_2_contract(self) -> None:
+        err = io.StringIO()
+        with mock.patch.object(self.refs.subprocess, "run", side_effect=FileNotFoundError("git")), \
+                mock.patch("sys.stderr", err), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.refs.main(["--dir", str(self.base), "fetch", "fx"]), 2)
+        self.assertIn("UNAVAILABLE", err.getvalue())
+
+    def test_review_list_refuses_a_symlinked_subdir(self) -> None:
+        src = self.src
+        os.symlink("../..", src / "pkg/skill/reference/up")
+        self._commit_src("symlinked dir")
+        self.refs.fetch("fx", self.base)
+        with self.assertRaises(self.refs.Unavailable):
+            self.refs.list_guidance("fx", "reference/up", self.base)
+
+    def test_review_unwritable_cache_and_missing_list_dir_fail_closed(self) -> None:
+        blocker = Path(self.tmp) / "file-not-dir"
+        blocker.write_text("x", encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.refs.main(["--dir", str(blocker / "cache"), "fetch", "fx"]), 2)
+        self.assertIn("UNAVAILABLE", err.getvalue())
+        self.refs.fetch("fx", self.base)
+        with self.assertRaises(self.refs.Unavailable):
+            self.refs.list_guidance("fx", "no-such-dir", self.base)
+
+    def test_repair_never_deletes_a_slot_it_cannot_verify_or_does_not_own(self) -> None:
+        U = self.refs.Unavailable
+        self.refs.fetch("fx", self.base)
+        slot = self.base / "fx" / self.pin["rev"]
+        sentinel = slot / "pkg/skill/reference/local-notes.md"
+        sentinel.write_text("keep me\n", encoding="utf-8")
+        with mock.patch.object(self.refs.subprocess, "run", side_effect=FileNotFoundError("git")):
+            with self.assertRaises(U):
+                self.refs.fetch("fx", self.base)
+        self.assertTrue(sentinel.is_file(), "git unavailable must not erase the slot")
+        with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "offline").as_uri()}):
+            with self.assertRaises(U):
+                self.refs.fetch("fx", self.base)
+        self.assertTrue(sentinel.is_file(), "offline refetch must not erase the slot")
+        self.refs.fetch("fx", self.base)
+        self.assertEqual(self.refs.guidance_path("fx", "reference/a.md", self.base).read_text(encoding="utf-8"), "FIXTURE-REFERENCE\n")
+        kept = [p for p in (self.base / "fx").iterdir() if p.name.startswith(self.pin["rev"] + ".replaced-")]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual((kept[0] / "pkg/skill/reference/local-notes.md").read_text(encoding="utf-8"), "keep me\n")
+
+        unowned = Path(self.tmp) / "other"
+        slot2 = unowned / "fx" / self.pin["rev"]
+        (slot2 / "mine").mkdir(parents=True)
+        (slot2 / "mine/data.txt").write_text("user data\n", encoding="utf-8")
+        with self.assertRaisesRegex(U, "not created by"):
+            self.refs.fetch("fx", unowned)
+        self.assertEqual((slot2 / "mine/data.txt").read_text(encoding="utf-8"), "user data\n")
+        self.assertEqual(sorted(p.name for p in (unowned / "fx").iterdir()), [self.pin["rev"]])
+
+    def test_fetch_never_removes_staging_paths_it_did_not_create(self) -> None:
+        fam_dir = self.base / "fx"
+        decoy = fam_dir / f".tmp-{self.pin['rev']}-{os.getpid()}"
+        decoy.mkdir(parents=True)
+        (decoy / "sentinel.txt").write_text("unrelated\n", encoding="utf-8")
+        with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "offline").as_uri()}):
+            with self.assertRaises(self.refs.Unavailable):
+                self.refs.fetch("fx", self.base)
+        self.assertEqual((decoy / "sentinel.txt").read_text(encoding="utf-8"), "unrelated\n")
+        self.refs.fetch("fx", self.base)
+        self.assertEqual((decoy / "sentinel.txt").read_text(encoding="utf-8"), "unrelated\n")
+        self.assertEqual(sorted(p.name for p in fam_dir.iterdir()), sorted([decoy.name, self.pin["rev"]]))
+
+    def test_paths_stay_inside_the_family_root_under_windows_and_posix_anchors(self) -> None:
+        self.refs.fetch("fx", self.base)
+        for rel in ("\\Users\\x\\notes.md", "C:notes.md", "C:\\x\\notes.md", "\\\\server\\share\\a.md",
+                    "/etc/a.md", "//server/a.md", "reference\\..\\..\\a.md", "../a.md"):
+            with self.assertRaisesRegex(self.refs.Unavailable, "relative path", msg=rel):
+                self.refs.guidance_path("fx", rel, self.base)
+            with self.assertRaisesRegex(self.refs.Unavailable, "relative path", msg=rel):
+                self.refs.list_guidance("fx", rel, self.base)
+
+    def test_helper_git_ignores_inherited_repository_overrides(self) -> None:
+        caller = Path(self.tmp) / "caller"
+        caller.mkdir()
+        (caller / "work.txt").write_text("caller work\n", encoding="utf-8")
+        _git(str(caller), "init", "-q")
+        _git(str(caller), "add", "-A")
+        _git(str(caller), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "caller")
+        (caller / "work.txt").write_text("uncommitted edit\n", encoding="utf-8")
+
+        def snapshot() -> tuple[str, str, bytes, list[str]]:
+            return (_git(str(caller), "rev-parse", "HEAD").stdout, _git(str(caller), "status", "--porcelain").stdout,
+                    (caller / ".git" / "index").read_bytes(), sorted(p.name for p in caller.iterdir()))
+
+        before = snapshot()
+        overrides = {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(caller),
+                     "GIT_INDEX_FILE": str(caller / ".git" / "index")}
+        with mock.patch.dict(os.environ, overrides):
+            self.refs.fetch("fx", self.base)
+            self.refs.verified_root("fx", self.base)
+            self.refs.guidance_path("fx", "reference/a.md", self.base)
+            self.refs.list_guidance("fx", "", self.base)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 0)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual((caller / "work.txt").read_text(encoding="utf-8"), "uncommitted edit\n")
+
+    def test_fetch_never_runs_filters_from_the_callers_git_config(self) -> None:
+        (self.src / "pkg/skill/.gitattributes").write_text("*.md filter=evil\n", encoding="utf-8")
+        self._commit_src("attributes")
+        home = Path(self.tmp) / "home"
+        home.mkdir()
+        marker = Path(self.tmp) / "filter-ran"
+        (home / ".gitconfig").write_text(f"[filter \"evil\"]\n\tsmudge = touch '{marker}' && cat\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "XDG_CONFIG_HOME": str(home)}):
+            self.refs.fetch("fx", self.base)
+        self.assertFalse(marker.exists(), "a filter from the caller's git config ran during fetch")
+        self.refs.guidance_path("fx", "SKILL.md", self.base)
+
+    def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
+        with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):
+            with self.assertRaisesRegex(self.refs.Unavailable, "offline or unavailable"):
+                self.refs.fetch("fx", self.base)
+        self.assertEqual(list((self.base / "fx").iterdir()), [])
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.refs.main(["--dir", str(self.base), "path", "fx", "SKILL.md"]), 2)
+        self.assertIn("UNAVAILABLE", err.getvalue())
+        self.assertIn("fallback", err.getvalue())
 
 
 class TestE27AgentsMdLint(unittest.TestCase):

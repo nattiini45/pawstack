@@ -65,6 +65,7 @@
     "PATH:skills": "~/.claude/skills",
     "PATH:rules": "~/.claude/CLAUDE.md",
     "PRE_PR_GATE": "python -B \"~/.claude/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"~/.claude/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Enforced (Claude Code):** Wired via `settings.json` (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`) with headless `ask`→warning degradation and fail-closed `/freeze`.",
     "CAPABILITY:hook_runtime": "Native `settings.json` (`claude_code.py` on 5 events + `PYTHONUTF8=1`) + per-repo git hooks + `cli_gate.py`."
   }
