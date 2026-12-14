@@ -104,12 +104,12 @@ def handle_event(event: str, payload: dict, host: str = "") -> dict | None:
     cwd = str(payload.get("cwd") or os.getcwd())
     if event == "SessionEnd":
         root = housekeep.machine_optin_root()
-        res = housekeep.sweep(root, sid, apply=True) if root else None
+        res = housekeep.sweep(root, sid) if root else None
         if learn.enabled(cwd):
             p, _ = _session_state(learn.store_dir(cwd), sid)
             p.unlink(missing_ok=True)
-        if res and res["review"]:
-            return {"systemMessage": f"pawstack housekeeping: removed {len(res['deleted'])} owned scratch dir(s); {len(res['review'])} left for review (pawlearn housekeep)."}
+        if res and (res["candidates"] or res["review"]):
+            return {"systemMessage": f"pawstack housekeeping (report-only, nothing deleted): {len(res['candidates'])} cleanup candidate(s); {len(res['review'])} left for review (pawlearn housekeep)."}
         return None
     if not learn.enabled(cwd):
         return None
@@ -201,14 +201,12 @@ def main(argv: list[str] | None = None) -> int:
     evl.add_argument("--cls", default=None)
     sn = sub.add_parser("scratch"); sn.add_argument("--session", required=True); sn.add_argument("--purpose", default="run")
     sn.add_argument("--root", default=None)
-    hk = sub.add_parser("housekeep"); hk.add_argument("--session", required=True); hk.add_argument("--apply", action="store_true")
+    hk = sub.add_parser("housekeep"); hk.add_argument("--session", required=True)
     hk.add_argument("--root", default=None)
     wi = sub.add_parser("wire", help="print or apply an opt-in hook fragment to a settings file you name")
     wi.add_argument("--host", required=True, choices=sorted(wiring.HOSTS)); wi.add_argument("--settings", default=None)
     wi.add_argument("--learn", action="store_true"); wi.add_argument("--housekeep", action="store_true")
     wi.add_argument("--off", action="store_true"); wi.add_argument("--python", default="python3")
-    ho = sub.add_parser("housekeep-optin", help="machine-level opt-in for session-end deletion")
-    ho.add_argument("--root", default=None); ho.add_argument("--off", action="store_true")
     a = ap.parse_args(argv)
 
     if a.cmd == "event":
@@ -237,16 +235,6 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(wiring.apply(Path(a.settings), frag), indent=2)); return 0
         except ValueError as exc:
             sys.stderr.write(f"pawlearn wire: {exc}\n"); return 2
-    if a.cmd == "housekeep-optin":
-        if a.off:
-            print(json.dumps({"removed": housekeep.machine_optout()})); return 0
-        if not a.root:
-            sys.stderr.write("--root is required\n"); return 2
-        try:
-            print(housekeep.machine_optin(Path(a.root)))
-        except ValueError as exc:
-            sys.stderr.write(f"pawlearn housekeep-optin: {exc}\n"); return 2
-        return 0
     if a.cmd == "enable":
         print(learn.enable(a.repo)); return 0
     d = _store(a)
@@ -310,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         root = housekeep.scratch_root(a.root)
         if not root:
             sys.stderr.write("set --root or PAWSTACK_SCRATCH_ROOT\n"); return 2
-        print(json.dumps(housekeep.sweep(root, a.session, a.apply), indent=2)); return 0
+        print(json.dumps(housekeep.sweep(root, a.session), indent=2)); return 0
     return 2
 
 

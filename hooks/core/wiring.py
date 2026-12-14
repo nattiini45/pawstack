@@ -40,7 +40,7 @@ def fragment(host: str, python: str, shim: str, learn: bool, housekeep: bool) ->
         raise ValueError("interpreter or hook path holds shell-special characters; install pawstack under a plain path")
     spec = HOSTS[host]
     if housekeep and not spec["housekeep"]:
-        raise ValueError(f"{host} has no verified session-end event; use the CLI: pawlearn housekeep --session <id> --root <dir> --apply")
+        raise ValueError(f"{host} has no verified session-end event; use the CLI: pawlearn housekeep --session <id> --root <dir> (report-only)")
     hooks: dict[str, list[dict[str, Any]]] = {}
     for ev, matcher, timeout in (spec["learn"] if learn else []) + (spec["housekeep"] if housekeep else []):
         entry: dict[str, Any] = {"hooks": [{"type": "command", "command": _cmd(python, shim, ev, host), "timeout": timeout}]}

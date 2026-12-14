@@ -2370,11 +2370,9 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         live = housekeep.new_scratch(root, "sess-A", "live")
         (live / housekeep.ACTIVE).write_text(str(os.getpid()), encoding="utf-8")
         os.symlink(outside, root / "link-to-user")
-        dry = housekeep.sweep(root, "sess-A", apply=False)
+        res = housekeep.sweep(root, "sess-A")
         self.assertTrue(mine.exists())
-        self.assertEqual([e["path"] for e in dry["deleted"]], [str(mine)])
-        res = housekeep.sweep(root, "sess-A", apply=True)
-        self.assertFalse(mine.exists())
+        self.assertEqual([e["path"] for e in res["candidates"]], [str(mine)])
         self.assertTrue((outside / "keep.txt").is_file())
         for kept in (other, unmarked, gitw, live, root / "link-to-user"):
             self.assertTrue(os.path.lexists(kept), kept)
@@ -2396,20 +2394,21 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PAWSTACK_SCRATCH_ROOT": str(root), "HOME": str(home)}):
             self._ev("SessionEnd", {"session_id": "sess-A", "cwd": str(self.tmp)})
             self.assertTrue(mine.exists(), "env or repo config alone must not enable session-end deletion")
+            cfg = home / ".pawstack" / "housekeep.json"
+            cfg.parent.mkdir()
             (root / ".git").mkdir()
-            with self.assertRaises(ValueError):
-                housekeep.machine_optin(root)
+            cfg.write_text(json.dumps({"scratch_root": str(root)}), encoding="utf-8")
+            self.assertIsNone(housekeep.machine_optin_root())
             (root / ".git").rmdir()
-            with self.assertRaises(ValueError):
-                housekeep.machine_optin(home)
-            housekeep.machine_optin(root)
-            self._ev("SessionEnd", {"session_id": "sess-A", "cwd": str(self.tmp)})
-            self.assertFalse(mine.exists())
+            cfg.write_text(json.dumps({"scratch_root": str(home)}), encoding="utf-8")
+            self.assertIsNone(housekeep.machine_optin_root())
+            cfg.write_text(json.dumps({"scratch_root": str(root)}), encoding="utf-8")
+            before = cfg.read_bytes()
+            out = self._ev("SessionEnd", {"session_id": "sess-A", "cwd": str(self.tmp)})
+            self.assertTrue(mine.exists(), "report-only: session end deletes nothing")
             self.assertTrue(theirs.exists())
-            mine2 = housekeep.new_scratch(root, "sess-A", "x")
-            self.assertTrue(housekeep.machine_optout())
-            self._ev("SessionEnd", {"session_id": "sess-A", "cwd": str(self.tmp)})
-            self.assertTrue(mine2.exists())
+            self.assertIn("report-only", json.dumps(out))
+            self.assertEqual(cfg.read_bytes(), before)
 
     # 2 drift
     def test_drift_contradiction_vs_exception_vs_duplicate(self) -> None:
@@ -2653,8 +2652,9 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         subprocess.run(g + ["-C", str(det / "repo"), "add", "b"], check=True)
         subprocess.run(g + ["-C", str(det / "repo"), "commit", "-qm", "b"], check=True)
         ok = housekeep.new_scratch(root, "sA", "ok")
-        res = housekeep.sweep(root, "sA", apply=True)
-        self.assertFalse(ok.exists())
+        res = housekeep.sweep(root, "sA")
+        self.assertTrue(ok.exists())
+        self.assertEqual([e["path"] for e in res["candidates"]], [str(ok)])
         for d in (bad, ign, det):
             self.assertTrue(d.exists(), d)
         self.assertEqual(learn.command_head("npm test --grep zzsecret"), "npm test")
@@ -2794,8 +2794,9 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         root = self.tmp / "scratch"
         bare = housekeep.new_scratch(root, "sA", "bare")
         subprocess.run(["git", "init", "-q", "--bare", str(bare / "mirror.git")], check=True)
-        housekeep.sweep(root, "sA", apply=True)
+        res = housekeep.sweep(root, "sA")
         self.assertTrue(bare.exists())
+        self.assertEqual(res["candidates"], [])
         s = self.tmp / "s.json"
         s.write_text('{"hooks": {}, "env": {"K": "v"}}', encoding="utf-8")
         os.chmod(s, 0o600)
@@ -2843,18 +2844,19 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         plain = housekeep.new_scratch(root, "sA", "plain")
         (plain / "sub").mkdir()
         housekeep.new_scratch(plain / "sub", "sA", "same")
-        res = housekeep.sweep(root, "sA", apply=True)
+        res = housekeep.sweep(root, "sA")
         self.assertTrue((inner / "work.txt").is_file())
         self.assertTrue(outer2.exists())
-        self.assertFalse(plain.exists(), "nested markers of the same session do not block")
+        self.assertEqual([e["path"] for e in res["candidates"]], [str(plain)], "nested markers of the same session do not block")
         reasons = " | ".join(e["reason"] for e in res["review"])
         self.assertIn("nested scratch of another or unknown owner", reasons)
         m = housekeep.new_scratch(root, "sA", "mnt")
         (m / "mnt").mkdir()
         real_ismount = os.path.ismount
         with mock.patch("os.path.ismount", lambda p: str(p).endswith("/mnt") or real_ismount(p)):
-            housekeep.sweep(root, "sA", apply=True)
+            res = housekeep.sweep(root, "sA")
         self.assertTrue(m.exists())
+        self.assertNotIn(str(m), [e["path"] for e in res["candidates"]])
         d = learn.store_dir()
         dirty = learn._FIXTURES["review.approved-with-findings"][0]
         clean = learn._FIXTURES["review.approved-with-findings"][1]
@@ -2912,9 +2914,9 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         (owned / "sub" / housekeep.MARKER).mkdir(parents=True)
         (owned / "sub" / "keep.txt").write_text("k", encoding="utf-8")
         plain = housekeep.new_scratch(root, "sA", "plain")
-        res = housekeep.sweep(root, "sA", apply=True)
+        res = housekeep.sweep(root, "sA")
         self.assertTrue((owned / "sub" / "keep.txt").is_file())
-        self.assertFalse(plain.exists())
+        self.assertEqual([e["path"] for e in res["candidates"]], [str(plain)])
         self.assertIn("another or unknown owner", " ".join(e["reason"] for e in res["review"]))
 
     def test_review_round_pr23_findings(self) -> None:
@@ -2924,21 +2926,13 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         swapped = root / "run-swapped"
         swapped.mkdir(parents=True)
         (swapped / "user.txt").write_text("not scratch", encoding="utf-8")
-        real = housekeep.classify
-        calls = {"n": 0}
-
-        def stale_plan(r, s):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return [{"path": str(swapped), "action": "delete", "reason": "owned by this session, finished", "ino": -1}]
-            return real(r, s)
-        with mock.patch.object(housekeep, "classify", stale_plan):
-            res = housekeep.sweep(root, "sA", apply=True)
-        self.assertTrue((swapped / "user.txt").is_file(), "a dir replaced after planning must not be deleted")
-        self.assertEqual(res["deleted"], [])
+        res = housekeep.sweep(root, "sA")
+        self.assertTrue((swapped / "user.txt").is_file())
+        self.assertEqual(res["candidates"], [])
         ok = housekeep.new_scratch(root, "sA", "ok")
-        housekeep.sweep(root, "sA", apply=True)
-        self.assertFalse(ok.exists())
+        res = housekeep.sweep(root, "sA")
+        self.assertTrue(ok.exists())
+        self.assertEqual([e["path"] for e in res["candidates"]], [str(ok)])
         self.assertEqual(learn.command_head("python3 deploy.py user-123"), "python3 deploy.py")
         self.assertEqual(learn.command_head("python -B hooks/shims/cli_gate.py pre-pr"), "python cli_gate.py")
         history = {"reviews": [
@@ -2967,22 +2961,11 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         root = self.tmp / "scratch"
         owned = housekeep.new_scratch(root, "sA", "x")
         (owned / "data.bin").write_bytes(b"x")
-        real_open_verified = housekeep._open_verified
-
-        def swap_after_validation(*a, **k):
-            fd = real_open_verified(*a, **k)
-            os.rename(owned, self.tmp / "moved-away")
-            owned.mkdir()
-            (owned / "user.txt").write_text("user data", encoding="utf-8")
-            return fd
-        with mock.patch.object(housekeep, "_open_verified", swap_after_validation):
-            res = housekeep.sweep(root, "sA", apply=True)
-        self.assertEqual(sorted(p.name for p in (self.tmp / "moved-away").iterdir()), [], "deletion stays bound to the verified dir")
-        self.assertEqual(res["deleted"], [])
-        self.assertTrue((owned / "user.txt").is_file(), "a dir swapped in after the last check must survive")
-        ok = housekeep.new_scratch(root, "sA", "ok")
-        housekeep.sweep(root, "sA", apply=True)
-        self.assertFalse(ok.exists())
+        for name in ("_open_verified", "_rm_contents", "_bound_delete", "fd_delete_supported", "machine_optin", "machine_optout"):
+            self.assertFalse(hasattr(housekeep, name), name)
+        res = housekeep.sweep(root, "sA")
+        self.assertTrue((owned / "data.bin").is_file())
+        self.assertEqual(res["candidates"][0]["path"], str(owned))
         self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".pawstack-sweep")], [])
         for bad in ('/x/a"b/pawlearn.py', "/x/$(id)/pawlearn.py", "/x/`id`/pawlearn.py"):
             with self.assertRaises(ValueError):
@@ -3019,35 +3002,81 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         home = self.tmp / "home"
         (home / ".pawstack").mkdir(parents=True)
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
-            with self.assertRaises(ValueError):
-                housekeep.machine_optin(inner)
             (home / ".pawstack" / "housekeep.json").write_text(json.dumps({"scratch_root": str(inner)}), encoding="utf-8")
             self.assertIsNone(housekeep.machine_optin_root())
         d = housekeep.new_scratch(inner, "sA", "x")
         (d / "work.py").write_text("untracked", encoding="utf-8")
-        res = housekeep.sweep(inner, "sA", apply=True)
+        res = housekeep.sweep(inner, "sA")
         self.assertTrue((d / "work.py").is_file(), "a root inside a checkout never deletes")
         self.assertIn("inside a git", " ".join(e["reason"] for e in res["review"]))
         root = self.tmp / "scratch"
         owned = housekeep.new_scratch(root, "sA", "y")
-        real_open = os.open
+        real_iterdir = Path.iterdir
 
-        def swap_before_open(path, flags, *a, **k):
-            if path == owned.name and k.get("dir_fd") is not None and owned.exists() and not (self.tmp / "moved").exists():
-                os.rename(owned, self.tmp / "moved")
-                owned.mkdir()
-                (owned / "user.txt").write_text("user", encoding="utf-8")
-            return real_open(path, flags, *a, **k)
-        with mock.patch("os.open", swap_before_open):
-            housekeep.sweep(root, "sA", apply=True)
-        self.assertTrue((owned / "user.txt").is_file(), "a dir substituted before the bound open survives")
-        other = housekeep.new_scratch(root, "sA", "z")
-        with mock.patch.object(housekeep, "fd_delete_supported", lambda: False):
-            res = housekeep.sweep(root, "sA", apply=True)
-        self.assertTrue(other.exists(), "no path-based fallback when binding is unsupported")
-        self.assertIn("cannot bind deletion", " ".join(e["reason"] for e in res["review"]))
-        housekeep.sweep(root, "sA", apply=True)
-        self.assertFalse(other.exists())
+        def vanish(self_):
+            if self_ == root:
+                raise NotADirectoryError(str(root))
+            return real_iterdir(self_)
+        with mock.patch.object(Path, "iterdir", vanish):
+            res = housekeep.sweep(root, "sA")
+        self.assertEqual(res["candidates"], [])
+        self.assertIn("changed during scan", " ".join(e["reason"] for e in res["review"]))
+        self.assertTrue(owned.exists())
+        with mock.patch.object(housekeep, "_root_problem", mock.Mock(side_effect=FileNotFoundError(str(root)))):
+            res = housekeep.sweep(root, "sA")
+        self.assertEqual(res["candidates"], [])
+        self.assertIn("changed during scan", " ".join(e["reason"] for e in res["review"]))
+
+    def test_d5_report_only_cleanup_leaves_every_entry(self) -> None:
+        housekeep, pawlearn = _learn_mods()[0], _learn_mods()[4]
+        home = self.tmp / "home"
+        (home / ".pawstack").mkdir(parents=True)
+        root = self.tmp / "scratch"
+        root.mkdir()
+        mine = housekeep.new_scratch(root, "sA", "done")
+        (mine / "out.bin").write_bytes(b"x")
+        (mine / "empty").mkdir()
+        (root / "empty-top").mkdir()
+        theirs = housekeep.new_scratch(root, "sB", "x")
+
+        def snapshot() -> list[str]:
+            return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+        before = snapshot()
+        (home / ".pawstack" / "housekeep.json").write_text(json.dumps({"scratch_root": str(root)}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            pawlearn.handle_event("SessionEnd", {"session_id": "sA", "cwd": str(self.tmp)}, "claude-code")
+            rc = subprocess.run([sys.executable, "-B", str(_HOOKS_ROOT / "shims" / "pawlearn.py"), "housekeep", "--session", "sA",
+                                 "--root", str(root)], capture_output=True, text=True, env=dict(os.environ))
+        self.assertEqual(snapshot(), before, "report-only: every file and directory stays, including empty dirs")
+        self.assertTrue(theirs.exists())
+        res = housekeep.sweep(root, "sA")
+        self.assertEqual([e["path"] for e in res["candidates"]], [str(mine)])
+        self.assertEqual(snapshot(), before)
+
+    def test_d5_symlinked_config_is_never_written(self) -> None:
+        housekeep = _learn_mods()[0]
+        home = self.tmp / "home"
+        (home / ".pawstack").mkdir(parents=True)
+        root = self.tmp / "scratch"
+        root.mkdir()
+        target = self.tmp / "precious.txt"
+        target.write_bytes(b"precious bytes")
+        cfg = home / ".pawstack" / "housekeep.json"
+        os.symlink(target, cfg)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            subprocess.run([sys.executable, "-B", str(_HOOKS_ROOT / "shims" / "pawlearn.py"), "housekeep-optin", "--root", str(root)],
+                           capture_output=True, text=True, env=dict(os.environ))
+            self.assertIsNone(housekeep.machine_optin_root())
+        self.assertEqual(target.read_bytes(), b"precious bytes")
+        cfg.unlink()
+        os.mkfifo(cfg)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.assertIsNone(housekeep.machine_optin_root())
+        fifo_dir = housekeep.new_scratch(root, "sA", "fifo")
+        (fifo_dir / "n").mkdir()
+        os.mkfifo(fifo_dir / "n" / housekeep.MARKER)
+        res = housekeep.sweep(root, "sA")
+        self.assertIn(str(fifo_dir), [e["path"] for e in res["review"]])
 
 
 if __name__ == "__main__":
