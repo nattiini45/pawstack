@@ -23,6 +23,7 @@
     "description_lead_limit": null,
     "name_matches_directory": true
   },
+  "session_start": "rules",
   "hooks": {
     "mode": "advisory",
     "shim": "zcode.py",

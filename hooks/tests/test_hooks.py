@@ -3081,3 +3081,84 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSessionStartLine(unittest.TestCase):
+    """E29: the first hook of a session (or the always-read rules file) carries the session-start line once."""
+
+    LINE = "Don't settle for functional when exceptional is an option."
+    HOOK_HOSTS = {
+        "claude-code": "claude_code.py",
+        "workbuddy": "workbuddy.py",
+        "mcode": "mcode.py",
+        "antigravity": "antigravity.py",
+    }
+    RULES_HOSTS = ("capy", "hark", "qoder", "zcode")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.out = Path(cls._tmp.name) / "dist"
+        root = _HOOKS_ROOT.parent
+        r = _run_py(root / "scripts" / "build.py", ["--host", "all", "--pack", "core", "--out", str(cls.out)], cwd=str(root))
+        if r.returncode != 0:
+            raise AssertionError(r.stderr)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def _manifest(self, host: str) -> dict:
+        return json.loads((_HOOKS_ROOT.parent / "adapters" / host / "manifest.json").read_text(encoding="utf-8"))
+
+    def _rules_text(self, host: str) -> str:
+        return (self.out / host / self._manifest(host)["paths"]["rules_file"]).read_text(encoding="utf-8")
+
+    def test_every_adapter_declares_a_surface(self) -> None:
+        for host in sorted(p.name for p in (_HOOKS_ROOT.parent / "adapters").iterdir() if (p / "manifest.json").is_file()):
+            expected = "rules" if host in self.RULES_HOSTS else "hook"
+            self.assertEqual(self._manifest(host).get("session_start"), expected, host)
+        self.assertEqual((_HOOKS_ROOT.parent / "core" / "session-start.md").read_text(encoding="utf-8").strip(), self.LINE)
+
+    def test_rules_hosts_open_the_always_on_block_with_the_line(self) -> None:
+        for host in self.RULES_HOSTS:
+            text = self._rules_text(host)
+            self.assertTrue(text.startswith("<!-- PAWSTACK:START -->\n" + self.LINE + "\n"), host)
+            self.assertEqual(text.count(self.LINE), 1, host)
+
+    def test_hook_hosts_inject_once_per_session(self) -> None:
+        for host, shim in self.HOOK_HOSTS.items():
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as tmp:
+                self.assertNotIn(self.LINE, self._rules_text(host))
+                env = {"TMPDIR": tmp, "TEMP": tmp, "TMP": tmp, "PLUGIN_DATA": str(Path(tmp) / "pd"),
+                       "MINIMAX_PLUGIN_ROOT": str(self.out / host)}
+                script = self.out / host / "hooks" / "shims" / shim
+                payload = json.dumps({"cwd": tmp, "session_id": "sess-a", "source": "startup", "hook_event_name": "SessionStart"})
+                first = _run_py(script, ["SessionStart"], payload, cwd=tmp, env=env)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                self.assertEqual(first.stdout.count(self.LINE), 1, first.stdout)
+                again = _run_py(script, ["SessionStart"], payload, cwd=tmp, env=env)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertNotIn("exceptional is an option", again.stdout)
+                other = _run_py(script, ["SessionStart"], payload.replace("sess-a", "sess-b"), cwd=tmp, env=env)
+                self.assertIn("exceptional is an option", other.stdout)
+
+    def test_hermes_first_turn_only(self) -> None:
+        plugin = self.out / "hermes" / "plugins" / "pawstack-guard" / "__init__.py"
+        self.assertNotIn(self.LINE, self._rules_text("hermes"))
+        code = (
+            "import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('pg', sys.argv[1], submodule_search_locations=[])\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "print(json.dumps([m.pre_llm_call(is_first_turn=True, conversation_history=[]),"
+            " m.pre_llm_call(is_first_turn=False, conversation_history=[{'role': 'user'}])]))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "load_plugin.py"
+            helper.write_text(code, encoding="utf-8")
+            r = _run_py(helper, [str(plugin)], env={"HERMES_HOME": str(self.out / "hermes")}, cwd=tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        turn1, turn2 = json.loads(r.stdout)
+        self.assertTrue(turn1["context"].startswith(self.LINE), turn1)
+        self.assertEqual(turn1["context"].count(self.LINE), 1)
+        self.assertNotIn(self.LINE, turn2["context"])
