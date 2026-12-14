@@ -301,6 +301,8 @@ def load_adapter(root: Path, host: str) -> tuple[dict[str, Any], str]:
     inst = manifest.get("install")
     if not isinstance(inst, dict) or not inst.get("default_target") or inst.get("python") not in ("python", "python3"):
         raise ValueError(f"{label}: 'install' needs 'default_target' and 'python' ('python' or 'python3')")
+    if manifest.get("session_start") not in ("hook", "rules"):
+        raise ValueError(f"{label}: 'session_start' must be 'hook' (a session-start hook injects core/session-start.md) or 'rules'")
     portable_root = str(inst.get("portable_root") or inst["default_target"])
     for key, expected in layout_tokens(manifest, portable_root, inst["python"]).items():
         if manifest["tokens"].get(key) != expected:
@@ -618,6 +620,8 @@ def build_host_bundle(
             contract_names.append(p.name)
 
     sections: list[str] = []
+    if manifest["session_start"] == "rules":
+        sections.append(read_utf8(root / "core" / "session-start.md").strip())
     for name in contract_names:
         raw = read_utf8(contracts_dir / name).strip()
         sections.append(resolve_tokens(raw, tokens, f"{host}:core/contracts/{name}"))

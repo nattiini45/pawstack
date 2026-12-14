@@ -18,7 +18,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 
 ## Repository layout
 
-- `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E28` + `D2` registry (`core/rules-table.md`), and `core/models.example.md`.
+- `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E29` + `D2` registry (`core/rules-table.md`), `core/session-start.md` (the session-start line), and `core/models.example.md`.
 - `packs.json` & `skills/<name>/SKILL.md` — **41 playbooks across 10 packs**:
   - **Core Pack (`core`, default on every harness — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
   - **General opt-in packs (6 packs — 20 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `engineering-flow` (`feature-flow`: idea, spec, test-first, review, retro), `web-ui` (`ui-route`: platform, component and design guidance by concern); both route to pinned upstream skills (see *Upstream guidance* below), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`, `tear-model-test`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `agents-md-refine`, `eval-blind`, `secret-handling`).
@@ -68,6 +68,24 @@ Harness notes:
 - **MiniMax Code:** compiles a local Plugin V1 package (`.minimax-plugin/plugin.json`, `hooks/hooks.json`, MIT paw icons). Portable builds use `${PLUGIN_ROOT}`; installed builds carry concrete quoted paths, so PowerShell never expands a POSIX variable.
 - **Hark:** the always-on core compiles to `project-skill.md` (the Hark *project skill*); playbooks become Hark custom skills. `dist/hark/hark-skills.json` carries both as `skill create` payloads. Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR.
 
+### Session-start line
+
+Every session opens with `Don't settle for functional when exceptional is an option.`, delivered once through the earliest surface each host reads (`session_start` in `adapters/<id>/manifest.json`, enforced by `TestSessionStartLine`):
+
+| Adapter | Surface | Proof |
+|---|---|---|
+| `claude-code` | hook: `SessionStart` `additionalContext`, once per `session_id` | manifest wires `SessionStart` first |
+| `workbuddy` | hook: `SessionStart` `additionalContext`, once per `session_id` | manifest wires `SessionStart` first |
+| `mcode` | hook: `SessionStart` `additionalContext`, once per `session_id` | manifest wires `SessionStart` first |
+| `antigravity` | hook: `SessionStart` `injectSteps`, once per session id | manifest wires `SessionStart` first |
+| `hermes` | hook: `pre_llm_call` context on the first turn only | `pre_llm_call` is the hook that returns context in the manifest; `is_first_turn` marks session start |
+| `capy` | file: first line of the always-on `AGENTS.md` block | no native hooks (`hooks.mode: advisory`) |
+| `hark` | file: first line of the project skill (`project-skill.md`) | no hooks (`hooks.mode: advisory`) |
+| `zcode` | file: first line of the always-on `AGENTS.md` block | hooks advisory, none wired |
+| `qoder` | file: first line of the always-on `AGENTS.md` block | manifest wires no `SessionStart` (first wired hook is per prompt) |
+
+Hook hosts keep the line out of their rules file, so no host gets it twice. File hosts add 60 B of always-on text.
+
 ### Upstream guidance (opt-in)
 
 `engineering-flow` and `web-ui` route to four upstream skill sets pinned in `THIRD_PARTY.md`. A host that already has them installed uses its own copies. Elsewhere, fetch the pinned guidance once as data (optional; needs `git` and network):
@@ -104,7 +122,7 @@ Set commit identity per machine or repo via `PAWSTACK_COMMIT_IDENTITY` or `.paws
 
 ## Context budgets (CI-enforced)
 
-- Compiled always-on (`core/contracts/*` + `core/worker.md` + `adapters/<host>/quirks.md`): **<= 7.5 KB target / 10.0 KB hard cap** (leaving >= 14 KB headroom below Antigravity's 24 KB truncation ceiling).
+- Compiled always-on (`core/contracts/*` + `core/worker.md` + `adapters/<host>/quirks.md`, plus `core/session-start.md` on `session_start: rules` hosts): **<= 7.5 KB target / 10.0 KB hard cap** (leaving >= 14 KB headroom below Antigravity's 24 KB truncation ceiling).
 - Core Pack passive frontmatter (12 skills): **<= 2.5 KB target / 4.0 KB hard cap**; every skill `description` <= 160 chars with a <= 57-char trigger-first lead (Hermes `SKILL_PROMPT_DESC_LIMIT=60`).
 - Every skill body: **<= 3.0 KB target / 8.0 KB hard cap**.
 

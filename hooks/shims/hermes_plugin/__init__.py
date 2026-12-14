@@ -75,6 +75,7 @@ from core.guard_post_edit import check_post_tool
 from core.guard_privacy import PrivacyContext, check_forge_privacy
 from core.guard_rules import check_rule_write
 from core.guard_shell import check_file_path_windows, check_shell
+from core.guard_session import SESSION_START_LINE
 from core.guard_stop import check_stop
 from core.types import Decision, HookInput, Verdict, strongest
 from shims.common_io import extract_marked_block
@@ -153,8 +154,7 @@ def pre_llm_call(
             first = False
         if first:
             block = _resolve_rules_block(fallback_root=fallback_root)
-            if block:
-                return {"context": block}
+            return {"context": "\n\n".join(p for p in (SESSION_START_LINE, block) if p)}
         return {"context": _COMPACT_REMINDER}
     except Exception as exc:
         logger.warning("pawstack-guard pre_llm_call failed open: %s", exc)
