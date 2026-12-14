@@ -64,7 +64,8 @@ READABLE_SUFFIXES = (".md",)
 DEFAULT_DIR = "~/.cache/pawstack/upstream"
 OWNER_MARK = "pawstack-upstream-refs"
 _GIT_SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "-c", "submodule.recurse=false"]
-_GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_CONFIG_NOSYSTEM": "1"}
+_GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
 
 
 class Unavailable(Exception):
@@ -72,7 +73,8 @@ class Unavailable(Exception):
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
+    env["HOME"] = os.devnull
     try:
         return subprocess.run(["git", *_GIT_SAFE, *args], cwd=cwd, capture_output=True, text=True,
                               env={**env, **_GIT_ENV})

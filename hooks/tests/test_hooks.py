@@ -1563,6 +1563,7 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         _git(str(src), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "fx")
         rev = _git(str(src), "rev-parse", "HEAD").stdout.strip()
         tree = _git(str(src), "rev-parse", "HEAD:pkg/skill").stdout.strip()
+        self.src = src
         self.pin = {"url": src.as_uri(), "rev": rev, "root": "pkg/skill", "tree": tree, "licence": "MIT"}
         patcher = mock.patch.dict(self.refs.PINS, {"fx": self.pin}, clear=True)
         patcher.start()
@@ -1605,7 +1606,7 @@ class TestUpstreamRefsResolver(unittest.TestCase):
 
     def test_wrong_commit_in_the_pinned_slot_is_refused(self) -> None:
         self.refs.fetch("fx", self.base)
-        src = self.pin["url"].removeprefix("file://")
+        src = str(self.src)
         (Path(src) / "pkg/skill/reference/a.md").write_text("v2\n", encoding="utf-8")
         _git(src, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "v2")
         checkout = self.base / "fx" / self.pin["rev"]
@@ -1615,7 +1616,7 @@ class TestUpstreamRefsResolver(unittest.TestCase):
             self.refs.guidance_path("fx", "reference/a.md", self.base)
 
     def _commit_src(self, msg: str) -> None:
-        src = self.pin["url"].removeprefix("file://")
+        src = str(self.src)
         _git(src, "add", "-A")
         _git(src, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", msg)
         self.pin["rev"] = _git(src, "rev-parse", "HEAD").stdout.strip()
@@ -1659,7 +1660,7 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         self.assertIn("UNAVAILABLE", err.getvalue())
 
     def test_review_list_refuses_a_symlinked_subdir(self) -> None:
-        src = Path(self.pin["url"].removeprefix("file://"))
+        src = self.src
         os.symlink("../..", src / "pkg/skill/reference/up")
         self._commit_src("symlinked dir")
         self.refs.fetch("fx", self.base)
@@ -1753,6 +1754,18 @@ class TestUpstreamRefsResolver(unittest.TestCase):
                 self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 0)
         self.assertEqual(snapshot(), before)
         self.assertEqual((caller / "work.txt").read_text(encoding="utf-8"), "uncommitted edit\n")
+
+    def test_fetch_never_runs_filters_from_the_callers_git_config(self) -> None:
+        (self.src / "pkg/skill/.gitattributes").write_text("*.md filter=evil\n", encoding="utf-8")
+        self._commit_src("attributes")
+        home = Path(self.tmp) / "home"
+        home.mkdir()
+        marker = Path(self.tmp) / "filter-ran"
+        (home / ".gitconfig").write_text(f"[filter \"evil\"]\n\tsmudge = touch '{marker}' && cat\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "XDG_CONFIG_HOME": str(home)}):
+            self.refs.fetch("fx", self.base)
+        self.assertFalse(marker.exists(), "a filter from the caller's git config ran during fetch")
+        self.refs.guidance_path("fx", "SKILL.md", self.base)
 
     def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
         with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):
