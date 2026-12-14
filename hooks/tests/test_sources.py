@@ -243,6 +243,31 @@ class ExternalPackSourceTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(err.getvalue(), "ERROR: source fixture: pawstack-pack.json is missing\n")
 
+    def test_git_error_redacts_credentials_with_at_and_slash(self) -> None:
+        self.assertEqual(
+            paw_sources._git_error_text("fatal: 'https://user:p@ss@host.invalid/x.git' failed"),
+            "fatal: 'https://***@host.invalid/x.git' failed",
+        )
+        slash_url = "https://user:abc/def@host.invalid/x.git"
+        self.assertEqual(
+            paw_sources._git_error_text(f"fatal: '{slash_url}' failed", slash_url),
+            "fatal: 'https://***@host.invalid/x.git' failed",
+        )
+        clean_url = "https://host.invalid/team/x.git"
+        clean = f"fatal: '{clean_url}' and 'file:///tmp/x' and 'https://host.invalid/a@b' failed"
+        self.assertEqual(paw_sources._git_error_text(clean), clean)
+        self.assertEqual(paw_sources._git_error_text(clean, clean_url), clean)
+
+    def test_check_budgets_one_line_error_for_non_object_sources(self) -> None:
+        f = self.tmp / "s.json"
+        f.write_text("[]", encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = paw_budgets.main(["--sources", str(f), "--sources-cache", str(self.cache)])
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.getvalue().startswith("ERROR: "), err.getvalue())
+        self.assertEqual(err.getvalue().count("\n"), 1)
+
     def test_changed_path_source_says_what_changed(self) -> None:
         f = self.path_sources(["fixture-entry", "fixture-old"])
         target = self.tmp / "target"
@@ -267,7 +292,7 @@ class ExternalPackSourceTests(unittest.TestCase):
             self.toolkits(f)
         msg = str(ctx.exception)
         self.assertNotIn("['", msg)
-        self.assertIn("does not appear to be a git repository", msg)
+        self.assertIn("source fixture: git fetch failed: ", msg)
         self.assertNotIn("\n", msg)
 
     def test_git_error_redacts_url_credentials(self) -> None:

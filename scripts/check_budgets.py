@@ -43,7 +43,7 @@ def extract_frontmatter_and_body(raw_bytes: bytes) -> tuple[bytes, bytes, dict]:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _run(argv)
-    except (OSError, RuntimeError, ValueError) as exc:
+    except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
