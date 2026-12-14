@@ -28,8 +28,8 @@ from typing import Any
 
 TOOLKIT_MANIFEST = "pawstack-pack.json"
 DEFAULT_CACHE_DIR = Path("~/.cache/pawstack/sources")
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-REV_RE = re.compile(r"^[0-9a-f]{40}$")
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+REV_RE = re.compile(r"[0-9a-f]{40}\Z")
 
 
 @dataclass(frozen=True)
@@ -53,8 +53,23 @@ class Toolkit:
         return entry
 
 
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    return {str: "string", list: "array"}.get(type(value), type(value).__name__)
+
+
 def load_sources(path: Path) -> dict[str, dict[str, str]]:
-    data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    try:
+        data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: not valid JSON ({exc}); expected a JSON object with schema_version 1 and 'sources'") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: top level is a JSON {_json_type(data)}; expected a JSON object with schema_version 1 and 'sources'")
     if data.get("schema_version") != 1 or not isinstance(data.get("sources"), dict):
         raise ValueError(f"{path}: expected schema_version 1 and a 'sources' object")
     out: dict[str, dict[str, str]] = {}
@@ -79,10 +94,23 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _git_error_text(stderr: str, url: str | None = None) -> str:
+    if url and "@" in url.split("://", 1)[-1] and ":" in url.split("://", 1)[-1].split("@", 1)[0]:
+        return "git output withheld because the source URL contains credentials; use the machine's git credential helper instead"
+    text = " ".join(line.strip() for line in stderr.splitlines() if line.strip())
+    return re.sub(r"://[^\s'\"]*@", "://***@", text) or "no error output"
+
+
 def _verify_checkout(dest: Path, rev: str) -> bool:
     head = _git(["rev-parse", "HEAD"], dest)
     dirty = _git(["status", "--porcelain", "--ignored", "--untracked-files=all"], dest)
     return head.returncode == 0 and head.stdout.strip() == rev and dirty.returncode == 0 and not dirty.stdout.strip()
+
+
+def _run_git(name: str, url: str, args: list[str], cwd: Path) -> None:
+    res = _git(args, cwd)
+    if res.returncode != 0:
+        raise RuntimeError(f"source {name}: git {args[0]} failed: {_git_error_text(res.stderr, url)}")
 
 
 def fetch_git(name: str, url: str, rev: str, cache_dir: Path) -> Path:
@@ -95,10 +123,12 @@ def fetch_git(name: str, url: str, rev: str, cache_dir: Path) -> Path:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
-        for step in (["init", "-q"], ["fetch", "-q", "--depth", "1", "--no-tags", url, rev], ["checkout", "-q", "--detach", rev]):
-            res = _git(step, tmp)
-            if res.returncode != 0:
-                raise RuntimeError(f"source {name}: git {step[0]} failed: {res.stderr.strip().splitlines()[-1:] or ''}")
+        _run_git(name, url, ["init", "-q"], tmp)
+        if _git(["fetch", "-q", "--depth", "1", "--no-tags", url, rev], tmp).returncode != 0:
+            _run_git(name, url, ["fetch", "-q", "--no-tags", url, "+refs/heads/*:refs/pawstack/heads/*", "+refs/tags/*:refs/pawstack/tags/*"], tmp)
+            if _git(["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], tmp).returncode != 0:
+                raise RuntimeError(f"source {name}: rev {rev} not found in the source's branches or tags")
+        _run_git(name, url, ["checkout", "-q", "--detach", rev], tmp)
         if not _verify_checkout(tmp, rev):
             raise RuntimeError(f"source {name}: checkout does not match pinned rev {rev}")
         os.replace(tmp, dest)
@@ -129,7 +159,7 @@ def load_toolkit(name: str, kind: str, root: Path, rev: str | None) -> Toolkit:
         if not NAME_RE.match(pack) or not isinstance(info, dict) or not isinstance(info.get("skills"), list):
             raise ValueError(f"{label}: pack {pack!r} needs a valid name and a 'skills' list")
         for skill in info["skills"]:
-            if not NAME_RE.match(str(skill)):
+            if not isinstance(skill, str) or not NAME_RE.match(skill):
                 raise ValueError(f"{label}: invalid skill name {skill!r}")
             skills.add(skill)
     for skill in sorted(skills):

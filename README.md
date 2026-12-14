@@ -19,9 +19,9 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 ## Repository layout
 
 - `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E26` + `D2` registry (`core/rules-table.md`), and `core/models.example.md`.
-- `packs.json` & `skills/<name>/SKILL.md` — **38 playbooks across 8 packs**:
+- `packs.json` & `skills/<name>/SKILL.md` — **39 playbooks across 8 packs**:
   - **Core Pack (`core`, default on every harness — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
-  - **General opt-in packs (4 packs — 17 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`, `tear-model-test`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `eval-blind`, `secret-handling`).
+  - **General opt-in packs (4 packs — 18 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`, `tear-model-test`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `agents-md-refine`, `eval-blind`, `secret-handling`).
   - **Domain & harness opt-in packs (3 packs — 9 skills):**
     - `game-and-media` (all hosts — 2 skills): `media-qa`, `game-headless-qa`.
     - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
@@ -37,7 +37,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 Requires **Python 3.10+** (standard library only; no `npm`, `node`, or `bun` required).
 
 ```sh
-# 1. Compile Core (12 skills) or host-compatible All (38 on hermes, 34 on every other harness)
+# 1. Compile Core (12 skills) or host-compatible All (39 on hermes, 35 on every other harness)
 python -B scripts/build.py --host all --pack core
 python -B scripts/build.py --host all --pack all
 
@@ -49,13 +49,13 @@ python -B scripts/check_budgets.py
 python -B -m unittest discover -s hooks/tests -v
 
 # 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
-python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (34 skills)
+python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (35 skills)
 python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude (12 skills)
-python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*; 38 skills)
+python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*; 39 skills)
 python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder (12 skills)
 python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode (12 skills)
 python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Capy.ai drive
-python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (34 skills)
+python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (35 skills)
 python -B scripts/install.py --host mcode --pack all                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
 ```
@@ -84,10 +84,10 @@ python -B scripts/install.py --host claude-code --pack core,mytools:main --sourc
 python -B scripts/check_budgets.py --sources ~/.config/pawstack/sources.json
 ```
 
-- **Kinds:** `{"git": "<url>", "rev": "<40-hex commit>"}` (fetched once into `~/.cache/pawstack/sources/<name>/<rev>`, override with `--sources-cache`; branches and tags are refused) or `{"path": "<local checkout>"}`.
-- **Toolkit layout:** `pawstack-pack.json` (`schema_version`, `name`, `packs` with `skills`, optional `entry_skill` and `manual_only`) plus `skills/<skill>/SKILL.md`. Skills pass the same name, description and body budgets as pawstack's own and may not reuse a pawstack skill name.
-- **Trust:** only `pawstack-pack.json` and the listed `SKILL.md` files are read; git hooks, submodules and LFS filters are disabled during fetch, symlinks are refused, and nothing from the toolkit runs. A modified cached checkout is refused. Review the toolkit's diff before changing `rev`; the installer prints `source <name>: <old> -> <new>` and the per-file changes.
-- **Lifecycle:** the ledger records each source's kind, rev and manifest hash (never its URL); `--status` shows them, a rev bump prunes retired skills, and `--uninstall` removes them. An unreachable source with no cached rev stops the install before anything is written. `--pack all` includes every source's packs.
+- **Kinds:** `{"git": "<url>", "rev": "<40-hex commit>"}` (fetched once into `~/.cache/pawstack/sources/<name>/<rev>`, override with `--sources-cache`; branches and tags are refused; if the server refuses to serve a commit directly, its branches and tags are fetched and the pinned commit must be among them) or `{"path": "<local checkout>"}`.
+- **Toolkit layout:** `pawstack-pack.json` (`schema_version`, `name`, `packs` with `skills`, optional `entry_skill` and `manual_only`) plus `skills/<skill>/SKILL.md`. Skills pass the same name, description and body budgets as pawstack's own and may not reuse a pawstack skill name (checked for the packs you select).
+- **Trust:** only `pawstack-pack.json` and the listed `SKILL.md` files are read; git hooks, submodules and LFS filters are disabled during fetch, symlinks are refused, and nothing from the toolkit runs. A modified cached checkout is refused. Keep credentials in the machine's git credential helper, never in the sources file; if a URL carries them, git's error output is withheld. Review the toolkit's diff before changing `rev`; the installer prints `source <name>: <old> -> <new>` and the per-file changes. A `path` source whose `pawstack-pack.json` changed prints `source <name>: path manifest <old sha> -> <new sha>`.
+- **Lifecycle:** the ledger records each source's kind, rev and manifest hash (never its URL); `--status` shows them, a rev bump prunes retired skills, and `--uninstall` removes them. An unreachable source with no cached rev stops the install before anything is written. `--pack all` includes every source's packs. Only sources whose packs are selected are recorded; installing again without `--sources`, or with packs that exclude a source, prunes that source's skills and drops it from the ledger.
 
 Set commit identity per machine or repo via `PAWSTACK_COMMIT_IDENTITY` or `.pawstack/identity` (never hardcode personal names in shared repos).
 
