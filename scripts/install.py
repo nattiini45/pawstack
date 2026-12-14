@@ -26,6 +26,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build as paw_build  # noqa: E402
+import sources as paw_sources
 
 LEDGER_NAME = ".pawstack-manifest.json"
 MARKER_START = paw_build.MARKER_START
@@ -307,6 +308,12 @@ def load_ledger(target_dir: Path) -> dict[str, Any] | None:
     return json.loads(ledger_path.read_text(encoding="utf-8"))
 
 
+def _remove_empty_parents(path: Path, stop: Path) -> None:
+    while path != stop and path.is_relative_to(stop) and path.is_dir() and not any(path.iterdir()):
+        path.rmdir()
+        path = path.parent
+
+
 def run_install(
     root: Path,
     host: str,
@@ -314,15 +321,23 @@ def run_install(
     target_dir: Path,
     repo_dir: Path | None,
     dry_run: bool,
+    toolkits: list[Any] | None = None,
 ) -> int:
     target_dir = target_dir.resolve()
     manifest, _ = paw_build.load_adapter(root, host)
     rules_rel = manifest["paths"]["rules_file"]
-    bundle = paw_build.build_host_bundle(root, host, pack_arg, install_root=target_dir)
+    bundle = paw_build.build_host_bundle(root, host, pack_arg, install_root=target_dir, toolkits=toolkits)
 
     prior_ledger = load_ledger(target_dir) or {}
     prior_files: dict[str, str] = dict(prior_ledger.get("files", {}))
     actions: list[str] = []
+    prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
+    new_sources = {kit.name: kit.ledger_entry() for kit in toolkits or []}
+    for name in sorted(set(prior_sources) | set(new_sources)):
+        old_rev = (prior_sources.get(name) or {}).get("rev") or ((prior_sources.get(name) or {}).get("kind") or "none")
+        new_rev = (new_sources.get(name) or {}).get("rev") or ((new_sources.get(name) or {}).get("kind") or "none")
+        if prior_sources.get(name) != new_sources.get(name):
+            actions.append(f"source {name}: {old_rev[:12]} -> {new_rev[:12]}")
     new_ledger_files: dict[str, str] = {}
 
     # Guardrail: never touch forbidden user files (SOUL.md, preferences.yaml)
@@ -412,6 +427,7 @@ def run_install(
                 actions.append(f"prune retired file: {old_rel}")
                 if not dry_run:
                     old_dest.unlink()
+                    _remove_empty_parents(old_dest.parent, target_dir)
             else:
                 backup = old_dest.with_name(f"{old_dest.name}.edited-{int(time.time())}")
                 actions.append(f"preserve edited retired file: {old_rel} -> {backup.name}")
@@ -435,6 +451,8 @@ def run_install(
         "git_hooks": git_hooks_written,
         "files": new_ledger_files,
     }
+    if new_sources:
+        ledger_obj["sources"] = new_sources
     ledger_bytes = (json.dumps(ledger_obj, indent=2) + "\n").encode("utf-8")
     ledger_path = target_dir / LEDGER_NAME
     if not (ledger_path.is_file() and ledger_path.read_bytes() == ledger_bytes):
@@ -541,8 +559,11 @@ def run_status(target_dir: Path) -> int:
             missing += 1
         elif sha256_bytes(p.read_bytes()) != expected_sha:
             modified += 1
+    sources = " ".join(
+        f"{name}@{(entry.get('rev') or entry.get('kind', '?'))[:12]}" for name, entry in sorted((ledger.get("sources") or {}).items())
+    )
     print(
-        f"host={ledger.get('host')} packs={ledger.get('packs')} "
+        f"host={ledger.get('host')} packs={ledger.get('packs')} " + (f"sources={sources} " if sources else "") + 
         f"files={len(ledger.get('files', {}))} missing={missing} modified={modified} target={target_dir}"
     )
     return 0 if missing == 0 else 1
@@ -558,6 +579,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
     parser.add_argument("--uninstall", action="store_true", help="Remove ledger-owned pawstack files & marked blocks")
     parser.add_argument("--status", action="store_true", help="Inspect installation ledger health")
+    parser.add_argument("--sources", default=None, help="Private external pack sources file (see scripts/sources.py)")
+    parser.add_argument("--sources-cache", default=None, help="Cache dir for fetched git sources")
     parser.add_argument(
         "--all-profiles",
         action="store_true",
@@ -595,9 +618,19 @@ def main(argv: list[str] | None = None) -> int:
     tdir = Path(args.target_dir) if args.target_dir else default_target_dir(args.host)
     rdir = Path(args.repo_dir) if args.repo_dir else None
     try:
+        toolkits = (
+            paw_sources.resolve_all(Path(args.sources), Path(args.sources_cache) if args.sources_cache else None)
+            if args.sources
+            else None
+        )
         rc = 0
         for i, target in enumerate(_targets(tdir)):
-            rc = max(rc, run_install(root, args.host, args.pack, target, rdir if i == 0 else None, dry_run=args.dry_run))
+            rc = max(
+                rc,
+                run_install(
+                    root, args.host, args.pack, target, rdir if i == 0 else None, dry_run=args.dry_run, toolkits=toolkits
+                ),
+            )
         return rc
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
