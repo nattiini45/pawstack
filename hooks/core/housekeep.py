@@ -201,6 +201,7 @@ def classify(root: Path, session: str) -> list[dict[str, Any]]:
             e["reason"] = dirty
             continue
         e["action"] = "delete"
+        e["ino"] = child.stat().st_ino
         e["reason"] = "owned by this session, finished" + (f"; {len(escapes)} escaping symlink(s) unlinked, targets untouched" if escapes else "")
     return out
 
@@ -211,8 +212,9 @@ def sweep(root: Path, session: str, apply: bool) -> dict[str, Any]:
     for e in plan:
         if e["action"] == "delete" and apply:
             p = Path(e["path"])
-            if p.is_symlink() or not p.is_dir():
-                e["action"], e["reason"] = "keep", "changed during sweep"
+            now = next((x for x in classify(root, session) if x["path"] == e["path"]), None)
+            if p.is_symlink() or not p.is_dir() or not now or now["action"] != "delete" or now.get("ino") != e.get("ino"):
+                e["action"], e["reason"] = "keep", "changed during sweep: re-check failed, review"
                 kept.append(e)
                 continue
             shutil.rmtree(p)

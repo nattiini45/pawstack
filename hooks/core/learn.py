@@ -152,17 +152,27 @@ def review_findings(body: str) -> list[str]:
 
 
 def approvals_with_findings(payload: Any) -> list[dict[str, Any]]:
-    """Accept gh pr view --json reviews output, a list of reviews, or one review."""
+    """Accept gh pr view --json reviews output, a list of reviews, or one review.
+
+    Only each reviewer's latest non-comment review counts (by submittedAt, then list order).
+    """
     if isinstance(payload, dict) and "reviews" in payload:
         payload = payload["reviews"]
     if isinstance(payload, dict):
         payload = [payload]
-    out = []
+    latest: dict[str, tuple[tuple[str, int], int, dict[str, Any]]] = {}
     for i, rv in enumerate(payload if isinstance(payload, list) else []):
-        if not isinstance(rv, dict):
+        if not isinstance(rv, dict) or str(rv.get("state", "")).upper() in ("COMMENTED", "PENDING"):
             continue
-        state = str(rv.get("state", "")).upper()
-        if state != "APPROVED":
+        author = rv.get("author")
+        who = str(author.get("login", "")) if isinstance(author, dict) else str(author or "")
+        key = who or f"#{i}"
+        order = (str(rv.get("submittedAt") or rv.get("submitted_at") or ""), i)
+        if key not in latest or order >= latest[key][0]:
+            latest[key] = (order, i, rv)
+    out = []
+    for _, i, rv in sorted(latest.values(), key=lambda x: x[1]):
+        if str(rv.get("state", "")).upper() != "APPROVED":
             continue
         marks = review_findings(str(rv.get("body", "")))
         if marks:
@@ -212,11 +222,6 @@ def command_head(command: str) -> str:
                 break
         else:
             return prog
-        if len(head) == 2:
-            i = rest.index(next(t for t in rest if t.endswith(".py")))
-            nxt = rest[i + 1] if i + 1 < len(rest) else ""
-            if _WORD.match(nxt) and "-" in nxt and len(nxt) <= 12:
-                head.append(nxt)
         return " ".join(head)
     if prog not in _SUBCMD or not rest or rest[0].startswith("-") or not _WORD.match(rest[0]):
         return prog

@@ -2031,6 +2031,50 @@ class TestHousekeeperLearnerEvaluator(unittest.TestCase):
         self.assertFalse(plain.exists())
         self.assertIn("another or unknown owner", " ".join(e["reason"] for e in res["review"]))
 
+    def test_review_round_pr23_findings(self) -> None:
+        housekeep, learn = _learn_mods()[0], _learn_mods()[1]
+        from core import wiring
+        root = self.tmp / "scratch"
+        swapped = root / "run-swapped"
+        swapped.mkdir(parents=True)
+        (swapped / "user.txt").write_text("not scratch", encoding="utf-8")
+        real = housekeep.classify
+        calls = {"n": 0}
+
+        def stale_plan(r, s):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return [{"path": str(swapped), "action": "delete", "reason": "owned by this session, finished", "ino": -1}]
+            return real(r, s)
+        with mock.patch.object(housekeep, "classify", stale_plan):
+            res = housekeep.sweep(root, "sA", apply=True)
+        self.assertTrue((swapped / "user.txt").is_file(), "a dir replaced after planning must not be deleted")
+        self.assertEqual(res["deleted"], [])
+        ok = housekeep.new_scratch(root, "sA", "ok")
+        housekeep.sweep(root, "sA", apply=True)
+        self.assertFalse(ok.exists())
+        self.assertEqual(learn.command_head("python3 deploy.py user-123"), "python3 deploy.py")
+        self.assertEqual(learn.command_head("python -B hooks/shims/cli_gate.py pre-pr"), "python cli_gate.py")
+        history = {"reviews": [
+            {"author": {"login": "bot"}, "state": "APPROVED", "submittedAt": "2026-01-01T00:00:00Z",
+             "body": "**0 blocking** (blocker/major) · 2 non-blocking"},
+            {"author": {"login": "bot"}, "state": "APPROVED", "submittedAt": "2026-01-02T00:00:00Z",
+             "body": "**0 blocking** (blocker/major) · 0 non-blocking"}]}
+        self.assertFalse(learn.approvals_with_findings(history))
+        history["reviews"].reverse()
+        self.assertFalse(learn.approvals_with_findings(history), "order by submittedAt, not list position")
+        later_dirty = {"reviews": [dict(history["reviews"][1], submittedAt="2026-01-03T00:00:00Z")] + history["reviews"]}
+        self.assertTrue(learn.approvals_with_findings(later_dirty))
+        two = {"reviews": [dict(history["reviews"][0], author={"login": "other"}, body="**1 blocking** (blocker/major) · 0 non-blocking"),
+                           history["reviews"][0]]}
+        self.assertTrue(learn.approvals_with_findings(two), "another reviewer's current dirty approval still counts")
+        s = self.tmp / "s.json"
+        s.write_text("{}", encoding="utf-8")
+        win = "C:" + "\\\\".join(["", "tools", "pawstack", "hooks", "shims", "pawlearn.py"])
+        wiring.apply(s, wiring.fragment("claude-code", "python", win, learn=True, housekeep=False))
+        self.assertEqual(wiring.unwire(s)["removed"], 4)
+        self.assertEqual(json.loads(s.read_text(encoding="utf-8")), {})
+
 
 if __name__ == "__main__":
     unittest.main()

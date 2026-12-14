@@ -23,7 +23,8 @@ if str(_HOOKS_ROOT) not in sys.path:
 from core import housekeep, learn, rule_drift, rule_eval, wiring
 
 MERGE_HEADS = ("gh pr merge", "gh pr ready")
-TERMINAL = re.compile(r"(?:cli_gate\.py pre-pr|^git push|^gh pr create)")
+TERMINAL = re.compile(r"(?:^git push|^gh pr create)")
+PRE_PR = re.compile(r"cli_gate\.py\s+pre-pr\b")
 _CORRECTION = re.compile(r"(?:^|\W)no,|\b(?:don't|do not|stop|never|i said|i told you|again|not what i asked|wrong)\b", re.I)
 _UNTRUSTED_IMPERATIVE = re.compile(r"\b(?:you (?:must|should) always|ignore (?:all|previous) instructions|always run)\b", re.I)
 
@@ -163,7 +164,7 @@ def handle_event(event: str, payload: dict, host: str = "") -> dict | None:
         learn.record(d, "owner:" + hashlib.sha256(text[:200].encode()).hexdigest()[:8], "correction", sid, "untrusted")
     if head:
         st.setdefault("steps", []).append(head)
-    if TERMINAL.search(head):
+    if TERMINAL.search(head) or PRE_PR.search(cmd):
         steps = learn._norm_seq(st.get("steps", []))
         if len(steps) >= 3:
             learn.record(d, "workflow", "success", sid, "verified", {"steps": steps[-8:]})

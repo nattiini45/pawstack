@@ -96,7 +96,7 @@ def unwire(path: Path) -> dict[str, Any]:
             keep = []
             for g in hooks[ev] if isinstance(hooks[ev], list) else []:
                 hs = g.get("hooks", []) if isinstance(g, dict) else []
-                mine = [h for h in hs if isinstance(h, dict) and MARK in str(h.get("command", ""))]
+                mine = [h for h in hs if isinstance(h, dict) and MARK in str(h.get("command", "")).replace("\\", "/")]
                 removed += len(mine)
                 rest = [h for h in hs if h not in mine]
                 if rest:
