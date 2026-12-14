@@ -229,7 +229,8 @@ def merge_toolkits(
                     raise ValueError(f"source {kit.name}: skill {skill!r} collides with {owner[skill] or 'pawstack'}")
                 owner[skill] = kit.name
                 skill_dirs[skill] = kit.skill_file(skill).parent
-        merged["manual_only"].extend(s for s in kit.manual_only if s not in merged["manual_only"])
+                if skill in kit.manual_only and skill not in merged["manual_only"]:
+                    merged["manual_only"].append(skill)
     return merged, skill_dirs
 
 
@@ -597,10 +598,10 @@ def build_host_bundle(
     """Compile a single harness bundle in memory as {relative_posix_path: utf8_lf_bytes}."""
     packs_data, _ = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=[])
     selected_packs = select_packs(packs_data, pack_arg, host=host)
-    _, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=selected_packs)
+    selected_data, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=selected_packs)
     toolkits = contributing_toolkits(toolkits or [], selected_packs)
     selected_skills = resolve_pack_skills(packs_data, pack_arg, host=host)
-    manual_only_set = set(packs_data.get("manual_only", []))
+    manual_only_set = set(selected_data.get("manual_only", []))
     manifest, quirks_raw = load_adapter(root, host)
     tokens = effective_tokens(manifest, install_root)
     paths = manifest["paths"]

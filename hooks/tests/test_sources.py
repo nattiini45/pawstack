@@ -106,6 +106,38 @@ class ExternalPackSourceTests(unittest.TestCase):
                 self.assertNotIn("sources", json.loads(plain["build-manifest.json"]))
                 self.assertEqual(plain, paw_build.build_host_bundle(ROOT, host, "core", toolkits=kits))
 
+    def test_unselected_manual_only_does_not_flip_repo_skill(self) -> None:
+        kit = write_toolkit(self.tmp / "kit", ["fixture-entry"])
+        manifest = json.loads((kit / "pawstack-pack.json").read_text(encoding="utf-8"))
+        manifest["packs"]["legacy"] = {"skills": ["pickup"]}
+        manifest["manual_only"] = ["pickup"]
+        (kit / "pawstack-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (kit / "skills" / "pickup").mkdir()
+        (kit / "skills" / "pickup" / "SKILL.md").write_text(SKILL.format(name="pickup"), encoding="utf-8")
+        kits = self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"path": str(kit)}}))
+        for host in ("claude-code", "workbuddy"):
+            with self.subTest(host=host):
+                self.assertEqual(
+                    paw_build.build_host_bundle(ROOT, host, "core"),
+                    paw_build.build_host_bundle(ROOT, host, "core", toolkits=kits),
+                )
+
+    def test_ssh_urls_without_password_keep_git_errors(self) -> None:
+        for url in ("git@host.invalid:team/x.git", "ssh://git@host.invalid/team/x.git"):
+            with self.subTest(url=url):
+                self.assertEqual(
+                    paw_sources._git_error_text("fatal: Could not read from remote repository.\n", url),
+                    "fatal: Could not read from remote repository.",
+                )
+
+    def test_sources_file_scalar_named_by_json_type(self) -> None:
+        f = self.tmp / "s.json"
+        for raw, kind in (("null", "null"), ('"x"', "string"), ("5", "number"), ("true", "boolean"), ("[]", "array")):
+            with self.subTest(raw=raw):
+                f.write_text(raw, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, f"top level is a JSON {kind};"):
+                    paw_sources.load_sources(f)
+
     def test_source_named_pawstack_cannot_replace_repo_skills(self) -> None:
         write_toolkit(self.tmp / "kit", ["pickup"])
         f = write_sources(self.tmp / "s.json", {"pawstack": {"path": str(self.tmp / "kit")}})
