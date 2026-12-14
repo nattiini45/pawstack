@@ -3,9 +3,9 @@
 Public repo: everything committed, pushed or written in a PR is published. No personal names, device names, home paths, internal hosts or IPs, private repo URLs or session ids.
 
 ## Layout
-- Canonical source: `core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`. Edit these only.
+- Source: `core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `scripts/`, `packs.json`. Keep `README.md`, `CHANGELOG.md` (one line under `## Unreleased`) and the enforcer row in `core/rules-table.md` in sync with what you change.
 - `dist/` is generated and gitignored. Never edit it; rebuild.
-- A skill is `skills/<name>/SKILL.md` plus its entry in `packs.json`. Adding one changes the all-pack counts in `README.md` and in `hooks/tests/test_hooks.py`.
+- A skill is `skills/<name>/SKILL.md` plus its entry in `packs.json`. Adding one changes the totals, pack lists and per-host install comments in `README.md`. A skill that reaches non-Hermes hosts also changes the two all-pack count assertions in `hooks/tests/test_hooks.py`; a Core skill also changes the `Core (12)` label in `scripts/check_budgets.py`.
 - A harness is `adapters/<id>/manifest.json` plus `quirks.md`; scripts discover it, so `scripts/` needs no edit.
 
 ## Commands (Python 3.10+, stdlib only)
@@ -16,6 +16,6 @@ Public repo: everything committed, pushed or written in a PR is published. No pe
 - Before a PR: `python -B hooks/shims/cli_gate.py pre-pr`
 
 ## Invariants
-- Every new hook or bug fix gets a regression test in `hooks/tests/test_hooks.py`, shown failing before the fix.
+- Every new hook, script or bug fix gets a regression test under `hooks/tests/` (`test_hooks.py`, or `test_sources.py` for pack sources), shown failing before the fix.
 - Always-on text is budgeted. Prefer a hook, a check or an on-demand skill over a new always-on line, and report the bytes a change adds.
 - A change to core rules, skills, hooks or the installer names the adapters it covers and the ones it does not.
