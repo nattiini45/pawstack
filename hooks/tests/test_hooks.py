@@ -3973,6 +3973,26 @@ class TestGameSkillHelpers(unittest.TestCase):
                           "--expect-identical", "--threshold", "2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_lookdev_compare_rejects_invalid_overrides_before_comparing(self) -> None:
+        black, white = self.tmp / "black.png", self.tmp / "white.png"
+        _write_png(black, 16, 16, lambda x, y: (0, 0, 0))
+        _write_png(white, 16, 16, lambda x, y: (255, 255, 255))
+        args = ("compare", "--before", str(black), "--after", str(white), "--expect-identical")
+        for flag, values in (("--threshold", ("-1", "256")), ("--tolerance", ("-0.1", "101", "nan", "inf", "-inf"))):
+            for value in values:
+                with self.subTest(flag=flag, value=value):
+                    r = self.run_tool("game-lookdev", "lookdev_check.py", *args, f"{flag}={value}")
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn(flag, r.stderr)
+                    self.assertNotIn("pixels changed", r.stdout)
+        for opts, expected in (((), 1), (("--threshold", "0"), 1), (("--threshold", "254"), 1),
+                               (("--threshold", "255"), 0), (("--tolerance", "0"), 1),
+                               (("--tolerance", "99.9"), 1), (("--tolerance", "100"), 0)):
+            with self.subTest(opts=opts):
+                r = self.run_tool("game-lookdev", "lookdev_check.py", *args, *opts)
+                self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
+                self.assertIn("pixels changed", r.stdout)
+
     def test_lookdev_exact_compare_preserves_low_bits_before_display_quantization(self) -> None:
         import struct
         import zlib

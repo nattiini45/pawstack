@@ -280,6 +280,10 @@ def cmd_stats(args) -> int:
 def cmd_compare(args) -> int:
     if args.threshold is None:
         args.threshold = 0 if args.expect_identical else 2
+    if not 0 <= args.threshold <= 255:
+        raise InputError("--threshold must be between 0 and 255")
+    if not 0 <= args.tolerance <= 100:
+        raise InputError("--tolerance must be a finite percentage between 0 and 100")
     exact = args.expect_identical and args.threshold == 0
     eb, ea = (array("I"), array("I")) if exact else (None, None)
     wb, hb, rb = read_png_rgb(Path(args.before), eb)
@@ -487,7 +491,7 @@ def main(argv=None) -> int:
     c.add_argument("--json-out", help="Write the full diagnostics as JSON")
     c.add_argument("--strict", action="store_true", help="Exit 1 on any regression warning")
     c.add_argument("--expect-identical", action="store_true", help="Kill-switch check: exit 1 if more than --tolerance %% changed")
-    c.add_argument("--tolerance", type=float, default=0.0, help="Allowed changed-pixel %% with --expect-identical")
+    c.add_argument("--tolerance", type=float, default=0.0, help="Allowed changed-pixel %% with --expect-identical (0..100)")
     q = sub.add_parser("squint", help="Greyscale thumbnail and value-hierarchy numbers")
     q.add_argument("image")
     q.add_argument("--out", required=True, help="Thumbnail PNG path")
