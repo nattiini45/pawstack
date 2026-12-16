@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B -c \"import os,runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','shims','codex_session_start.py'),run_name='__main__')\"",
+            "commandWindows": "python -B -c \"import os,runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','shims','codex_session_start.py'),run_name='__main__')\"",
+            "timeout": 10,
+            "additionalContextLimit": 4500
+          }
+        ]
+      }
+    ]
+  }
+}

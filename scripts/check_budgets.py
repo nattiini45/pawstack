@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
-import build as paw_build
-import build_devin_plugin as devin
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build as paw_build  # noqa: E402
 
 ALWAYS_ON_TARGET_B = 7_500
 ALWAYS_ON_HARD_B = 10_240
@@ -40,15 +41,29 @@ def extract_frontmatter_and_body(raw_bytes: bytes) -> tuple[bytes, bytes, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description="Check pawstack compiled bundle budgets across every configured harness.")
     parser.add_argument("--root", default=None, help="Repository root (default: parent of scripts/)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report instead of Markdown")
+    parser.add_argument("--sources", default=None, help="Also check skills from a private external pack sources file")
+    parser.add_argument("--sources-cache", default=None, help="Cache dir for fetched git sources")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
     harness_ids = paw_build.discover_harness_ids(root)
-    has_devin_plugin = (root / devin.ADAPTER).is_dir()
-    packs_data = paw_build.load_packs(root)
+    toolkits = None
+    if args.sources:
+        import sources as paw_sources
+
+        toolkits = paw_sources.resolve_all(Path(args.sources), Path(args.sources_cache) if args.sources_cache else None)
+    packs_data, skill_dirs = paw_build.merge_toolkits(root, paw_build.load_packs(root), toolkits or [])
     core_skills = set(packs_data["packs"]["core"]["skills"])
     all_skills = paw_build.resolve_pack_skills(packs_data, "all")
 
@@ -74,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Check raw skill descriptions & leads directly from canonical source
     for skill in all_skills:
-        src = root / "skills" / skill / "SKILL.md"
+        src = skill_dirs.get(skill, root / "skills" / skill) / "SKILL.md"
         fields, _, _ = paw_build.parse_frontmatter(paw_build.read_utf8(src), f"skills/{skill}/SKILL.md")
         desc = str(fields.get("description", "")).strip()
         lead = paw_build.description_lead(desc)
@@ -88,28 +103,19 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     host_rows: list[dict] = []
-    hosts = (*harness_ids, "devin") if has_devin_plugin else harness_ids
-    for host in hosts:
-        if host == "devin":
-            lead_limit = None
-            host_skills = devin.core_skills(root)
-            bundle = devin.render_plugin(root)
-            rules_rel = devin.RULE
-            skills_subdir = devin.SKILLS
-            errors.extend(devin.check_plugin(root, bundle))
-        else:
-            manifest, _ = paw_build.load_adapter(root, host)
-            lead_limit = manifest["frontmatter"].get("description_lead_limit")
-            host_skills = paw_build.resolve_pack_skills(packs_data, "all", host=host)
-            bundle = paw_build.build_host_bundle(root, host, "all")
-            rules_rel = manifest["paths"]["rules_file"]
-            skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
+    for host in harness_ids:
+        manifest, _ = paw_build.load_adapter(root, host)
+        lead_limit = manifest["frontmatter"].get("description_lead_limit")
+        host_skills = paw_build.resolve_pack_skills(packs_data, "all", host=host)
+        bundle = paw_build.build_host_bundle(root, host, "all", toolkits=toolkits)
+        rules_rel = manifest["paths"]["rules_file"]
         always_on_b = len(bundle[rules_rel])
         if always_on_b > ALWAYS_ON_HARD_B:
             errors.append(f"[{host}] compiled always-on ({rules_rel}) = {always_on_b} B > {ALWAYS_ON_HARD_B} B hard cap")
         elif always_on_b > ALWAYS_ON_TARGET_B:
             warnings.append(f"[{host}] compiled always-on ({rules_rel}) = {always_on_b} B > {ALWAYS_ON_TARGET_B} B target")
 
+        skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
         core_fm_b = 0
         all_fm_b = 0
         max_body_b = 0

@@ -8,11 +8,22 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .shell_parse import default_branch, git_run, run_cmd
-from .state import sanitize_session_id, state_root
+from .state import load_state, sanitize_session_id, state_root, update_state
 from .types import Verdict, allow, warn
 
 RULE_BUDGET_WARN_BYTES = 20_000
 RULE_BUDGET_CAP_BYTES = 24_000
+SESSION_START_LINE = "Don't settle for functional when exceptional is an option."
+
+
+def session_start_line(session_id: str | None, state_dir: str | Path | None = None) -> str:
+    """Return the session-start line once per session id; without an id every call is a new session."""
+    if not session_id or session_id == "unknown":
+        return SESSION_START_LINE
+    if load_state(session_id, namespace="session-start", base_dir=state_dir).get("injected"):
+        return ""
+    update_state(session_id, lambda d: d.__setitem__("injected", True), namespace="session-start", base_dir=state_dir)
+    return SESSION_START_LINE
 
 
 def scan_rule_budgets(
@@ -181,6 +192,11 @@ def build_session_context(
     rule_ids: list[str] = []
     info = repo_info if repo_info is not None else collect_repo_info(cwd or os.getcwd())
     plat = platform or ("win32" if os.name == "nt" else "posix")
+
+    first_line = session_start_line(session_id, state_dir=state_dir)
+    if first_line:
+        rule_ids.append("E29:session-start-line")
+        lines.append(first_line)
 
     if info.get("repo"):
         rule_ids.append("E22:session-base")

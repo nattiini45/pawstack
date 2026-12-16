@@ -1,0 +1,7 @@
+{
+  "name": "pawstack",
+  "version": "0.1.0",
+  "description": "Pawstack working rules and on-demand engineering playbooks for Codex.",
+  "skills": "./skills",
+  "hooks": "./hooks/hooks.json"
+}

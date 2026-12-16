@@ -10,7 +10,7 @@ pack: core
 3. Preflight each role: it exists in the host's roster, its model resolves, its reasoning level and tools fit, a concurrency slot is free. Spawn with {{TOOL:spawn}}, set model and effort explicitly, read them back. Fresh subagents by default; never inherit the lead's execution turn into children.
 4. Every brief follows `the-brief`: line one is `Read {{PATH:worker}} before anything else.`, then scope, a done check that can fail, a turn or time budget, and the report contract (`VERDICT:` first, under 150 words, full report in a file). Reviewers and verifiers are read-only. Lint the launch for literal placeholders.
 5. Canary one worker, then fan out. Checkpoint each finished task to JSON keyed by task.
-6. Background workers never fire interactive approval prompts. They write and syntax-check one fail-fast script; the lead runs it once.
+6. Background workers never fire interactive approval prompts. Before fanning out on sandboxed hosts, the lead pre-fetches any required remote/PR state into a read-only local snapshot once; for unsandboxed writes, workers author and syntax-check one fail-fast script and the lead runs it once.
 7. Subscribe to every callback; never end the turn without one. Steer with {{TOOL:message}}: name the instruction the steer replaces and wait for the acknowledgement.
 8. A worker that fails to start is reported. Never do its work yourself silently.
 9. Gate each result: scope diff, checks, the report read against its artifacts and git state. "Completed" with uncommitted files is not done; a turn-limit "failure" may have finished. A cut-off reply: read the report file.

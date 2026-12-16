@@ -38,7 +38,7 @@ HARNESS_IDS = discover_harness_ids()
 # Path tokens that must always match the install layout (install.default_target or
 # install.portable_root + manifest paths). build.py derives them at install time and
 # load_adapter() rejects manifests whose portable values drift from that layout.
-LAYOUT_TOKENS = ("PATH:worker", "PATH:quirks", "PATH:skills", "PATH:rules", "PRE_PR_GATE")
+LAYOUT_TOKENS = ("PATH:worker", "PATH:quirks", "PATH:skills", "PATH:rules", "PRE_PR_GATE", "UPSTREAM_REFS")
 ADAPTER_PLACEHOLDER_RE = re.compile(r"@[A-Z][A-Z_]*@")
 
 CANONICAL_TOKENS = frozenset({
@@ -57,6 +57,7 @@ CANONICAL_TOKENS = frozenset({
     "PATH:skills",
     "PATH:rules",
     "PRE_PR_GATE",
+    "UPSTREAM_REFS",
     "CAPABILITY:safety_banner",
     "CAPABILITY:hook_runtime",
 })
@@ -208,7 +209,46 @@ def load_packs(root: Path) -> dict[str, Any]:
     return json.loads(read_utf8(root / "packs.json"))
 
 
+def merge_toolkits(
+    root: Path, packs_data: dict[str, Any], toolkits: list[Any], selected_packs: list[str] | None = None
+) -> tuple[dict[str, Any], dict[str, Path]]:
+    """Add external toolkit packs as `<source>:<pack>`; return merged packs and each selected skill's source dir.
+
+    Collisions are checked only for toolkit packs in `selected_packs` (all packs when None).
+    """
+    merged = {**packs_data, "packs": dict(packs_data["packs"]), "manual_only": list(packs_data.get("manual_only", []))}
+    skill_dirs: dict[str, Path] = {}
+    owner: dict[str, str | None] = {p.parent.name: None for p in (root / "skills").glob("*/SKILL.md")}
+    for kit in toolkits:
+        for pack, info in kit.packs.items():
+            key = f"{kit.name}:{pack}"
+            merged["packs"][key] = {**info, "default": False}
+            if selected_packs is not None and key not in selected_packs:
+                continue
+            for skill in info["skills"]:
+                if skill in owner and owner[skill] != kit.name:
+                    raise ValueError(f"source {kit.name}: skill {skill!r} collides with {owner[skill] or 'pawstack'}")
+                owner[skill] = kit.name
+                skill_dirs[skill] = kit.skill_file(skill).parent
+                if skill in kit.manual_only and skill not in merged["manual_only"]:
+                    merged["manual_only"].append(skill)
+    return merged, skill_dirs
+
+
+def contributing_toolkits(toolkits: list[Any], selected_packs: list[str]) -> list[Any]:
+    return [kit for kit in toolkits if any(f"{kit.name}:{pack}" in selected_packs for pack in kit.packs)]
+
+
 def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
+    skills: list[str] = []
+    for p in select_packs(packs_data, pack_arg, host):
+        for s in packs_data["packs"][p]["skills"]:
+            if s not in skills:
+                skills.append(s)
+    return skills
+
+
+def select_packs(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
     packs_map = packs_data["packs"]
     if pack_arg == "all":
         selected_packs = [
@@ -226,12 +266,7 @@ def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | N
                 raise ValueError(
                     f"Pack {p!r} is restricted to hosts {allowed_hosts}; cannot build for host {host!r}"
                 )
-    skills: list[str] = []
-    for p in selected_packs:
-        for s in packs_map[p]["skills"]:
-            if s not in skills:
-                skills.append(s)
-    return skills
+    return selected_packs
 
 
 def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> dict[str, str]:
@@ -243,6 +278,7 @@ def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> d
         "PATH:skills": f"{root_str}/{paths['skills_subdir']}",
         "PATH:rules": f"{root_str}/{paths['rules_file']}",
         "PRE_PR_GATE": f'{python_cmd} -B "{root_str}/hooks/shims/cli_gate.py" pre-pr',
+        "UPSTREAM_REFS": f'{python_cmd} -B "{root_str}/scripts/upstream_refs.py"',
     }
     for key in manifest.get("install", {}).get("descriptive_tokens", []):
         out.pop(key, None)
@@ -265,6 +301,8 @@ def load_adapter(root: Path, host: str) -> tuple[dict[str, Any], str]:
     inst = manifest.get("install")
     if not isinstance(inst, dict) or not inst.get("default_target") or inst.get("python") not in ("python", "python3"):
         raise ValueError(f"{label}: 'install' needs 'default_target' and 'python' ('python' or 'python3')")
+    if manifest.get("session_start") not in ("hook", "rules"):
+        raise ValueError(f"{label}: 'session_start' must be 'hook' (a session-start hook injects core/session-start.md) or 'rules'")
     portable_root = str(inst.get("portable_root") or inst["default_target"])
     for key, expected in layout_tokens(manifest, portable_root, inst["python"]).items():
         if manifest["tokens"].get(key) != expected:
@@ -511,6 +549,9 @@ def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills
         if hooks_cfg:
             body["hooks"] = [hooks_cfg]
         out[spec["file"]] = (json.dumps(body, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if manifest.get("bundle_notices"):
+        for notice in ("LICENSE", "THIRD_PARTY.md"):
+            out[notice] = (root / notice).read_bytes()
     adapter_dir = root / "adapters" / manifest["id"]
     for src_rel, dest_rel in sorted((manifest.get("bundle_assets") or {}).items()):
         out[dest_rel] = (adapter_dir / src_rel).read_bytes()
@@ -559,11 +600,15 @@ def build_host_bundle(
     host: str,
     pack_arg: str,
     install_root: Path | None = None,
+    toolkits: list[Any] | None = None,
 ) -> dict[str, bytes]:
     """Compile a single harness bundle in memory as {relative_posix_path: utf8_lf_bytes}."""
-    packs_data = load_packs(root)
+    packs_data, _ = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=[])
+    selected_packs = select_packs(packs_data, pack_arg, host=host)
+    selected_data, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=selected_packs)
+    toolkits = contributing_toolkits(toolkits or [], selected_packs)
     selected_skills = resolve_pack_skills(packs_data, pack_arg, host=host)
-    manual_only_set = set(packs_data.get("manual_only", []))
+    manual_only_set = set(selected_data.get("manual_only", []))
     manifest, quirks_raw = load_adapter(root, host)
     tokens = effective_tokens(manifest, install_root)
     paths = manifest["paths"]
@@ -578,6 +623,8 @@ def build_host_bundle(
             contract_names.append(p.name)
 
     sections: list[str] = []
+    if manifest["session_start"] == "rules":
+        sections.append(read_utf8(root / "core" / "session-start.md").strip())
     for name in contract_names:
         raw = read_utf8(contracts_dir / name).strip()
         sections.append(resolve_tokens(raw, tokens, f"{host}:core/contracts/{name}"))
@@ -615,7 +662,7 @@ def build_host_bundle(
     # 3. Skills
     skills_subdir = paths["skills_subdir"].strip("/")
     for skill in selected_skills:
-        src = root / "skills" / skill / "SKILL.md"
+        src = skill_dirs.get(skill, root / "skills" / skill) / "SKILL.md"
         if not src.is_file():
             raise FileNotFoundError(f"Missing canonical skill file: {src}")
         raw = read_utf8(src)
@@ -627,6 +674,8 @@ def build_host_bundle(
         banner = f"<!-- AUTO-GENERATED from skills/{skill}/SKILL.md — do not edit directly -->\n"
         compiled_skill = fm_out + banner + body_resolved.rstrip("\n") + "\n"
         files[f"{skills_subdir}/{skill}/SKILL.md"] = compiled_skill.encode("utf-8")
+        if skill in manual_only_set and manifest["frontmatter"].get("manual_only_policy") == "codex":
+            files[f"{skills_subdir}/{skill}/agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 
     # 4. Hooks runtime bundle (excluding tests and bytecode)
     hooks_dir = root / "hooks"
@@ -642,7 +691,7 @@ def build_host_bundle(
             files[f"hooks/{rel}"] = data
 
     # 4b. Runtime helper scripts (keeps installed bundles self-contained for cli_gate/skills)
-    for helper_name in ("gate_diff.py", "worktree_audit.py", "decision_log.py"):
+    for helper_name in ("gate_diff.py", "worktree_audit.py", "decision_log.py", "upstream_refs.py"):
         helper_src = root / "scripts" / helper_name
         if helper_src.is_file():
             files[f"scripts/{helper_name}"] = normalize_lf(helper_src.read_text(encoding="utf-8-sig")).encode("utf-8")
@@ -666,6 +715,8 @@ def build_host_bundle(
             for rel, content in sorted(files.items())
         },
     }
+    if toolkits:
+        manifest_summary["sources"] = {kit.name: kit.ledger_entry() for kit in toolkits}
     files["build-manifest.json"] = (json.dumps(manifest_summary, indent=2) + "\n").encode("utf-8")
     return files
 
@@ -714,6 +765,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", default=None, help="Source repository root (default: parent of scripts/)")
     parser.add_argument("--install-root", default=None, help="Optional absolute install path for concrete hook/file bindings")
     parser.add_argument("--check", action="store_true", help="Verify existing output matches compiled bytes without writing")
+    parser.add_argument("--sources", default=None, help="Private external pack sources file (see scripts/sources.py)")
+    parser.add_argument("--sources-cache", default=None, help="Cache dir for fetched git sources")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
@@ -731,6 +784,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: unknown --host {args.host!r}. Valid: {', '.join(harness_ids)}, all", file=sys.stderr)
         return 2
 
+    toolkits = None
+    if args.sources:
+        import sources as paw_sources
+
+        try:
+            toolkits = paw_sources.resolve_all(Path(args.sources), Path(args.sources_cache) if args.sources_cache else None)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
     all_issues: list[str] = []
     for host in hosts:
         dest = out_base / host
@@ -744,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 pack_for_host = "core"
         try:
-            bundle = build_host_bundle(root, host, pack_for_host, install_root=install_root)
+            bundle = build_host_bundle(root, host, pack_for_host, install_root=install_root, toolkits=toolkits)
         except Exception as exc:
             print(f"ERROR [{host}]: {exc}", file=sys.stderr)
             return 1

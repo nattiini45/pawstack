@@ -26,7 +26,7 @@ from shims.common_io import emit_json, parse_json_safe, read_stdin_bounded, run_
 _SHELL_TOOLS = frozenset({"run_command", "Bash", "PowerShell"})
 _WRITE_TOOLS = frozenset({"write_file", "edit_file", "Write", "Edit", "MultiEdit"})
 _FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "Read", "Write", "Edit", "MultiEdit"})
-_AGENT_TOOLS = frozenset({"invoke_subagent", "run_workflow", "Agent", "Workflow"})
+_AGENT_TOOLS = frozenset({"swarm", "invoke_subagent", "run_workflow", "Agent", "Workflow"})
 
 
 def _infer_event(payload: dict[str, Any], event_arg: str) -> str:
@@ -78,6 +78,7 @@ def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, d
                 cwd=hi.cwd,
                 session_id=hi.session_id,
                 fanout_limit=int(os.environ.get("PAWSTACK_FANOUT_LIMIT") or 10),
+                config_dir=_HOOKS_ROOT.parent,
                 platform=hi.platform,
             )
             verdicts.append(check_agent_spawn(hi.tool_name, hi.tool_input, agent_ctx))
