@@ -798,8 +798,25 @@ def check_repo_files(root: Path, host: str, files: dict[str, bytes]) -> list[str
     return issues
 
 
+def _refuse_symlinks(root: Path, rel: str) -> None:
+    path = root
+    for part in Path(rel).parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError(f"refusing to write through symlink: {path.relative_to(root).as_posix()}")
+
+
 def write_repo_files(root: Path, host: str, files: dict[str, bytes]) -> None:
-    for d in repo_file_dirs(root, host):
+    dirs = repo_file_dirs(root, host)
+    for rel in [*files, *dirs]:
+        _refuse_symlinks(root, rel)
+    for d in dirs:
+        base = root / d
+        if base.is_dir():
+            for p in base.rglob("*"):
+                if p.is_symlink():
+                    raise ValueError(f"refusing to write through symlink: {p.relative_to(root).as_posix()}")
+    for d in dirs:
         write_bundle(root / d, {rel[len(d):]: data for rel, data in files.items() if rel.startswith(d)})
     for rel, data in sorted(files.items()):
         target = root / rel
@@ -872,7 +889,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.check:
                 all_issues.extend(check_repo_files(root, host, repo_files))
             elif args.write_repo_files:
-                write_repo_files(root, host, repo_files)
+                try:
+                    write_repo_files(root, host, repo_files)
+                except ValueError as exc:
+                    print(f"ERROR [{host}]: {exc}", file=sys.stderr)
+                    return 1
                 print(f"wrote {host:12s}: {len(repo_files)} committed repo files")
 
         if args.check:

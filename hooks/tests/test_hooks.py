@@ -1477,6 +1477,30 @@ class DevinRepoPluginTests(unittest.TestCase):
             self.assertFalse((root / "adapters" / "devin" / "skills" / "stray").exists())
             self.assertEqual(self._build(root, "--check").returncode, 0)
 
+    def test_write_repo_files_refuses_symlinks_out_of_the_checkout(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("no symlink support")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            victim = outside / "SKILL.md"
+            victim.write_text("keep\n", encoding="utf-8")
+            pickup = root / "adapters" / "devin" / "skills" / "pickup"
+            shutil.rmtree(pickup)
+            try:
+                os.symlink(outside, pickup, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlink not permitted")
+            rule = root / "rules" / "pawstack-core.md"
+            rule.unlink()
+            os.symlink(victim, rule)
+            r = self._build(root, "--write-repo-files")
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("symlink", r.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+            self.assertEqual(sorted(p.name for p in outside.iterdir()), ["SKILL.md"])
+
     def test_check_with_external_sources_still_reports_stale_committed_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._copy(Path(tmp) / "repo")
