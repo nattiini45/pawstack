@@ -1421,6 +1421,63 @@ class CodexAdapterBuildTests(unittest.TestCase):
             self.assertEqual(no_rules.stdout, "")
 
 
+class DevinRepoPluginTests(unittest.TestCase):
+    """Devin installs from the repository: build.py renders the committed plugin files and --check catches drift."""
+
+    REPO = _HOOKS_ROOT.parent
+    TRACKED = (".devin-plugin", "rules", "adapters", "core", "skills", "hooks", "scripts", "templates", "packs.json", "LICENSE", "THIRD_PARTY.md")
+
+    def _copy(self, dest: Path) -> Path:
+        for name in self.TRACKED:
+            src = self.REPO / name
+            if src.is_dir():
+                shutil.copytree(src, dest / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            elif src.exists():
+                shutil.copy2(src, dest / name)
+        return dest
+
+    def _build(self, root: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+        return _run_py(self.REPO / "scripts" / "build.py",
+                       ["--root", str(root), "--host", "devin", "--pack", "core", "--out", str(root / "dist"), *extra],
+                       cwd=str(root))
+
+    def test_committed_plugin_matches_the_compiler(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp))
+            self.assertEqual(self._build(root).returncode, 0)
+            ok = self._build(root, "--check")
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            manifest = json.loads((root / ".devin-plugin" / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["skills"], "adapters/devin/skills")
+            skills = sorted(p.parent.name for p in (root / "adapters" / "devin" / "skills").glob("*/SKILL.md"))
+            self.assertEqual(len(skills), 12)
+            rule = (root / "rules" / "pawstack-core.md").read_text(encoding="utf-8")
+            self.assertTrue(rule.startswith("---\ntrigger: always_on\n---\n<!-- PAWSTACK:START -->\n"
+                                            "Don't settle for functional when exceptional is an option.\n"), rule[:200])
+            guard = (root / "adapters" / "devin" / "skills" / "safety-guard" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("triggers:", guard.split("---")[1])
+            self.assertNotIn("pack:", guard.split("---")[1])
+            self.assertNotIn("triggers:", (root / "adapters" / "devin" / "skills" / "pickup" / "SKILL.md").read_text(encoding="utf-8").split("---")[1])
+
+    def test_check_reports_stale_missing_and_extra_committed_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp))
+            self.assertEqual(self._build(root).returncode, 0)
+            skill = root / "adapters" / "devin" / "skills" / "pickup" / "SKILL.md"
+            skill.write_text(skill.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
+            (root / "rules" / "pawstack-core.md").unlink()
+            (root / "adapters" / "devin" / "skills" / "stray").mkdir()
+            (root / "adapters" / "devin" / "skills" / "stray" / "SKILL.md").write_text("x\n", encoding="utf-8")
+            bad = self._build(root, "--check")
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("STALE: adapters/devin/skills/pickup/SKILL.md", bad.stderr)
+            self.assertIn("MISSING: rules/pawstack-core.md", bad.stderr)
+            self.assertIn("EXTRA: adapters/devin/skills/stray/SKILL.md", bad.stderr)
+            self.assertEqual(self._build(root, "--write-repo-files").returncode, 0)
+            self.assertFalse((root / "adapters" / "devin" / "skills" / "stray").exists())
+            self.assertEqual(self._build(root, "--check").returncode, 0)
+
+
 class HarkAdapterBuildTests(unittest.TestCase):
     """Hark adapter: always-on core -> one project skill, playbooks -> custom skills (<= 160-char descriptions)."""
 
@@ -3150,7 +3207,7 @@ class TestSessionStartLine(unittest.TestCase):
         "antigravity": "antigravity.py",
         "codex": "codex_session_start.py",
     }
-    RULES_HOSTS = ("capy", "hark", "qoder", "zcode")
+    RULES_HOSTS = ("capy", "devin", "hark", "qoder", "zcode")
 
     @classmethod
     def setUpClass(cls) -> None:

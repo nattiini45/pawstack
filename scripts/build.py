@@ -757,6 +757,56 @@ def check_bundle(dest: Path, files: dict[str, bytes], host: str) -> list[str]:
     return issues
 
 
+def render_repo_files(root: Path, host: str) -> dict[str, bytes] | None:
+    """Files a host installs straight from this repository (manifest `repo_files`), keyed by repo-relative path."""
+    manifest, _ = load_adapter(root, host)
+    spec = manifest.get("repo_files")
+    if not spec:
+        return None
+    bundle = build_host_bundle(root, host, spec.get("pack", "core"))
+    preamble = spec.get("preamble", {})
+    out: dict[str, bytes] = {}
+    for src, dest in spec["map"].items():
+        if src.endswith("/"):
+            for rel in sorted(r for r in bundle if r.startswith(src)):
+                out[dest + rel[len(src):]] = bundle[rel]
+        else:
+            out[dest] = preamble.get(src, "").encode("utf-8") + bundle[src]
+    return out
+
+
+def repo_file_dirs(root: Path, host: str) -> list[str]:
+    manifest, _ = load_adapter(root, host)
+    return [dest for src, dest in manifest.get("repo_files", {}).get("map", {}).items() if src.endswith("/")]
+
+
+def check_repo_files(root: Path, host: str, files: dict[str, bytes]) -> list[str]:
+    issues: list[str] = []
+    for rel, data in sorted(files.items()):
+        path = root / rel
+        if not path.is_file():
+            issues.append(f"[{host}] MISSING: {rel}")
+        elif path.read_bytes() != data:
+            issues.append(f"[{host}] STALE: {rel}")
+    for d in repo_file_dirs(root, host):
+        base = root / d
+        if base.is_dir():
+            for p in sorted(base.rglob("*")):
+                rel = p.relative_to(root).as_posix()
+                if p.is_file() and rel not in files:
+                    issues.append(f"[{host}] EXTRA: {rel}")
+    return issues
+
+
+def write_repo_files(root: Path, host: str, files: dict[str, bytes]) -> None:
+    for d in repo_file_dirs(root, host):
+        write_bundle(root / d, {rel[len(d):]: data for rel, data in files.items() if rel.startswith(d)})
+    for rel, data in sorted(files.items()):
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compile pawstack canonical source into per-harness bundles.")
     parser.add_argument("--host", default="all", help=f"Target host ({', '.join(HARNESS_IDS)}, or all)")
@@ -765,6 +815,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", default=None, help="Source repository root (default: parent of scripts/)")
     parser.add_argument("--install-root", default=None, help="Optional absolute install path for concrete hook/file bindings")
     parser.add_argument("--check", action="store_true", help="Verify existing output matches compiled bytes without writing")
+    parser.add_argument("--write-repo-files", action="store_true", help="Also write the committed install-from-repo files a manifest declares in repo_files")
     parser.add_argument("--sources", default=None, help="Private external pack sources file (see scripts/sources.py)")
     parser.add_argument("--sources-cache", default=None, help="Cache dir for fetched git sources")
     args = parser.parse_args(argv)
@@ -811,6 +862,18 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"ERROR [{host}]: {exc}", file=sys.stderr)
             return 1
+
+        try:
+            repo_files = None if toolkits else render_repo_files(root, host)
+        except Exception as exc:
+            print(f"ERROR [{host}]: {exc}", file=sys.stderr)
+            return 1
+        if repo_files is not None:
+            if args.check:
+                all_issues.extend(check_repo_files(root, host, repo_files))
+            elif args.write_repo_files:
+                write_repo_files(root, host, repo_files)
+                print(f"wrote {host:12s}: {len(repo_files)} committed repo files")
 
         if args.check:
             issues = check_bundle(dest, bundle, host)
