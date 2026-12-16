@@ -1536,6 +1536,21 @@ class DevinRepoPluginTests(unittest.TestCase):
             self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
             self.assertEqual(self._build(root, "--check").returncode, 0)
 
+    def test_write_repo_files_ignores_planted_temp_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            victim = Path(tmp) / "outside.md"
+            victim.write_text("keep\n", encoding="utf-8")
+            rule = root / "rules" / "pawstack-core.md"
+            try:
+                os.symlink(victim, rule.with_name(rule.name + ".pawstack-tmp"))
+                os.link(victim, rule.with_name(rule.name + ".tmp"))
+            except OSError:
+                self.skipTest("links not permitted")
+            r = self._build(root, "--write-repo-files")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+
     def test_check_with_external_sources_still_reports_stale_committed_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._copy(Path(tmp) / "repo")
