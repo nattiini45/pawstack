@@ -1520,6 +1520,22 @@ class DevinRepoPluginTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     paw_build._refuse_symlinks(root, "rules/pawstack-core.md")
 
+    def test_write_repo_files_breaks_hard_links_instead_of_writing_through(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            victim = Path(tmp) / "outside.md"
+            victim.write_text("keep\n", encoding="utf-8")
+            for rel in ("rules/pawstack-core.md", "adapters/devin/skills/pickup/SKILL.md"):
+                (root / rel).unlink()
+                try:
+                    os.link(victim, root / rel)
+                except OSError:
+                    self.skipTest("hard links not permitted")
+            r = self._build(root, "--write-repo-files")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+            self.assertEqual(self._build(root, "--check").returncode, 0)
+
     def test_check_with_external_sources_still_reports_stale_committed_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._copy(Path(tmp) / "repo")

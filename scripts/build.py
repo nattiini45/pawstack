@@ -819,11 +819,19 @@ def write_repo_files(root: Path, host: str, files: dict[str, bytes]) -> None:
                 if p.is_symlink() or not p.resolve().is_relative_to(root.resolve()):
                     raise ValueError(f"refusing to write through symlink: {p.relative_to(root).as_posix()}")
     for d in dirs:
-        write_bundle(root / d, {rel[len(d):]: data for rel, data in files.items() if rel.startswith(d)})
+        base = root / d
+        if base.is_dir():
+            for existing in sorted(base.rglob("*"), reverse=True):
+                if existing.is_file() and existing.relative_to(root).as_posix() not in files:
+                    existing.unlink()
+                elif existing.is_dir() and not any(existing.iterdir()):
+                    existing.rmdir()
     for rel, data in sorted(files.items()):
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        tmp = target.with_name(target.name + ".pawstack-tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
 
 
 def main(argv: list[str] | None = None) -> int:
