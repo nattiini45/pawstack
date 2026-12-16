@@ -5,7 +5,7 @@ pack: game-and-media
 ---
 # Game headless QA
 1. Pin the engine version and verify the binary or package hash. Never silently substitute a newer engine.
-2. Respect the machine's render and GPU lock: check what else holds the GPU or the editor, take the lock before a render or capture, release it after. One heavy engine job at a time (`heavy-run`).
+2. Respect the machine's render and GPU lock: check what else holds the GPU or the editor, take the lock before a render or capture, release it after. One heavy engine job at a time (`heavy-run`, ops-and-platform pack).
 3. A headless import passes only when it exits zero, logs no bridge or script errors, and prints a positive smoke marker. Process completion alone is not a pass.
 4. Prove fixtures are non-vacuous: remove a required cache or fixture and watch the run fail, then restore it and pass.
 5. Keep one authoritative fast and full suite list and diff it against the CI arguments so exclusions cannot drift.

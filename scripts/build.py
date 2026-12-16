@@ -559,11 +559,43 @@ def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills
     return out
 
 
+def render_skill_support_files(skill_dir: Path, dest_prefix: str, tokens: dict[str, str], source_label: str) -> dict[str, bytes]:
+    """Ship NOTICE.md, Markdown references and Python helpers under the compiled skill.
+
+    Markdown resolves layout tokens like SKILL.md; other files are copied with LF endings.
+    Symlinks, files resolving outside the skill folder, and non-UTF-8 files are refused.
+    """
+    out: dict[str, bytes] = {}
+    if skill_dir.is_symlink():
+        raise ValueError(f"{source_label}: symlinks are not shipped")
+    base = skill_dir.resolve()
+    for p in sorted(skill_dir.rglob("*")):
+        path = p.relative_to(skill_dir)
+        rel = path.as_posix()
+        if p.is_symlink():
+            raise ValueError(f"{source_label}/{rel}: symlinks are not shipped")
+        if not p.is_file() or any(part.startswith(".") or part == "__pycache__" for part in path.parts):
+            continue
+        if rel != "NOTICE.md" and (path.parts[0], path.suffix) not in {("references", ".md"), ("scripts", ".py")}:
+            continue
+        if not p.resolve().is_relative_to(base):
+            raise ValueError(f"{source_label}/{rel}: resolves outside the skill folder")
+        try:
+            text = read_utf8(p)
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{source_label}/{rel}: support files must be UTF-8 text ({exc.reason})") from None
+        if p.suffix == ".md":
+            text = resolve_tokens(text, tokens, f"{source_label}/{rel}")
+        out[f"{dest_prefix}/{rel}"] = text.encode("utf-8")
+    return out
+
+
 def render_skill_export(files: dict[str, bytes], manifest: dict[str, Any], skills: list[str]) -> bytes:
     """Package the compiled bundle as skill-tool payloads (Hark `skill create`).
 
     The always-on block becomes the single project skill; each playbook becomes a custom
-    skill (name + description <= limit + markdown content without the build banner).
+    skill (name + description <= limit + markdown content without the build banner). A skill's
+    NOTICE.md is appended verbatim, since a text-only export carries no support files.
     """
     spec = manifest.get("skill_export") or {}
     paths = manifest["paths"]
@@ -578,6 +610,9 @@ def render_skill_export(files: dict[str, bytes], manifest: dict[str, Any], skill
         desc = str(fields["description"])
         if len(desc) > limit:
             raise ValueError(f"{manifest['id']}:{skill}: description is {len(desc)} chars (max {limit})")
+        notice = files.get(f"{skills_subdir}/{skill}/NOTICE.md")
+        if notice is not None:
+            body = body.rstrip("\n") + "\n\n" + notice.decode("utf-8")
         custom.append({"name": str(fields["name"]), "description": desc, "content": body})
     project = spec.get("project_skill") or {}
     payload = {
@@ -675,6 +710,8 @@ def build_host_bundle(
         banner = f"<!-- AUTO-GENERATED from skills/{skill}/SKILL.md — do not edit directly -->\n"
         compiled_skill = fm_out + banner + body_resolved.rstrip("\n") + "\n"
         files[f"{skills_subdir}/{skill}/SKILL.md"] = compiled_skill.encode("utf-8")
+        if skill not in skill_dirs:  # external toolkits contribute SKILL.md only
+            files.update(render_skill_support_files(src.parent, f"{skills_subdir}/{skill}", tokens, f"{host}:skills/{skill}"))
         if (skill in manual_only_set or bool(fields.get("manual_only", False))) and manifest["frontmatter"].get("manual_only_policy") == "codex":
             files[f"{skills_subdir}/{skill}/agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 

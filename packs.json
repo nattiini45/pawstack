@@ -91,7 +91,12 @@
       "hosts": null,
       "skills": [
         "media-qa",
-        "game-headless-qa"
+        "game-headless-qa",
+        "game-terms",
+        "game-audit",
+        "game-lookdev",
+        "turnaround-sheets",
+        "bird-rig"
       ]
     },
     "mobile-and-store": {

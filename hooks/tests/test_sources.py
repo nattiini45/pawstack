@@ -93,6 +93,16 @@ class ExternalPackSourceTests(unittest.TestCase):
                     export = json.loads(bundle[manifest["skill_export"]["file"]])
                     self.assertIn("fixture-entry", [s["name"] for s in export["custom_skills"]])
 
+    def test_toolkit_support_files_are_never_read_or_shipped(self) -> None:
+        sources_file = self.path_sources(["fixture-entry"])
+        refs = self.tmp / "kit" / "skills" / "fixture-entry" / "references"
+        refs.mkdir()
+        (refs / "notes.md").write_text("toolkit text\n", encoding="utf-8")
+        (self.tmp / "kit" / "skills" / "fixture-entry" / "run.py").write_text("print('x')\n", encoding="utf-8")
+        bundle = paw_build.build_host_bundle(ROOT, "claude-code", "fixture:main", toolkits=self.toolkits(sources_file))
+        shipped = sorted(k for k in bundle if k.startswith("skills/fixture-entry/"))
+        self.assertEqual(shipped, ["skills/fixture-entry/SKILL.md"])
+
     def test_all_pack_includes_external_packs(self) -> None:
         kits = self.toolkits(self.path_sources(["fixture-entry"]))
         bundle = paw_build.build_host_bundle(ROOT, "capy", "all", toolkits=kits)
