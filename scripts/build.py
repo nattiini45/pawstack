@@ -560,18 +560,23 @@ def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills
 
 
 def render_skill_support_files(skill_dir: Path, dest_prefix: str, tokens: dict[str, str], source_label: str) -> dict[str, bytes]:
-    """Ship the text files beside a SKILL.md (references/, scripts/, ...) under the compiled skill.
+    """Ship NOTICE.md, Markdown references and Python helpers under the compiled skill.
 
     Markdown resolves layout tokens like SKILL.md; other files are copied with LF endings.
     Symlinks, files resolving outside the skill folder, and non-UTF-8 files are refused.
     """
     out: dict[str, bytes] = {}
+    if skill_dir.is_symlink():
+        raise ValueError(f"{source_label}: symlinks are not shipped")
     base = skill_dir.resolve()
     for p in sorted(skill_dir.rglob("*")):
-        rel = p.relative_to(skill_dir).as_posix()
+        path = p.relative_to(skill_dir)
+        rel = path.as_posix()
         if p.is_symlink():
             raise ValueError(f"{source_label}/{rel}: symlinks are not shipped")
-        if not p.is_file() or rel == "SKILL.md" or "__pycache__" in p.parts or p.suffix == ".pyc":
+        if not p.is_file() or any(part.startswith(".") or part == "__pycache__" for part in path.parts):
+            continue
+        if rel != "NOTICE.md" and (path.parts[0], path.suffix) not in {("references", ".md"), ("scripts", ".py")}:
             continue
         if not p.resolve().is_relative_to(base):
             raise ValueError(f"{source_label}/{rel}: resolves outside the skill folder")

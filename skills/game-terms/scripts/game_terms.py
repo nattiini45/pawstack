@@ -81,7 +81,7 @@ def load(path: Path) -> dict:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise SystemExit(f"ERROR: cannot read glossary {path}: {exc}") from None
-    entries, symptoms, sections = [], [], {}
+    entries, overviews, symptoms, sections = [], [], [], {}
     section = None
     for lineno, line in enumerate(text.splitlines(), 1):
         if line.startswith("## "):
@@ -96,11 +96,15 @@ def load(path: Path) -> dict:
                 symptoms.append({"symptom": cells[0], "terms": [t.strip() for t in cells[1].split(";")], "tell": cells[2], "line": lineno})
             continue
         m = TERM_RE.match(line)
-        if m and section:
-            f = fields(m.group(2))
+        overview = line.startswith("*Overview:*")
+        if section and (m or overview):
+            term, body = (section, line[len("*Overview:*"):].strip()) if overview else m.groups()
+            f = fields(body)
+            if section in sections:
+                f.setdefault("next", sections[section])
             atlas_raw = f.pop("atlas", None)
-            atlas = ATLAS_RE.search(m.group(2))
-            entry = {"term": m.group(1), "section": section, "line": lineno, **f}
+            atlas = ATLAS_RE.search(body)
+            entry = {"term": term, "section": section, "line": lineno, **f}
             if atlas_raw is not None and not atlas:
                 entry["atlas_malformed"] = atlas_raw
             if atlas:
@@ -112,8 +116,8 @@ def load(path: Path) -> dict:
             if atlas:
                 keys.add(norm(atlas.group(1)))
             entry["keys"] = sorted(keys)
-            entries.append(entry)
-    return {"entries": entries, "symptoms": symptoms, "sections": sections}
+            (overviews if overview else entries).append(entry)
+    return {"entries": entries, "overviews": overviews, "symptoms": symptoms, "sections": sections}
 
 
 def find(db: dict, query: str) -> tuple:
@@ -125,7 +129,7 @@ def find(db: dict, query: str) -> tuple:
         m = re.match(r"^'(.+?)' \(which one\?\)$", s["symptom"])
         if m and norm(m.group(1)) == q:
             return "ambiguous", [e for t in s["terms"] for e in db["entries"] if e["term"] == t]
-    exact = [e for e in db["entries"] if q in e["keys"]]
+    exact = [e for e in db["entries"] + db["overviews"] if q in e["keys"]]
     if exact:
         return ("exact" if len(exact) == 1 else "ambiguous"), exact
     words = [w for w in q.split() if w not in STOP]
@@ -167,18 +171,19 @@ def show(db: dict, e: dict, full: bool = True) -> str:
 
 def validate(db: dict) -> list:
     problems = []
-    names = [e["term"] for e in db["entries"]]
+    records = db["entries"] + db["overviews"]
+    names = [e["term"] for e in records]
     dupes = sorted({n for n in names if names.count(n) > 1})
     if dupes:
         problems.append(f"duplicate terms: {dupes}")
-    for e in db["entries"]:
+    for e in records:
         if not e.get("check"):
             problems.append(f"line {e['line']}: {e['term']} has no *Check:*")
         if not (e.get("next") or db["sections"].get(e["section"])):
             problems.append(f"line {e['line']}: {e['term']} has no *Next:* (term or section)")
         if "atlas_malformed" in e:
             problems.append(f"line {e['line']}: {e['term']} has a malformed Atlas link: {e['atlas_malformed']}")
-    urls = [e["atlas"] for e in db["entries"] if e.get("atlas")]
+    urls = [e["atlas"] for e in records if e.get("atlas")]
     if len(urls) != len(set(urls)):
         problems.append("two terms share one Atlas link")
     for s in db["symptoms"]:
@@ -224,7 +229,7 @@ def main(argv=None) -> int:
 
     if args.symptom:
         rows = []
-        for part in re.split(r",|;|\band\b|\bbut\b|\balso\b", norm(args.symptom)):
+        for part in re.split(r"[,;&]|\b(?:and|but|also)\b", args.symptom, flags=re.I):
             for s in symptom_rows(db, part):
                 if s not in rows:
                     rows.append(s)

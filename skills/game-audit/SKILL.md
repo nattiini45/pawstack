@@ -8,7 +8,7 @@ pack: game-and-media
 
 Grade the game against the craft with evidence, then plan fixes. **Full audit** ("what is my game missing") or **focused audit** of one complaint ("feels floaty"). Read-only until the owner asks to change.
 
-Run commands from this skill's folder. Vocabulary: the `game-terms` glossary, `../game-terms/references/glossary.md` (308 terms in 19 sections; its headings are the section names). Beside it: `references/full-audit.md` (details), `references/auditor-brief.md` (briefs, grep stems), `references/plan-template.md`, `scripts/audit_tally.py`.
+Run commands from this skill's folder. Use absolute project paths. Grade the 308 craft terms in `../game-terms/references/glossary.md` under its 19 headings. Here: `references/full-audit.md` (steps), `references/auditor-brief.md` (grep stems), `references/plan-template.md`, `scripts/audit_tally.py`.
 
 ## Full audit
 1. **Rules first**: house rules (frame budget, quality bars, flag convention, owner priorities); uncommitted work and its owner.
@@ -16,12 +16,12 @@ Run commands from this skill's folder. Vocabulary: the `game-terms` glossary, `.
 3. **Five read-only tracks**, one brief each, parallel where the host allows (`fanout-and-swarm`). Skip a track that cannot apply and say why.
 4. **`GAME-AUDIT.md`**, uncommitted: one `| term | status | evidence | opportunity |` table per section, heading as in the glossary. Status: `HAVE`, `HAVE (off)`, `PARTIAL`, `MISSING`, `N/A`, plus `+ bug`. Evidence: file:line, a flag, or "none found".
 5. **Verify** every bug and headline by opening the cited lines; a subagent's grade is a lead.
-6. **Count, never estimate**: `python3 scripts/audit_tally.py GAME-AUDIT.md --write`. Exit 1: bad status, row without evidence, duplicate or no rows, skipped terms (`--require-all`).
+6. **Count**: `python3 scripts/audit_tally.py "$PROJECT/docs/GAME-AUDIT.md" --write --require-all`. Fix invalid rows or gaps in audited sections. Keep notes outside marked totals.
 7. **Triage** each PARTIAL/MISSING row: Build, Reframe, or Leave out with a reason. Never drop one silently.
 8. **`GAME-IMPROVEMENT-PLAN.md`** from the template: Phase 0 bugs and measurements, then lanes; items get switch, check, size.
 
 ## Focused audit (one complaint)
-1. Quote the complaint and run `python3 ../game-terms/scripts/game_terms.py --symptom "<complaint>"`; it returns the likely terms and how to tell them apart. Read 3-8 of those terms.
+1. Quote the complaint and run `python3 ../game-terms/scripts/game_terms.py --symptom "<complaint>"`. Look up each likely term with the same tool without `--symptom`.
 2. Grep the usual spellings, read hits, grade each term yourself.
 3. Rank causes; one line each: why it fits, where it lives, the check that proves the fix.
 4. Return a ready-to-run prompt: terms, starting values, kill switch, check. No files unless asked.

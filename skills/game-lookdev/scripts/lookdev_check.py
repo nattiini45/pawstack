@@ -25,6 +25,7 @@ import math
 import struct
 import sys
 import zlib
+from array import array
 from pathlib import Path
 
 LW = (0.2126, 0.7152, 0.0722)  # Rec.709 luminance weights
@@ -56,8 +57,8 @@ def _paeth(a: int, b: int, c: int) -> int:
     return b if pb <= pc else c
 
 
-def read_png_rgb(path: Path):
-    """Return (width, height, bytearray RGB8)."""
+def read_png_rgb(path: Path, exact=None):
+    """Return RGB8 for statistics; optionally keep unrounded RGB16 × alpha16 for exact comparison."""
     if not path.is_file():
         raise InputError(f"{path}: file not found")
     data = path.read_bytes()
@@ -106,7 +107,10 @@ def read_png_rgb(path: Path):
     out = bytearray(w * h * 3)
     prev = bytearray(stride)
     o = 0
-    step = depth // 8
+    sample = struct.Struct(">" + ("H" if depth == 16 else "B") * channels)
+    opaque = (1 << depth) - 1
+    scale = 65535 // opaque
+    shift = depth - 8
     for y in range(h):
         base = y * (stride + 1)
         f = raw[base]
@@ -134,23 +138,19 @@ def read_png_rgb(path: Path):
                 idx = row[px]
                 if palette is None or idx * 3 + 2 >= len(palette):
                     raise InputError(f"{path}: palette index out of range")
-                out[o:o + 3] = palette[idx * 3:idx * 3 + 3]
-                if idx < len(trns):
-                    for c in range(o, o + 3):
-                        out[c] = out[c] * trns[idx] // 255
-            elif channels <= 2:
-                v = row[px]
-                out[o] = out[o + 1] = out[o + 2] = v
+                r, g, b = palette[idx * 3:idx * 3 + 3]
+                alpha = trns[idx] if idx < len(trns) else opaque
             else:
-                out[o] = row[px]
-                out[o + 1] = row[px + step]
-                out[o + 2] = row[px + 2 * step]
-            if key is not None and tuple(int.from_bytes(row[px + i * step:px + (i + 1) * step], "big") for i in range(channels)) == key:
-                out[o:o + 3] = b"\x00\x00\x00"
-            if channels in (2, 4):
-                a = row[px + (channels - 1) * step]
-                for c in range(o, o + 3):
-                    out[c] = out[c] * a // 255
+                values = sample.unpack_from(row, px)
+                r, g, b = values[:3] if channels >= 3 else (values[0],) * 3
+                alpha = values[-1] if channels in (2, 4) else (0 if values == key else opaque)
+            if exact is not None:
+                factor = alpha * scale * scale
+                exact.extend((r * factor, g * factor, b * factor))
+            a = alpha >> shift
+            out[o] = (r >> shift) * a // 255
+            out[o + 1] = (g >> shift) * a // 255
+            out[o + 2] = (b >> shift) * a // 255
             o += 3
         prev = row
     return w, h, out
@@ -243,7 +243,7 @@ def analyze(w: int, h: int, rgb: bytes) -> dict:
     }
 
 
-def changed_pixels(a: bytes, b: bytes, threshold: int) -> int:
+def changed_pixels(a, b, threshold: int) -> int:
     n = len(a) // 3
     changed = 0
     for i in range(n):
@@ -278,14 +278,16 @@ def cmd_stats(args) -> int:
 
 
 def cmd_compare(args) -> int:
-    wb, hb, rb = read_png_rgb(Path(args.before))
-    wa, ha, ra = read_png_rgb(Path(args.after))
+    if args.threshold is None:
+        args.threshold = 0 if args.expect_identical else 2
+    exact = args.expect_identical and args.threshold == 0
+    eb, ea = (array("I"), array("I")) if exact else (None, None)
+    wb, hb, rb = read_png_rgb(Path(args.before), eb)
+    wa, ha, ra = read_png_rgb(Path(args.after), ea)
     if (wb, hb) != (wa, ha):
         raise InputError(f"size mismatch: before {wb}x{hb}, after {wa}x{ha}; capture both at the same resolution")
     before, after = analyze(wb, hb, rb), analyze(wa, ha, ra)
-    if args.threshold is None:
-        args.threshold = 0 if args.expect_identical else 2
-    changed = changed_pixels(rb, ra, args.threshold)
+    changed = changed_pixels(eb, ea, 0) if exact else changed_pixels(rb, ra, args.threshold)
     diff = 100.0 * changed / (wb * hb)
     warnings = regression_warnings(before, after)
     failures = []
@@ -417,6 +419,10 @@ def agx(rgb):
 
 def cmd_curve(args) -> int:
     grey = 0.18
+    if not (args.contrast > 0 and 0 < args.grey_display < 1 and
+            0 < args.grey_display * args.contrast / grey < math.inf):
+        print("FAIL: --contrast must be positive and --grey-display between 0 and 1 for a finite positive slope", file=sys.stderr)
+        return 1
     if not (args.toe_power > 1.0):
         print(f"FAIL: toe power {args.toe_power} must be > 1 (a power toe at or below 1 lifts or flattens blacks)", file=sys.stderr)
         return 1

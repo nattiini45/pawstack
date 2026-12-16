@@ -1,4 +1,4 @@
-<!-- Meaning and Check text per term adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit/references/vocabulary.md; licence notice: NOTICE.md in this skill's folder. Aliases, symptoms, workflow pointers and the Pawstack terms section are original. Atlas links are titles and URLs only, pointing to The Game Dev Atlas (gamedev-atlas.pages.dev, interactive demos, no reuse licence stated; none of its text is copied); every link was checked against the live site on 2026-12-16. -->
+<!-- Meanings, checks and symptom pairs adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit; licence notice: NOTICE.md in this skill's folder. The Game Dev Atlas provides titles and URLs only, checked 2026-12-16. -->
 # Game-dev glossary
 
 One line per term: **term**: what it means. *Check:* how to tell it is there and working. *Aka:* other names. *Atlas:* a playable demo where you can toggle it on and off. Under each section heading, *Next* names the Pawstack workflow that acts on its terms.
@@ -201,7 +201,9 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Systems correctness
 
-*Next:* `game-audit` (Systems track); stateful or concurrent code: `tear-model-test` (verify-and-qa pack); bugs: `diagnose` (verify-and-qa pack). *Atlas overview:* [Sys Correctness](https://gamedev-atlas.pages.dev/worlds/ui-net/systems-correctness)
+*Next:* `game-audit` (Systems track); stateful or concurrent code: `tear-model-test` (verify-and-qa pack); bugs: `diagnose` (verify-and-qa pack).
+
+*Overview:* Game state follows the rules even when updates race or repeat. *Check:* Deliver the same pickup twice and verify that the inventory gains one item. *Atlas:* [Sys Correctness](https://gamedev-atlas.pages.dev/worlds/ui-net/systems-correctness)
 
 - **Liveness**: something good eventually happens. *Check:* every request eventually completes or fails. *Atlas:* [Liveness](https://gamedev-atlas.pages.dev/worlds/ui-net/liveness)
 - **Deadlock freedom**: no set of tasks waits on each other forever. *Check:* consistent lock order; timeouts. *Aka:* Deadlock Free. *Atlas:* [Deadlock Free](https://gamedev-atlas.pages.dev/worlds/ui-net/deadlock-freedom)

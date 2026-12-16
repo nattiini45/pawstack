@@ -156,5 +156,4 @@ Not taken from z-stack: `ambitious`, `ui-demo`, `evidence` and `pr-evidence` (ge
 
 ## 5. The Game Dev Atlas (linked, not bundled)
 
-`skills/game-terms/references/glossary.md` links each of its 308 vocabulary terms to the matching interactive demo on The Game Dev Atlas (`gamedev-atlas.pages.dev`, routes `/worlds/<world>/<concept>`), plus one section-level link. The site states no reuse licence, so only concept titles and URLs are used; none of its explanations, demos, code or images are copied. Each link was checked against the live site's rendered page title on 2026-12-16.
-
+`skills/game-terms/references/glossary.md` links the 308 craft terms and the Systems correctness overview to The Game Dev Atlas (`gamedev-atlas.pages.dev`, routes `/worlds/<world>/<concept>`). No reuse licence was found, so only concept titles and URLs are used; none of its explanations, demos, code or images are copied. All 309 titles, worlds and concept IDs matched the live site's route data on 2026-12-16.

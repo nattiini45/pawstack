@@ -6,7 +6,7 @@ pack: game-and-media
 <!-- Glossary meanings adapted from z-stack (MIT); see references/glossary.md and NOTICE.md in this skill's folder. -->
 # Game terms
 
-Plain-English answers for game-dev and 3D jargon, offline: meaning, how to spot it in a game, other names, a playable on/off demo, and the Pawstack workflow that acts on it. One glossary serves every game skill: `game-audit` grades against it; the rest use its terms. Run commands from this skill's folder.
+Explain game and 3D jargon offline: meaning, check and next workflow, plus aliases and an online demo where available. `game-audit` grades against this glossary. Run commands from this skill's folder.
 
 Beside this file: `references/glossary.md` (308 craft terms in 19 sections plus 30 terms this pack uses; a symptoms table; one line per term) and `scripts/game_terms.py` (stdlib lookup).
 
@@ -27,7 +27,7 @@ Beside this file: `references/glossary.md` (308 craft terms in 19 sections plus 
 `--symptom` returns the closest rows of the symptoms table: candidate terms plus the observation that separates them. A jump that "didn't register" is coyote time when pressed just after leaving a ledge, jump buffering when pressed just before landing; "stutter" is allocation when periodic, shader compilation on first use.
 
 ## Demo links
-`*Atlas:*` links open The Game Dev Atlas (gamedev-atlas.pages.dev): browser demos that switch each concept on and off. They need a network; each was checked against the live site on 2026-12-16. If one fails, say so and use the glossary text. Nothing from the Atlas is copied.
+The 308 craft terms and the "Sys Correctness" overview link to The Game Dev Atlas (gamedev-atlas.pages.dev). Only titles and URLs come from the site. Routes checked 2026-12-16. If offline or a link fails, say so and use the glossary.
 
 ## Keep it true
 - One glossary: add or fix a term here, never in a second list. Keep one `- **Term**: meaning. *Check:* ...` line per term so `game-audit`'s tally can read it.

@@ -3490,6 +3490,20 @@ class TestSkillSupportFiles(unittest.TestCase):
                 self.assertTrue(key in bundle, f"{host}: {key} missing")
                 self.assertEqual(bundle[key], paw_build.read_utf8(src).encode("utf-8"), f"{host}: {key} differs")
 
+    def test_game_bundle_excludes_local_files_from_skill_directories(self) -> None:
+        paw_build = _paw_build()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            shutil.copytree(_HOOKS_ROOT.parent, root, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__"))
+            folder = root / "skills" / "game-terms"
+            for rel in (".env", "personal.md", "scripts/.env", "references/.draft.md", "scripts/settings.ini"):
+                (folder / rel).write_text("fixture-private-marker", encoding="utf-8")
+            bundle = paw_build.build_host_bundle(root, "capy", "game-and-media")
+            self.assertIn("skills/game-terms/scripts/game_terms.py", bundle)
+            self.assertIn("skills/game-terms/references/glossary.md", bundle)
+            self.assertIn("skills/game-terms/NOTICE.md", bundle)
+            self.assertEqual([key for key, body in bundle.items() if b"fixture-private-marker" in body], [])
+
     def test_game_pack_names_the_pack_of_every_skill_it_does_not_ship(self) -> None:
         import re
 
@@ -3759,6 +3773,37 @@ class TestGameSkillHelpers(unittest.TestCase):
             self.assertIn("totals markers", r.stderr, name)
             self.assertEqual(audit.read_text(encoding="utf-8"), body, name)
 
+    def test_tally_refuses_edited_totals_and_damaged_marker_pairs(self) -> None:
+        path = self.tmp / "audit.md"
+        path.write_bytes(self.AUDIT.encode())
+        self.assertEqual(self.run_tool("game-audit", "audit_tally.py", str(path), "--write").returncode, 0)
+        original = path.read_bytes()
+        end = next(line for line in original.splitlines() if b"audit_tally:totals:end" in line)
+        inserted = b"Keep this note.\n## Light\n| term | status | evidence | opportunity |\n|---|---|---|---|\n| Fill | BROKEN | | inspect |\n"
+        for changed in (original.replace(end, inserted + end), original.replace(b"<!-- audit_tally:", b"  <!-- audit_tally:")):
+            with self.subTest(size=len(changed)):
+                self.assertNotEqual(changed, original)
+                path.write_bytes(changed)
+                r = self.run_tool("game-audit", "audit_tally.py", str(path), "--write")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(path.read_bytes(), changed)
+
+    def test_tally_rejects_blank_terms_and_regraded_glossary_alternatives(self) -> None:
+        path = self.tmp / "audit.md"
+        path.write_text("## Sky, air and water\n| term | status | evidence | opportunity |\n|---|---|---|---|\n"
+                        "| Rain / rain streaks / splashes | MISSING | none found | inspect |\n", encoding="utf-8")
+        self.assertEqual(self.run_tool("game-audit", "audit_tally.py", str(path), "--write").returncode, 0)
+        original = path.read_bytes()
+        for term, message in ((" ", "empty term"), ("Rain", "graded twice")):
+            with self.subTest(term=term):
+                body = original + (f"\n## Sky air and water\n| term | status | evidence | opportunity |\n"
+                                   f"|---|---|---|---|\n| {term} | HAVE | scene:7 | review |\n").encode()
+                path.write_bytes(body)
+                r = self.run_tool("game-audit", "audit_tally.py", str(path), "--write")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(message, r.stderr)
+                self.assertEqual(path.read_bytes(), body)
+
     def test_audit_tally_fails_on_duplicate_rows_and_unknown_sections_under_require_all(self) -> None:
         dup = self.tmp / "dup.md"
         dup.write_text(self.AUDIT + "\n## Responsiveness\n\n| term | status | evidence | opportunity |\n|---|---|---|---|\n"
@@ -3928,6 +3973,33 @@ class TestGameSkillHelpers(unittest.TestCase):
                           "--expect-identical", "--threshold", "2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_lookdev_exact_compare_preserves_low_bits_before_display_quantization(self) -> None:
+        import struct
+        import zlib
+
+        def chunk(name, body):
+            return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+
+        base, near = self.tmp / "base.png", self.tmp / "near.png"
+        for delta, path in enumerate((base, near)):
+            pixels = b"\0" + struct.pack(">4H", 32000 + delta, 32000, 32000, 32000)
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 16, 6, 0, 0, 0))
+                             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+        for after, expected in ((base, 0), (near, 1)):
+            r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(base),
+                              "--after", str(after), "--expect-identical")
+            self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
+            self.assertIn(f"{expected} px", r.stdout)
+
+    def test_lookdev_rejects_zero_curve_slope_without_traceback(self) -> None:
+        for flag in ("--contrast", "--grey-display"):
+            with self.subTest(flag=flag):
+                r = self.run_tool("game-lookdev", "lookdev_check.py", "curve", flag, "0")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("FAIL:", r.stderr)
+                self.assertIn(flag, r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+
     def test_lookdev_squint_and_curve(self) -> None:
         img = self.tmp / "frame.png"
         _write_png(img, 320, 180, lambda x, y: (250, 240, 200) if (x - 240) ** 2 + (y - 60) ** 2 < 400 else (30, 30, 35))
@@ -4006,6 +4078,18 @@ class TestGameSkillHelpers(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("Did you mean", r.stderr)
 
+    def test_game_terms_routes_atlas_overview_and_json_lookups_to_the_workflow(self) -> None:
+        for query in ("Sys Correctness", "what is systems correctness?"):
+            with self.subTest(query=query):
+                r = self.run_tool("game-terms", "game_terms.py", query)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("/worlds/ui-net/systems-correctness", r.stdout)
+                self.assertIn("Check:", r.stdout)
+                self.assertIn("game-audit", r.stdout)
+        r = self.run_tool("game-terms", "game_terms.py", "--json", "GTAO")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("game-lookdev", json.loads(r.stdout)["entries"][0].get("next", ""))
+
     def test_game_terms_symptom_search_matches_words_not_fragments(self) -> None:
         cases = {
             "washed out colours": "Tone mapping",
@@ -4025,6 +4109,15 @@ class TestGameSkillHelpers(unittest.TestCase):
         self.assertIn("Apex hang", r.stdout)
         r = self.run_tool("game-terms", "game_terms.py", "--symptom", "purple teapot outage")
         self.assertEqual(r.returncode, 1, r.stdout)
+
+    def test_game_terms_keeps_both_complaints_separated_by_punctuation(self) -> None:
+        for sep in (",", ";"):
+            with self.subTest(sep=sep):
+                r = self.run_tool("game-terms", "game_terms.py", "--symptom",
+                                  f"Jump feels floaty{sep} feet slide or skate on the ground")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("Apex hang", r.stdout)
+                self.assertIn("Root motion", r.stdout)
 
     def test_game_terms_validate_fails_on_broken_glossary(self) -> None:
         src = (self.SKILLS / "game-terms" / "references" / "glossary.md").read_text(encoding="utf-8")
