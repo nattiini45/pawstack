@@ -674,7 +674,7 @@ def build_host_bundle(
         banner = f"<!-- AUTO-GENERATED from skills/{skill}/SKILL.md — do not edit directly -->\n"
         compiled_skill = fm_out + banner + body_resolved.rstrip("\n") + "\n"
         files[f"{skills_subdir}/{skill}/SKILL.md"] = compiled_skill.encode("utf-8")
-        if skill in manual_only_set and manifest["frontmatter"].get("manual_only_policy") == "codex":
+        if (skill in manual_only_set or bool(fields.get("manual_only", False))) and manifest["frontmatter"].get("manual_only_policy") == "codex":
             files[f"{skills_subdir}/{skill}/agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 
     # 4. Hooks runtime bundle (excluding tests and bytecode)
