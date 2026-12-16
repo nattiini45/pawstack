@@ -3571,6 +3571,64 @@ class TestGameSkillHelpers(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("ERROR: Game feel", r.stderr)
 
+    def test_audit_tally_rewrite_keeps_every_owner_byte_and_reads_later_sections(self) -> None:
+        audit = self.tmp / "GAME-AUDIT.md"
+        audit.write_text(self.AUDIT + "\n## Totals and follow-ups\n\nOwner: keep this heading.\n", encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first = audit.read_bytes()
+        self.assertTrue(first.startswith((self.AUDIT + "\n## Totals and follow-ups\n\nOwner: keep this heading.\n").encode()))
+        tail = (
+            "\nOwner note: re-check hitstop after the combat pass.\n\n## Audio\n\n"
+            "| term | status | evidence | opportunity |\n|---|---|---|---|\n"
+            "| Ambience beds | PARTIAL | src/audio.rs:12 | add night bed |\n"
+        )
+        audit.write_bytes(first + tail.encode())
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        second = audit.read_text(encoding="utf-8")
+        self.assertTrue(second.endswith(tail), second[-300:])
+        self.assertIn("Owner: keep this heading.", second)
+        self.assertIn("| **total** | **5** |", second)
+        self.assertEqual(second.count("audit_tally:totals:start"), 1)
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+        self.assertEqual(audit.read_text(encoding="utf-8"), second)
+
+    def test_audit_tally_refuses_ambiguous_totals_markers_without_writing(self) -> None:
+        audit = self.tmp / "GAME-AUDIT.md"
+        audit.write_text(self.AUDIT, encoding="utf-8")
+        self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+        text = audit.read_text(encoding="utf-8")
+        start = next(line for line in text.splitlines() if "audit_tally:totals:start" in line)
+        end = next(line for line in text.splitlines() if "audit_tally:totals:end" in line)
+        broken = {
+            "two-starts": text + "\n" + start + "\n",
+            "no-end": text.replace(end + "\n", ""),
+            "reversed": text.replace(start, "@@S@@").replace(end, start).replace("@@S@@", end),
+        }
+        for name, body in broken.items():
+            audit.write_text(body, encoding="utf-8")
+            r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+            self.assertEqual(r.returncode, 2, f"{name}: {r.stdout}{r.stderr}")
+            self.assertIn("totals markers", r.stderr, name)
+            self.assertEqual(audit.read_text(encoding="utf-8"), body, name)
+
+    def test_audit_tally_fails_on_duplicate_rows_and_unknown_sections_under_require_all(self) -> None:
+        dup = self.tmp / "dup.md"
+        dup.write_text(self.AUDIT + "\n## Responsiveness\n\n| term | status | evidence | opportunity |\n|---|---|---|---|\n"
+                       "| Coyote time | HAVE | src/player.rs:41 | |\n", encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(dup), "--no-vocab")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("graded twice", r.stderr)
+        renamed = self.tmp / "renamed.md"
+        renamed.write_text(self.AUDIT.replace("## Game feel", "## Feel"), encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(renamed), "--require-all")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not a glossary section", r.stderr)
+        r = self.run_tool("game-audit", "audit_tally.py", str(renamed))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARN: Feel", r.stderr)
+
     # game-lookdev ---------------------------------------------------------
     def test_lookdev_compare_flags_no_op_lifted_blacks_and_kill_switch_drift(self) -> None:
         flat, lifted, contrast = self.tmp / "flat.png", self.tmp / "lifted.png", self.tmp / "contrast.png"

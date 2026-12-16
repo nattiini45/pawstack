@@ -16,7 +16,7 @@ The vocabulary is the `game-terms` glossary, `../game-terms/references/glossary.
 3. **Five read-only tracks** (Feel, Play and interface, Systems, Performance and nature, Image), one brief each, parallel where the host allows (`fanout-and-swarm`). Skip a track that cannot apply and say why.
 4. **`GAME-AUDIT.md`**, uncommitted: one `| term | status | evidence | opportunity |` table per section. Status: `HAVE`, `HAVE (off)`, `PARTIAL`, `MISSING`, `N/A`, plus `+ bug`. Evidence: file:line, a flag, or "none found".
 5. **Verify** every bug and headline by opening the cited lines; a subagent's grade is a lead.
-6. **Count, never estimate**: `python3 scripts/audit_tally.py GAME-AUDIT.md --write`. Exit 1: unknown status, graded row without evidence, no graded rows, or skipped terms (`--require-all`).
+6. **Count, never estimate**: `python3 scripts/audit_tally.py GAME-AUDIT.md --write`. Exit 1: bad status, row without evidence, duplicate or no rows, skipped terms (`--require-all`).
 7. **Triage** each PARTIAL/MISSING row: Build, Reframe, or Leave out with a reason. Never drop one silently.
 8. **`GAME-IMPROVEMENT-PLAN.md`** from the template: Phase 0 bugs and measurements, then lanes; each item has a switch, check and size.
 
