@@ -22,12 +22,30 @@ import sys
 import time
 from pathlib import Path
 
-import bpy
-import numpy as np
+try:
+    import bpy
+    import numpy as np
+except ImportError:  # outside Blender: only the pure helpers below are usable
+    bpy = np = None
+
+FULL_DEMO_SPOTS = [16, 56, 104, 232, 296, 344]
+MIN_FREEZE_GAP = 8
 
 
 class RenderError(Exception):
     pass
+
+
+def contact_frames(start: int, end: int) -> list:
+    """Up to six distinct frames to decode for the contact sheet."""
+    if start <= FULL_DEMO_SPOTS[0] and end >= FULL_DEMO_SPOTS[-1]:
+        return list(FULL_DEMO_SPOTS)
+    return sorted({int(round(start + (end - start) * k / 5.0)) for k in range(6)})
+
+
+def freeze_check_pairs(frames: list) -> list:
+    """Neighbouring sampled frames far enough apart that identical pixels mean a frozen video."""
+    return [(a, b) for a, b in zip(frames, frames[1:]) if b - a >= MIN_FREEZE_GAP]
 
 
 def parse_args():
@@ -108,6 +126,8 @@ def add_sound(strips, name, path, channel, start, offset=0, end=None, vol_keys=(
 
 
 def main():
+    if bpy is None:
+        raise RenderError("run inside Blender: blender -b --python-exit-code 1 --python render_bird_demo.py -- ...")
     t0 = time.time()
     args = parse_args()
     if not args.blend.is_file():
@@ -222,10 +242,7 @@ def main():
         sheet.render.image_settings.media_type = 'IMAGE'
     sheet.render.image_settings.file_format = 'PNG'
     activate(sheet)
-    if start_f <= 16 and end_f >= 344:
-        spot = [16, 56, 104, 232, 296, 344]
-    else:
-        spot = [int(round(start_f + (end_f - start_f) * k / 5.0)) for k in range(6)]
+    spot = contact_frames(start_f, end_f)
     tiles = []
     for fr in spot:
         sheet.frame_set(fr)
@@ -247,9 +264,10 @@ def main():
         r, c = i // 3, i % 3
         grid[(1 - r) * th:(2 - r) * th, c * tw:(c + 1) * tw, :] = a.reshape((th, tw, 4))
         bpy.data.images.remove(im)
-    for i in range(1, len(arrays)):
-        if np.array_equal(arrays[i], arrays[i - 1]):
-            raise RenderError(f"contact frames {spot[i - 1]} and {spot[i]} decode to identical pixels; the MP4 or its decoding is frozen")
+    pixels = dict(zip(spot, arrays))
+    for a, b in freeze_check_pairs(spot):
+        if np.array_equal(pixels[a], pixels[b]):
+            raise RenderError(f"contact frames {a} and {b} decode to identical pixels; the MP4 or its decoding is frozen")
     contact = (args.contact or (args.out_mp4.parent / "final_demo_contact.png")).resolve()
     o = bpy.data.images.new("FinalContact", width=3 * tw, height=2 * th, alpha=True)
     o.pixels.foreach_set(grid.ravel())

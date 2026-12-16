@@ -3499,16 +3499,18 @@ class TestSkillSupportFiles(unittest.TestCase):
 
 
 def _write_png(path: Path, w: int, h: int, pixel) -> None:
-    """Tiny RGB PNG writer for fixtures; pixel(x, y) -> (r, g, b)."""
+    """Tiny 8-bit PNG writer for fixtures; pixel(x, y) -> (r, g, b) or (r, g, b, a)."""
     import struct
     import zlib
+
+    ctype = 6 if len(pixel(0, 0)) == 4 else 2
 
     rows = b"".join(b"\x00" + bytes(c for x in range(w) for c in pixel(x, y)) for y in range(h))
 
     def chunk(kind: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
 
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, ctype, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
@@ -3589,6 +3591,34 @@ class TestGameSkillHelpers(unittest.TestCase):
         self.assertEqual(drift.returncode, 1)
         missing = self.run_tool("game-lookdev", "lookdev_check.py", "stats", str(self.tmp / "nope.png"))
         self.assertEqual(missing.returncode, 2)
+
+    def test_lookdev_reads_alpha_by_compositing_over_black(self) -> None:
+        opaque = self.tmp / "opaque.png"
+        holed = self.tmp / "holed.png"
+        _write_png(opaque, 32, 32, lambda x, y: (200, 180, 160, 255))
+        _write_png(holed, 32, 32, lambda x, y: (200, 180, 160, 0 if x < 16 else 255))
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(opaque), "--after", str(holed))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        a = self.run_tool("game-lookdev", "lookdev_check.py", "stats", str(opaque))
+        b = self.run_tool("game-lookdev", "lookdev_check.py", "stats", str(holed))
+        self.assertEqual((a.returncode, b.returncode), (0, 0), a.stderr + b.stderr)
+        self.assertNotEqual(json.loads(a.stdout), json.loads(b.stdout))
+
+    def test_bird_contact_sheet_samples_distinct_frames_and_skips_close_freeze_checks(self) -> None:
+        import importlib.util
+
+        path = self.SKILLS / "bird-rig" / "scripts" / "render_bird_demo.py"
+        spec = importlib.util.spec_from_file_location("render_bird_demo_under_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.contact_frames(1, 2), [1, 2])
+        self.assertEqual(mod.freeze_check_pairs(mod.contact_frames(1, 2)), [])
+        full = mod.contact_frames(1, 396)
+        self.assertEqual(full, [16, 56, 104, 232, 296, 344])
+        self.assertEqual(len(mod.freeze_check_pairs(full)), 5)
+        smoke = mod.contact_frames(90, 140)
+        self.assertEqual(len(smoke), 6)
+        self.assertEqual(len(mod.freeze_check_pairs(smoke)), 5)
 
     def test_lookdev_squint_and_curve(self) -> None:
         img = self.tmp / "frame.png"

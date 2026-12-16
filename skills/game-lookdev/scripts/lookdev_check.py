@@ -13,7 +13,8 @@ matched frames (and the owner, for taste) does that.
 
 Exit codes: 0 ok, 1 a check failed (identical before/after, --strict warning, curve invariant,
 --expect-identical drift), 2 unusable input (missing file, unsupported PNG, size mismatch).
-PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced. Convert anything else first,
+PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced; alpha is composited over
+black, so a transparent pixel counts as black. Convert anything else first,
 e.g. `ffmpeg -i in.exr -pix_fmt rgb24 out.png`.
 """
 from __future__ import annotations
@@ -132,6 +133,10 @@ def read_png_rgb(path: Path):
                 out[o] = row[px]
                 out[o + 1] = row[px + step]
                 out[o + 2] = row[px + 2 * step]
+            if channels in (2, 4):
+                a = row[px + (channels - 1) * step]
+                for c in range(o, o + 3):
+                    out[c] = out[c] * a // 255
             o += 3
         prev = row
     return w, h, out
