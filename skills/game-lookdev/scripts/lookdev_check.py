@@ -13,8 +13,8 @@ matched frames (and the owner, for taste) does that.
 
 Exit codes: 0 ok, 1 a check failed (identical before/after, --strict warning, curve invariant,
 --expect-identical drift), 2 unusable input (missing file, unsupported PNG, size mismatch).
-PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced; alpha is composited over
-black, so a transparent pixel counts as black. Convert anything else first,
+PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced; alpha (including palette
+tRNS) is composited over black, so a transparent pixel counts as black. Convert anything else first,
 e.g. `ffmpeg -i in.exr -pix_fmt rgb24 out.png`.
 """
 from __future__ import annotations
@@ -63,7 +63,7 @@ def read_png_rgb(path: Path):
     data = path.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise InputError(f"{path}: not a PNG file")
-    pos, idat, palette = 8, bytearray(), None
+    pos, idat, palette, trns = 8, bytearray(), None, b""
     w = h = depth = ctype = interlace = None
     while pos + 8 <= len(data):
         length = struct.unpack(">I", data[pos:pos + 4])[0]
@@ -74,6 +74,8 @@ def read_png_rgb(path: Path):
             w, h, depth, ctype, _c, _f, interlace = struct.unpack(">IIBBBBB", chunk)
         elif kind == b"PLTE":
             palette = chunk
+        elif kind == b"tRNS":
+            trns = chunk
         elif kind == b"IDAT":
             idat.extend(chunk)
         elif kind == b"IEND":
@@ -126,6 +128,9 @@ def read_png_rgb(path: Path):
                 if palette is None or idx * 3 + 2 >= len(palette):
                     raise InputError(f"{path}: palette index out of range")
                 out[o:o + 3] = palette[idx * 3:idx * 3 + 3]
+                if idx < len(trns):
+                    for c in range(o, o + 3):
+                        out[c] = out[c] * trns[idx] // 255
             elif channels <= 2:
                 v = row[px]
                 out[o] = out[o + 1] = out[o + 2] = v
@@ -229,14 +234,14 @@ def analyze(w: int, h: int, rgb: bytes) -> dict:
     }
 
 
-def changed_pct(a: bytes, b: bytes, threshold: int) -> float:
+def changed_pixels(a: bytes, b: bytes, threshold: int) -> int:
     n = len(a) // 3
     changed = 0
     for i in range(n):
         k = i * 3
         if abs(a[k] - b[k]) > threshold or abs(a[k + 1] - b[k + 1]) > threshold or abs(a[k + 2] - b[k + 2]) > threshold:
             changed += 1
-    return round(100.0 * changed / n, 3)
+    return changed
 
 
 def regression_warnings(before: dict, after: dict) -> list:
@@ -269,24 +274,25 @@ def cmd_compare(args) -> int:
     if (wb, hb) != (wa, ha):
         raise InputError(f"size mismatch: before {wb}x{hb}, after {wa}x{ha}; capture both at the same resolution")
     before, after = analyze(wb, hb, rb), analyze(wa, ha, ra)
-    diff = changed_pct(rb, ra, args.threshold)
+    changed = changed_pixels(rb, ra, args.threshold)
+    diff = 100.0 * changed / (wb * hb)
     warnings = regression_warnings(before, after)
     failures = []
     if args.expect_identical:
-        if diff > args.tolerance:
-            failures.append(f"{diff}% of pixels changed, expected <= {args.tolerance}% (kill switch off should restore the baseline)")
-    elif diff == 0.0:
+        if changed and diff > args.tolerance:
+            failures.append(f"{changed} pixels ({diff:.5f}%) changed, expected <= {args.tolerance}% (kill switch off should restore the baseline)")
+    elif changed == 0:
         failures.append("0% of pixels changed: the edit or switch did nothing visible in this capture")
     if args.strict:
         failures.extend(warnings)
     result = {"note": "Regression signals only; open the matched frames to judge the look.",
-              "before": str(args.before), "after": str(args.after), "changed_pixels_pct": diff,
+              "before": str(args.before), "after": str(args.after), "changed_pixels": changed, "changed_pixels_pct": diff,
               "before_stats": before, "after_stats": after, "warnings": warnings, "failures": failures}
     if args.json_out:
         Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.json_out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     bp, ap = before["luma_percentiles_255"], after["luma_percentiles_255"]
-    print(f"compare {wb}x{hb}: {diff:.3f}% of pixels changed (threshold {args.threshold}/255)")
+    print(f"compare {wb}x{hb}: {diff:.3f}% of pixels changed ({changed} px, threshold {args.threshold}/255)")
     print(f"luma p01/p05/p50/p95     {bp['p01']}/{bp['p05']}/{bp['p50']}/{bp['p95']}  ->  {ap['p01']}/{ap['p05']}/{ap['p50']}/{ap['p95']}")
     for key, label in (("contrast_p95_over_p05", "contrast p95/p05"), ("black_crush_pct", "near-black crush %"),
                        ("deep_shadow_pct", "deep shadow <25 %"), ("white_clip_pct", "white clip %"),
@@ -400,10 +406,11 @@ def agx(rgb):
 
 def cmd_curve(args) -> int:
     grey = 0.18
+    if not (args.toe_power > 1.0):
+        print(f"FAIL: toe power {args.toe_power} must be > 1 (a power toe at or below 1 lifts or flattens blacks)", file=sys.stderr)
+        return 1
     c = solve_curve(grey, args.grey_display, args.contrast, args.toe_power, args.white_x)
     fails = []
-    if not (args.toe_power > 1.0):
-        fails.append(f"toe power {args.toe_power} must be > 1 (a power toe at or below 1 lifts or flattens blacks)")
     if not (0.0 < c["x0"] < grey):
         fails.append(f"toe end x0={c['x0']:.5f} must sit between 0 and middle grey {grey}")
     if not (c["x1"] == c["x1"] and grey < c["x1"] < args.white_x):

@@ -43,6 +43,14 @@ def contact_frames(start: int, end: int) -> list:
     return sorted({int(round(start + (end - start) * k / 5.0)) for k in range(6)})
 
 
+def saved_strips_to_keep(saved: list, coo: bool, flap: bool) -> list:
+    """Saved sound strips that stay: an override replaces only its own kind (call or wing flaps)."""
+    def is_call(strip: dict) -> bool:
+        return "call" in strip["name"].lower()
+
+    return [s for s in saved if (not coo if is_call(s) else not flap)]
+
+
 def freeze_check_pairs(frames: list) -> list:
     """Neighbouring sampled frames far enough apart that identical pixels mean a frozen video."""
     return [(a, b) for a, b in zip(frames, frames[1:]) if b - a >= MIN_FREEZE_GAP]
@@ -163,10 +171,10 @@ def main():
                     "frame_start": s.frame_start, "frame_offset_start": s.frame_offset_start,
                     "frame_final_end": s.frame_final_end,
                 })
-    if not (args.coo_audio or args.flap_audio):
-        for sa in saved_audio:
-            if not Path(sa["filepath"]).is_file():
-                raise RenderError(f"sound strip {sa['name']} points at a missing file: {sa['filepath']}; pass --coo-audio/--flap-audio")
+    kept_audio = saved_strips_to_keep(saved_audio, coo=bool(args.coo_audio), flap=bool(args.flap_audio))
+    for sa in kept_audio:
+        if not Path(sa["filepath"]).is_file():
+            raise RenderError(f"sound strip {sa['name']} points at a missing file: {sa['filepath']}; pass --coo-audio/--flap-audio")
 
     work = args.out_mp4.parent / f"_{args.out_mp4.stem}_work"
     work.mkdir(exist_ok=True)
@@ -209,11 +217,10 @@ def main():
             if end_f >= 242:
                 add_sound(strips, "Landing_Flaps", flap, 4, 212 - 36, offset=36, end=242,
                           vol_keys=((212, 0.0), (218, 0.92), (236, 0.88), (241, 0.0)))
-    else:
-        for i, sa in enumerate(saved_audio):
-            has_audio = True
-            add_sound(strips, sa["name"], sa["filepath"], 2 + i, int(sa["frame_start"]),
-                      offset=int(sa["frame_offset_start"]), end=int(sa["frame_final_end"]))
+    for i, sa in enumerate(kept_audio):
+        has_audio = True
+        add_sound(strips, sa["name"], sa["filepath"], 6 + i, int(sa["frame_start"]),
+                  offset=int(sa["frame_offset_start"]), end=int(sa["frame_final_end"]))
 
     if has_audio:
         set_video_output(mux, work / "muxed.mp4", audio=True)

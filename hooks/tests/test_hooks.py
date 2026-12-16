@@ -3620,6 +3620,60 @@ class TestGameSkillHelpers(unittest.TestCase):
         self.assertEqual(len(smoke), 6)
         self.assertEqual(len(mod.freeze_check_pairs(smoke)), 5)
 
+    def test_lookdev_single_pixel_drift_fails_the_kill_switch_check(self) -> None:
+        base = self.tmp / "base.png"
+        drift = self.tmp / "drift.png"
+        _write_png(base, 1200, 1000, lambda x, y: (90, 90, 90))
+        _write_png(drift, 1200, 1000, lambda x, y: (250, 90, 90) if (x, y) == (7, 7) else (90, 90, 90))
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(base), "--after", str(drift), "--expect-identical")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(base), "--after", str(drift))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_lookdev_toe_power_one_is_a_check_failure_not_a_crash(self) -> None:
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "curve", "--toe-power", "1", "--contrast", "1.35",
+                          "--grey-display", "0.20", "--white-x", "2.16")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("must be > 1", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_lookdev_palette_transparency_composites_over_black(self) -> None:
+        import struct
+        import zlib
+
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+        def palette_png(path: Path, trns: bytes) -> None:
+            rows = b"".join(b"\x00" + bytes([0] * 8 + [1] * 8) for _ in range(16))
+            body = chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 3, 0, 0, 0)) + chunk(b"PLTE", bytes([200, 180, 160, 40, 60, 80]))
+            body += chunk(b"tRNS", trns) if trns else b""
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + body + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+        opaque, holed = self.tmp / "pal.png", self.tmp / "pal_holed.png"
+        palette_png(opaque, b"")
+        palette_png(holed, bytes([0]))
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(opaque), "--after", str(holed))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("50.000% of pixels changed", r.stdout)
+
+    def test_bird_audio_override_keeps_the_other_saved_track(self) -> None:
+        import importlib.util
+
+        path = self.SKILLS / "bird-rig" / "scripts" / "render_bird_demo.py"
+        spec = importlib.util.spec_from_file_location("render_bird_demo_keep", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        saved = [{"name": n} for n in ("Bird_Call_SFX", "Bird_ClosingCall_SFX", "Bird_Takeoff_SFX", "Bird_LandingFlaps_SFX")]
+
+        def names(rows: list) -> list:
+            return [s["name"] for s in rows]
+
+        self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=True, flap=False)), ["Bird_Takeoff_SFX", "Bird_LandingFlaps_SFX"])
+        self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=False, flap=True)), ["Bird_Call_SFX", "Bird_ClosingCall_SFX"])
+        self.assertEqual(mod.saved_strips_to_keep(saved, coo=True, flap=True), [])
+        self.assertEqual(len(mod.saved_strips_to_keep(saved, coo=False, flap=False)), 4)
+
     def test_lookdev_squint_and_curve(self) -> None:
         img = self.tmp / "frame.png"
         _write_png(img, 320, 180, lambda x, y: (250, 240, 200) if (x - 240) ** 2 + (y - 60) ** 2 < 400 else (30, 30, 35))
