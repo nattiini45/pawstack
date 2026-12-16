@@ -4,7 +4,7 @@ description: Load before approving audio, video or animation. Lossless audio, re
 pack: game-and-media
 ---
 # Media QA
-1. Get sign-off on the script, storyboard or cheap variants before spending generation credits. Read the free or subscription quota and name the API cost before switching to a paid route (`paid-spend`).
+1. Get sign-off on the script, storyboard or cheap variants before spending generation credits. Read the free or subscription quota and name the API cost before switching to a paid route (`paid-spend`, ops-and-platform pack).
 2. Record a capture manifest for every review artifact: tool and renderer version, resolution, frame rate, scaling, codec and quality.
 3. Scrub narration scripts for cross-language homographs and awkward abbreviations before TTS. Generate multi-part narration in one continuous take or a locked seed so the voice never shifts across cuts.
 4. Audition audio losslessly: download full-quality WAV or FLAC and measure loudness, peaks and clipping (`ffmpeg -af ebur128`). Never judge audio from a compressed inline preview.

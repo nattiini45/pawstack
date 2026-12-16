@@ -38,6 +38,18 @@ def same_word(a: str, b: str) -> bool:
     return len(short) >= 4 and long_.startswith(short) and len(long_) - len(short) <= 3
 
 
+def symptom_rows(db: dict, text: str) -> list:
+    words = [w for w in norm(text).split() if w not in STOP and w not in SYMPTOM_STOP and len(w) > 2]
+    scored = []
+    for s in db["symptoms"]:
+        row = [w for w in norm(s["symptom"]).split() if w not in STOP and w not in SYMPTOM_STOP and len(w) > 2] or ["?"]
+        score = sum(1 for w in words if any(same_word(w, r) for r in row))
+        if score:
+            scored.append((score, score / len(row), s))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    return [s for sc, _, s in scored if sc == scored[0][0]][:3] if scored else []
+
+
 def norm(text: str) -> str:
     text = text.lower().replace("&", " and ").replace("’", "'").replace("colour", "color")
     text = re.sub(r"'s\b", "s", text)
@@ -211,15 +223,11 @@ def main(argv=None) -> int:
         return 0 if rows else 1
 
     if args.symptom:
-        words = [w for w in norm(args.symptom).split() if w not in STOP and w not in SYMPTOM_STOP and len(w) > 2]
-        scored = []
-        for s in db["symptoms"]:
-            row = [w for w in norm(s["symptom"]).split() if w not in STOP and w not in SYMPTOM_STOP and len(w) > 2] or ["?"]
-            score = sum(1 for w in words if any(same_word(w, r) for r in row))
-            if score:
-                scored.append((score, score / len(row), s))
-        scored.sort(key=lambda x: (-x[0], -x[1]))
-        rows = [s for sc, _, s in scored if sc == scored[0][0]][:3] if scored else []
+        rows = []
+        for part in re.split(r",|;|\band\b|\bbut\b|\balso\b", norm(args.symptom)):
+            for s in symptom_rows(db, part):
+                if s not in rows:
+                    rows.append(s)
         if args.json:
             print(json.dumps(rows, indent=2))
         for s in rows if not args.json else []:

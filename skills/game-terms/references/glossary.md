@@ -157,7 +157,7 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Interface
 
-*Next:* `game-audit` (Play and interface track); web UI also `ui-route`; prove with a gamepad-only pass and a TV-distance capture.
+*Next:* `game-audit` (Play and interface track); web UI also `ui-route` (web-ui pack); prove with a gamepad-only pass and a TV-distance capture.
 
 - **Progressive disclosure**: show basics first, details on demand. *Check:* first screen has few choices. *Atlas:* [Progressive Disclosure](https://gamedev-atlas.pages.dev/worlds/ui-net/progressive-disclosure)
 - **Information scent**: labels that tell users they are on the right track. *Check:* testers pick the right menu first time. *Aka:* Info Scent. *Atlas:* [Info Scent](https://gamedev-atlas.pages.dev/worlds/ui-net/information-scent)
@@ -201,7 +201,7 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Systems correctness
 
-*Next:* `game-audit` (Systems track); stateful or concurrent code: `tear-model-test` (verify-and-qa pack); bugs: `diagnose`. *Atlas overview:* [Sys Correctness](https://gamedev-atlas.pages.dev/worlds/ui-net/systems-correctness)
+*Next:* `game-audit` (Systems track); stateful or concurrent code: `tear-model-test` (verify-and-qa pack); bugs: `diagnose` (verify-and-qa pack). *Atlas overview:* [Sys Correctness](https://gamedev-atlas.pages.dev/worlds/ui-net/systems-correctness)
 
 - **Liveness**: something good eventually happens. *Check:* every request eventually completes or fails. *Atlas:* [Liveness](https://gamedev-atlas.pages.dev/worlds/ui-net/liveness)
 - **Deadlock freedom**: no set of tasks waits on each other forever. *Check:* consistent lock order; timeouts. *Aka:* Deadlock Free. *Atlas:* [Deadlock Free](https://gamedev-atlas.pages.dev/worlds/ui-net/deadlock-freedom)
@@ -231,7 +231,7 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Performance
 
-*Next:* `game-headless-qa` (p50/p95 frame times with load and margin) and `heavy-run` for long captures.
+*Next:* `game-headless-qa` (p50/p95 frame times with load and margin) and `heavy-run` (ops-and-platform pack) for long captures.
 
 - **Frame budget**: time allowed per frame (16.6 ms at 60 fps, 8.3 at 120). *Check:* per-pass timings sum under it. *Aka:* Frame Budget (16.6ms), 16.6 ms, 8.3 ms, ms budget. *Atlas:* [Frame Budget (16.6ms)](https://gamedev-atlas.pages.dev/worlds/profiler/frame-budget)
 - **Frame pacing**: frames delivered at even intervals. *Check:* frame-time graph is flat, not alternating. *Aka:* microstutter, uneven frame times. *Atlas:* [Frame Pacing](https://gamedev-atlas.pages.dev/worlds/profiler/frame-pacing)
@@ -452,7 +452,7 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Production and quality
 
-*Next:* `look-change` for visible changes, `game-headless-qa` for gates, `eval-blind` for blind review.
+*Next:* `look-change` for visible changes, `game-headless-qa` for gates, `eval-blind` (meta-and-specialized pack) for blind review.
 
 - **Kill switches / feature flags**: turn a feature off to get the old output. *Check:* off equals previous output. *Aka:* Kill Switches, feature flag, kill switch, toggle. *Atlas:* [Kill Switches](https://gamedev-atlas.pages.dev/worlds/profiler/kill-switches-feature-flags)
 - **A/B captures**: matched before and after images. *Check:* same pose, time, settings and build flags. *Aka:* before and after, ab captures. *Atlas:* [A/B Captures](https://gamedev-atlas.pages.dev/worlds/profiler/a-b-captures)

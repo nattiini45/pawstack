@@ -3434,6 +3434,25 @@ class TestSkillSupportFiles(unittest.TestCase):
                 self.assertTrue(key in bundle, f"{host}: {key} missing")
                 self.assertEqual(bundle[key], paw_build.read_utf8(src).encode("utf-8"), f"{host}: {key} differs")
 
+    def test_game_pack_names_the_pack_of_every_skill_it_does_not_ship(self) -> None:
+        import re
+
+        root = _HOOKS_ROOT.parent
+        packs = json.loads((root / "packs.json").read_text(encoding="utf-8"))["packs"]
+        home = {s: name for name, pack in packs.items() for s in pack["skills"]}
+        shipped = set(packs["core"]["skills"]) | set(packs["game-and-media"]["skills"])
+        missing = []
+        for skill in packs["game-and-media"]["skills"]:
+            for f in sorted((root / "skills" / skill).rglob("*.md")):
+                text = f.read_text(encoding="utf-8")
+                for name, pack in home.items():
+                    if name in shipped:
+                        continue
+                    for m in re.finditer(r"`" + re.escape(name) + r"`", text):
+                        if not re.match(r"(?: \(|, )" + re.escape(pack) + r" pack", text[m.end():]):
+                            missing.append(f"{f.relative_to(root)}: `{name}` needs '({pack} pack)'")
+        self.assertEqual(missing, [])
+
     def test_every_support_path_a_skill_names_is_in_the_bundle(self) -> None:
         paw_build = _paw_build()
         root = _HOOKS_ROOT.parent
@@ -3663,6 +3682,9 @@ class TestGameSkillHelpers(unittest.TestCase):
             self.assertIn(term, r.stdout, complaint)
             self.assertNotIn("Step-up", r.stdout, complaint)
             self.assertNotIn("Specular occlusion", r.stdout, complaint)
+        r = self.run_tool("game-terms", "game_terms.py", "--symptom", "jumps feel unfair and floaty")
+        self.assertIn("Coyote time", r.stdout)
+        self.assertIn("Apex hang", r.stdout)
         r = self.run_tool("game-terms", "game_terms.py", "--symptom", "purple teapot outage")
         self.assertEqual(r.returncode, 1, r.stdout)
 

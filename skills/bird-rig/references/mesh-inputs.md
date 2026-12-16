@@ -7,7 +7,7 @@
 - A basecolor image texture with UVs on the closed mesh, so the eyelids match the head plumage. Without it the lids fall back to a dark slate colour (listed in `landmark_fallbacks`).
 - Dense enough that legs, beak and eyes have vertices at the measured heights (a few thousand vertices or more); multi-million-vertex meshes are fine headless.
 - Nothing else in the file: ground planes, turntables or stray islands either distort the normalisation or fail the bind.
-- Original or owner-authorized only, with the licence recorded. Paid mesh generation goes through `paid-spend`.
+- Original or owner-authorized only, with the licence recorded. Paid mesh generation goes through `paid-spend` (ops-and-platform pack).
 
 ## If you make reference images first
 Mesh generators that take turnaround sheets drift unless every view is conditioned on an approved anchor. Open and check each image before using it.

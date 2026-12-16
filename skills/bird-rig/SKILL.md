@@ -7,9 +7,9 @@ pack: game-and-media
 # Bird rig
 Two meshes of one bird share one skeleton: the open-wing T-pose mesh flies, the closed-wing mesh idles, walks and eats, and both bind to the same 52-bone `Bird_Rig`, so takeoff and touchdown are an instant mesh swap. Folding a single T-pose mesh tears the shoulders; get two meshes (`turnaround-sheets` makes the reference views).
 
-Run Blender steps as `blender -b --python-exit-code 1 --python <script> -- <flags>`: without the flag a crashed script exits 0. One heavy Blender job per machine (`heavy-run`). Every step in detail, with gotchas: `references/pipeline.md`.
+Run Blender steps as `blender -b --python-exit-code 1 --python <script> -- <flags>`: without the flag a crashed script exits 0. One heavy Blender job per machine (`heavy-run`, ops-and-platform pack). Every step in detail, with gotchas: `references/pipeline.md`.
 
-1. **Inputs:** original or owner-authorised meshes and sounds; paid generators through `paid-spend`; new looks start with 2-3 variants and the owner's pick (`look-change`). Spec: `references/mesh-inputs.md`.
+1. **Inputs:** original or owner-authorised meshes and sounds; paid generators through `paid-spend` (ops-and-platform pack); new looks start with 2-3 variants and the owner's pick (`look-change`). Spec: `references/mesh-inputs.md`.
 2. **Prove the toolchain:** Blender 4.0+ with numpy (`xvfb-run -a` on Linux without a display). Run `scripts/make_test_bird.py` `-- --out-dir <d>`, then steps 4 and 6 on its GLBs: `RIG_OK`, seven sheets, `DEMO_OK`. Then `--defect far-island` must make step 4 exit 2. The fixture proves the pipeline, not looks.
 3. **Audio (optional):** `python3 scripts/analyze_audio.py --coo call.wav --flap flaps.wav --out audio_analysis.json`; the call drives beak gape and throat, flap peaks lock takeoff downstrokes.
 4. **Rig:** `scripts/rig_bird_blender.py` `-- --open-glb O --closed-glb C --out-dir D --slug S` (plus `--audio-json J --coo-audio A --flap-audio B`). Writes `S_rigged.blend`, `S_rig_report.json`, seven `critique_*.png`. Exit 2 with `ERROR:` is a failed check: fix the input, never loosen a threshold. Bones and weights: `references/rig-spec.md`; actions: `references/animation.md`.
