@@ -13,8 +13,8 @@ matched frames (and the owner, for taste) does that.
 
 Exit codes: 0 ok, 1 a check failed (identical before/after, --strict warning, curve invariant,
 --expect-identical drift), 2 unusable input (missing file, unsupported PNG, size mismatch).
-PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced; alpha (including palette
-tRNS) is composited over black, so a transparent pixel counts as black. Convert anything else first,
+PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced; alpha (and any tRNS
+transparency) is composited over black, so a transparent pixel counts as black. Convert anything else first,
 e.g. `ffmpeg -i in.exr -pix_fmt rgb24 out.png`.
 """
 from __future__ import annotations
@@ -70,7 +70,11 @@ def read_png_rgb(path: Path):
         kind = data[pos + 4:pos + 8]
         chunk = data[pos + 8:pos + 8 + length]
         pos += 12 + length
+        if len(chunk) != length:
+            raise InputError(f"{path}: truncated {kind!r} chunk")
         if kind == b"IHDR":
+            if length != 13:
+                raise InputError(f"{path}: malformed IHDR ({length} bytes, expected 13)")
             w, h, depth, ctype, _c, _f, interlace = struct.unpack(">IIBBBBB", chunk)
         elif kind == b"PLTE":
             palette = chunk
@@ -89,6 +93,9 @@ def read_png_rgb(path: Path):
     if w == 0 or h == 0:
         raise InputError(f"{path}: empty image")
     bpp = channels * depth // 8
+    key = None
+    if ctype in (0, 2) and len(trns) >= 2 * channels:
+        key = struct.unpack(">" + "H" * channels, trns[:2 * channels])
     stride = w * bpp
     try:
         raw = zlib.decompress(bytes(idat))
@@ -138,6 +145,8 @@ def read_png_rgb(path: Path):
                 out[o] = row[px]
                 out[o + 1] = row[px + step]
                 out[o + 2] = row[px + 2 * step]
+            if key is not None and tuple(int.from_bytes(row[px + i * step:px + (i + 1) * step], "big") for i in range(channels)) == key:
+                out[o:o + 3] = b"\x00\x00\x00"
             if channels in (2, 4):
                 a = row[px + (channels - 1) * step]
                 for c in range(o, o + 3):

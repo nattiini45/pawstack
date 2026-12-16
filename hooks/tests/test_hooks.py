@@ -3657,6 +3657,28 @@ class TestGameSkillHelpers(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("50.000% of pixels changed", r.stdout)
 
+    def test_lookdev_rgb_transparency_key_and_bad_header(self) -> None:
+        import struct
+        import zlib
+
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+        rows = b"".join(b"\x00" + bytes([200, 180, 160] * 8 + [40, 60, 80] * 8) for _ in range(16))
+        head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0))
+        tail = chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+        plain, keyed = self.tmp / "rgb.png", self.tmp / "rgb_keyed.png"
+        plain.write_bytes(head + tail)
+        keyed.write_bytes(head + chunk(b"tRNS", struct.pack(">HHH", 200, 180, 160)) + tail)
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(plain), "--after", str(keyed))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("50.000% of pixels changed", r.stdout)
+        bad = self.tmp / "bad.png"
+        bad.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", b"\x00\x01") + tail)
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "stats", str(bad))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_bird_audio_override_keeps_the_other_saved_track(self) -> None:
         import importlib.util
 
@@ -3664,15 +3686,46 @@ class TestGameSkillHelpers(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("render_bird_demo_keep", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        saved = [{"name": n} for n in ("Bird_Call_SFX", "Bird_ClosingCall_SFX", "Bird_Takeoff_SFX", "Bird_LandingFlaps_SFX")]
+        saved = [{"name": n} for n in ("Bird_Call_SFX", "Bird_ClosingCall_SFX", "Bird_Takeoff_SFX", "Bird_LandingFlaps_SFX", "Ambience_Bed")]
 
         def names(rows: list) -> list:
             return [s["name"] for s in rows]
 
-        self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=True, flap=False)), ["Bird_Takeoff_SFX", "Bird_LandingFlaps_SFX"])
-        self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=False, flap=True)), ["Bird_Call_SFX", "Bird_ClosingCall_SFX"])
-        self.assertEqual(mod.saved_strips_to_keep(saved, coo=True, flap=True), [])
-        self.assertEqual(len(mod.saved_strips_to_keep(saved, coo=False, flap=False)), 4)
+        self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=True, flap=False)), ["Bird_Takeoff_SFX", "Bird_LandingFlaps_SFX", "Ambience_Bed"])
+        self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=False, flap=True)), ["Bird_Call_SFX", "Bird_ClosingCall_SFX", "Ambience_Bed"])
+        self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=True, flap=True)), ["Ambience_Bed"])
+        self.assertEqual(len(mod.saved_strips_to_keep(saved, coo=False, flap=False)), 5)
+
+    @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
+    def test_bird_saved_strip_keeps_its_volume_keys_in_blender(self) -> None:
+        import wave
+
+        wav = self.tmp / "tone.wav"
+        with wave.open(str(wav), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(b"\x10\x20" * 16000)
+        script = self.tmp / "probe.py"
+        script.write_text(
+            "import importlib.util, json, sys, bpy\n"
+            f"spec = importlib.util.spec_from_file_location('rbd', {str(self.SKILLS / 'bird-rig' / 'scripts' / 'render_bird_demo.py')!r})\n"
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+            "sc = bpy.context.scene; sc.sequence_editor_create()\n"
+            f"s = sc.sequence_editor.sequences.new_sound(name='Bird_Call_SFX', filepath={str(wav)!r}, channel=1, frame_start=1)\n"
+            "s.volume = 0.9; s.keyframe_insert(data_path='volume', frame=1)\n"
+            "s.volume = 0.0; s.keyframe_insert(data_path='volume', frame=40)\n"
+            "print('KEYS=' + json.dumps(mod.strip_volume_keys(sc, s)))\n",
+            encoding="utf-8",
+        )
+        r = subprocess.run(["blender", "-b", "--factory-startup", "--python-exit-code", "1", "--python", str(script)],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        line = next(x for x in r.stdout.splitlines() if x.startswith("KEYS="))
+        keys = json.loads(line[5:])
+        self.assertEqual([round(f) for f, _ in keys], [1, 40])
+        self.assertAlmostEqual(keys[0][1], 0.9, places=3)
+        self.assertAlmostEqual(keys[1][1], 0.0, places=3)
 
     def test_lookdev_squint_and_curve(self) -> None:
         img = self.tmp / "frame.png"

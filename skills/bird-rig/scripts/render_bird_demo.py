@@ -43,12 +43,38 @@ def contact_frames(start: int, end: int) -> list:
     return sorted({int(round(start + (end - start) * k / 5.0)) for k in range(6)})
 
 
-def saved_strips_to_keep(saved: list, coo: bool, flap: bool) -> list:
-    """Saved sound strips that stay: an override replaces only its own kind (call or wing flaps)."""
-    def is_call(strip: dict) -> bool:
-        return "call" in strip["name"].lower()
+def strip_kind(name: str) -> str:
+    n = name.lower()
+    if "call" in n:
+        return "call"
+    if "flap" in n or "takeoff" in n:
+        return "flap"
+    return "other"
 
-    return [s for s in saved if (not coo if is_call(s) else not flap)]
+
+def saved_strips_to_keep(saved: list, coo: bool, flap: bool) -> list:
+    """Saved sound strips that stay: an override replaces only its own kind; other strips always stay."""
+    replaced = {"call"} if coo else set()
+    if flap:
+        replaced.add("flap")
+    return [s for s in saved if strip_kind(s["name"]) not in replaced]
+
+
+def strip_volume_keys(scene, strip) -> list:
+    """(frame, volume) keyframes animating a strip's volume, read from the scene action."""
+    ad = scene.animation_data
+    if ad is None or ad.action is None:
+        return []
+    fcurves = getattr(ad.action, "fcurves", None)
+    if fcurves is None:
+        from bpy_extras import anim_utils
+        bag = anim_utils.action_get_channelbag_for_slot(ad.action, ad.action_slot)
+        fcurves = bag.fcurves if bag else []
+    path = strip.path_from_id("volume")
+    for fc in fcurves:
+        if fc.data_path == path:
+            return [(float(k.co[0]), float(k.co[1])) for k in fc.keyframe_points]
+    return []
 
 
 def freeze_check_pairs(frames: list) -> list:
@@ -121,8 +147,10 @@ def movie_frames(path: Path) -> int:
     return n
 
 
-def add_sound(strips, name, path, channel, start, offset=0, end=None, vol_keys=()):
+def add_sound(strips, name, path, channel, start, offset=0, end=None, vol_keys=(), volume=None):
     s = strips.new_sound(name=name, filepath=str(path), channel=channel, frame_start=start)
+    if volume is not None:
+        s.volume = volume
     if offset:
         s.frame_offset_start = offset
     if end is not None:
@@ -169,7 +197,8 @@ def main():
                 saved_audio.append({
                     "name": s.name, "filepath": bpy.path.abspath(s.sound.filepath), "channel": s.channel,
                     "frame_start": s.frame_start, "frame_offset_start": s.frame_offset_start,
-                    "frame_final_end": s.frame_final_end,
+                    "frame_final_end": s.frame_final_end, "volume": s.volume,
+                    "vol_keys": strip_volume_keys(scene, s),
                 })
     kept_audio = saved_strips_to_keep(saved_audio, coo=bool(args.coo_audio), flap=bool(args.flap_audio))
     for sa in kept_audio:
@@ -220,7 +249,8 @@ def main():
     for i, sa in enumerate(kept_audio):
         has_audio = True
         add_sound(strips, sa["name"], sa["filepath"], 6 + i, int(sa["frame_start"]),
-                  offset=int(sa["frame_offset_start"]), end=int(sa["frame_final_end"]))
+                  offset=int(sa["frame_offset_start"]), end=int(sa["frame_final_end"]),
+                  vol_keys=sa["vol_keys"], volume=sa["volume"])
 
     if has_audio:
         set_video_output(mux, work / "muxed.mp4", audio=True)
