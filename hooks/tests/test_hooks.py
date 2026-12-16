@@ -3696,36 +3696,21 @@ class TestGameSkillHelpers(unittest.TestCase):
         self.assertEqual(names(mod.saved_strips_to_keep(saved, coo=True, flap=True)), ["Ambience_Bed"])
         self.assertEqual(len(mod.saved_strips_to_keep(saved, coo=False, flap=False)), 5)
 
-    @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
-    def test_bird_saved_strip_keeps_its_volume_keys_in_blender(self) -> None:
-        import wave
+    def test_bird_saved_strip_volume_keys_are_read_from_the_scene_action(self) -> None:
+        import importlib.util
+        from types import SimpleNamespace as NS
 
-        wav = self.tmp / "tone.wav"
-        with wave.open(str(wav), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(8000)
-            w.writeframes(b"\x10\x20" * 16000)
-        script = self.tmp / "probe.py"
-        script.write_text(
-            "import importlib.util, json, sys, bpy\n"
-            f"spec = importlib.util.spec_from_file_location('rbd', {str(self.SKILLS / 'bird-rig' / 'scripts' / 'render_bird_demo.py')!r})\n"
-            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
-            "sc = bpy.context.scene; sc.sequence_editor_create()\n"
-            f"s = sc.sequence_editor.sequences.new_sound(name='Bird_Call_SFX', filepath={str(wav)!r}, channel=1, frame_start=1)\n"
-            "s.volume = 0.9; s.keyframe_insert(data_path='volume', frame=1)\n"
-            "s.volume = 0.0; s.keyframe_insert(data_path='volume', frame=40)\n"
-            "print('KEYS=' + json.dumps(mod.strip_volume_keys(sc, s)))\n",
-            encoding="utf-8",
-        )
-        r = subprocess.run(["blender", "-b", "--factory-startup", "--python-exit-code", "1", "--python", str(script)],
-                           capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
-        line = next(x for x in r.stdout.splitlines() if x.startswith("KEYS="))
-        keys = json.loads(line[5:])
-        self.assertEqual([round(f) for f, _ in keys], [1, 40])
-        self.assertAlmostEqual(keys[0][1], 0.9, places=3)
-        self.assertAlmostEqual(keys[1][1], 0.0, places=3)
+        path = self.SKILLS / "bird-rig" / "scripts" / "render_bird_demo.py"
+        spec = importlib.util.spec_from_file_location("render_bird_demo_keys", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        vol_path = 'sequence_editor.sequences_all["Bird_Call_SFX"].volume'
+        curve = NS(data_path=vol_path, keyframe_points=[NS(co=(1.0, 0.9)), NS(co=(40.0, 0.0))])
+        other = NS(data_path='sequence_editor.sequences_all["Bird_Call_SFX"].pan', keyframe_points=[NS(co=(1.0, 0.5))])
+        scene = NS(animation_data=NS(action=NS(fcurves=[other, curve])))
+        strip = NS(path_from_id=lambda prop: f'sequence_editor.sequences_all["Bird_Call_SFX"].{prop}')
+        self.assertEqual(mod.strip_volume_keys(scene, strip), [(1.0, 0.9), (40.0, 0.0)])
+        self.assertEqual(mod.strip_volume_keys(NS(animation_data=None), strip), [])
 
     def test_lookdev_squint_and_curve(self) -> None:
         img = self.tmp / "frame.png"
