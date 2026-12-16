@@ -1,6 +1,6 @@
 # pawstack
 
-Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **nine harnesses**: **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, and **Hark**.
+Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **ten harnesses**: **Codex**, **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, and **Hark**.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
 
@@ -27,7 +27,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
     - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
     - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py`, `hermes_plugin/` and the opt-in `pawlearn.py` loop, see `hooks/LEARN.md`; its scratch cleanup is report-only and deletes nothing, deletion is deferred), and `hooks/tests/test_hooks.py`.
-- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, and `workbuddy`.
+- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, and `codex`.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
 - `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
 - `dist/` — Gitignored compiled per-harness bundles.
@@ -82,6 +82,7 @@ Every session opens with `Don't settle for functional when exceptional is an opt
 | `capy` | file: first line of the always-on `AGENTS.md` block | no native hooks (`hooks.mode: advisory`) |
 | `hark` | file: first line of the project skill (`project-skill.md`) | no hooks (`hooks.mode: advisory`) |
 | `zcode` | file: first line of the always-on `AGENTS.md` block | hooks advisory, none wired |
+| `codex` | hook: plugin `SessionStart` `additionalContext`, once per `session_id`, ahead of the compiled rules | plugin `hooks/hooks.json` wires only `SessionStart` |
 | `qoder` | file: first line of the always-on `AGENTS.md` block | manifest wires no `SessionStart` (first wired hook is per prompt) |
 
 Hook hosts keep the line out of their rules file, so no host gets it twice. File hosts add 60 B of always-on text.
@@ -96,6 +97,20 @@ python -B scripts/upstream_refs.py status         # verified / UNAVAILABLE per f
 ```
 
 Checkouts go to `~/.cache/pawstack/upstream` (override `--dir` or `PAWSTACK_UPSTREAM_DIR`), outside the install target. Installed skills call the installed copy (`<root>/scripts/upstream_refs.py path <family> <file>`), which re-verifies commit, tree id and a clean family root plus licence files (no edits, untracked files, hiding index flags or symlinks) on every read, and serves Markdown only. A fetched family folder can contain upstream scripts (impeccable's `scripts/` launcher, for example): they arrive as part of the pinned tree but are never served or run, and nothing downloads their binaries, CLIs or npm packages; the skills say so. `fetch` repairs only a slot it created, fetching the new checkout first and keeping the old one beside it (`<rev>.replaced-*`); any other directory in a slot is refused and left untouched. Without a verified checkout the skills use their own fallback and label it. Read each upstream licence in its checkout before relying on it.
+
+### Codex native plugin
+
+Build the selected packs locally before registering the marketplace. The generated bundle is not checked in, so register this checkout rather than its GitHub URL. Run from the repository root:
+
+```sh
+python -B scripts/build.py --host codex --pack core
+codex plugin marketplace add .
+codex plugin add pawstack@pawstack-local
+```
+
+Open a new local Codex chat and invoke a Pawstack skill, such as **pickup**. For automatic rule context, review the plugin's **SessionStart** hook in Codex (Settings → Hooks or `/hooks`). Only the approved hook reads the compiled rules; it does not block commands, and `/careful` and `/freeze` are advisory. Run the pre-PR gate explicitly. Python 3.10+ must be on PATH for the hook (use `python3` on macOS/Linux).
+
+To update, rebuild with the desired packs, then remove and re-add `pawstack@pawstack-local` so Codex copies the new bundle. Review the hook again if Codex requests it. To remove the plugin, run `codex plugin remove pawstack@pawstack-local`.
 
 ### External pack sources
 

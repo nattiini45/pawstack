@@ -1365,6 +1365,89 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
                     proc.wait(timeout=5)
 
 
+class CodexAdapterBuildTests(unittest.TestCase):
+    def test_native_codex_plugin_and_session_hook(self) -> None:
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        sys.path.insert(0, str(_HOOKS_ROOT.parent / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+
+        with tempfile.TemporaryDirectory(prefix="pawstack codex ") as tmp:
+            root = Path(tmp)
+            bundle = paw_build.build_host_bundle(paw_build.REPO_ROOT, "codex", "core")
+            plugin = json.loads(bundle[".codex-plugin/plugin.json"])
+            self.assertEqual(plugin["name"], "pawstack")
+            self.assertEqual(plugin["skills"], "./skills")
+            for notice in ("LICENSE", "THIRD_PARTY.md"):
+                self.assertEqual(bundle[notice], (paw_build.REPO_ROOT / notice).read_bytes())
+            self.assertIn("skills/pickup/SKILL.md", bundle)
+            self.assertEqual(bundle["skills/ship-deploy/agents/openai.yaml"], b"policy:\n  allow_implicit_invocation: false\n")
+            self.assertNotIn("skills/pickup/agents/openai.yaml", bundle)
+            self.assertEqual(sum(name.endswith("/SKILL.md") for name in bundle), 12)
+            hook_path = plugin["hooks"].removeprefix("./")
+            hooks = json.loads(bundle[hook_path])["hooks"]
+            self.assertEqual(set(hooks), {"SessionStart"})
+            handler = hooks["SessionStart"][0]["hooks"][0]
+            key = "commandWindows" if os.name == "nt" else "command"
+            command = handler[key].split(" ", 1)[1]
+            for name in ("rules.md", "hooks/shims/codex_session_start.py"):
+                dest = root / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(bundle[name])
+            # Codex sets PLUGIN_ROOT (and CLAUDE_PLUGIN_ROOT) for plugin hooks: openai/codex codex-rs/hooks/src/engine/discovery.rs.
+            result = subprocess.run(
+                f'"{sys.executable}" {command}', shell=True,
+                env={**os.environ, "PLUGIN_ROOT": str(root)}, input="{}",
+                capture_output=True, text=True, encoding="utf-8", timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            hook_output = json.loads(result.stdout)["hookSpecificOutput"]
+            self.assertEqual(hook_output["hookEventName"], "SessionStart")
+            self.assertIn("Pawstack plugin root", hook_output["additionalContext"])
+            self.assertIn(bundle["rules.md"].decode("utf-8").strip(), hook_output["additionalContext"])
+            (root / "rules.md").unlink()
+            no_rules = subprocess.run(
+                f'"{sys.executable}" {command}', shell=True,
+                env={**os.environ, "PLUGIN_ROOT": str(root)}, input="{}",
+                capture_output=True, text=True, encoding="utf-8", timeout=10,
+            )
+            self.assertEqual(no_rules.returncode, 0, no_rules.stderr)
+            self.assertEqual(no_rules.stdout, "")
+
+
+class CodexManualOnlyFrontmatterTests(unittest.TestCase):
+    """A --sources skill marked manual_only only in its own frontmatter still gets the Codex explicit-only sidecar."""
+
+    def test_frontmatter_manual_only_emits_codex_policy(self) -> None:
+        root = _HOOKS_ROOT.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp) / "kit"
+            for name, extra in (("kit-manual", "manual_only: true\n"), ("kit-auto", "")):
+                (kit / "skills" / name).mkdir(parents=True)
+                (kit / "skills" / name / "SKILL.md").write_text(
+                    f"---\nname: {name}\ndescription: Load before fixture work. Example external skill for tests.\n{extra}---\n# {name}\n1. Do it.\n",
+                    encoding="utf-8")
+            (kit / "pawstack-pack.json").write_text(json.dumps({"schema_version": 1, "name": "kit", "entry_skill": "kit-auto",
+                "packs": {"main": {"description": "Fixture pack.", "hosts": None, "skills": ["kit-auto", "kit-manual"]}}}), encoding="utf-8")
+            sources = Path(tmp) / "sources.json"
+            sources.write_text(json.dumps({"schema_version": 1, "sources": {"kit": {"path": str(kit)}}}), encoding="utf-8")
+            out = Path(tmp) / "dist"
+            r = _run_py(root / "scripts" / "build.py", ["--host", "codex", "--pack", "core,kit:main", "--sources", str(sources),
+                        "--out", str(out)], cwd=str(root))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            skills = out / "codex" / "skills"
+            self.assertEqual((skills / "kit-manual" / "agents" / "openai.yaml").read_bytes(),
+                             b"policy:\n  allow_implicit_invocation: false\n")
+            self.assertFalse((skills / "kit-auto" / "agents" / "openai.yaml").exists())
+
+
 class HarkAdapterBuildTests(unittest.TestCase):
     """Hark adapter: always-on core -> one project skill, playbooks -> custom skills (<= 160-char descriptions)."""
 
@@ -3092,6 +3175,7 @@ class TestSessionStartLine(unittest.TestCase):
         "workbuddy": "workbuddy.py",
         "mcode": "mcode.py",
         "antigravity": "antigravity.py",
+        "codex": "codex_session_start.py",
     }
     RULES_HOSTS = ("capy", "hark", "qoder", "zcode")
 

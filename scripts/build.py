@@ -549,6 +549,9 @@ def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills
         if hooks_cfg:
             body["hooks"] = [hooks_cfg]
         out[spec["file"]] = (json.dumps(body, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if manifest.get("bundle_notices"):
+        for notice in ("LICENSE", "THIRD_PARTY.md"):
+            out[notice] = (root / notice).read_bytes()
     adapter_dir = root / "adapters" / manifest["id"]
     for src_rel, dest_rel in sorted((manifest.get("bundle_assets") or {}).items()):
         out[dest_rel] = (adapter_dir / src_rel).read_bytes()
@@ -671,6 +674,8 @@ def build_host_bundle(
         banner = f"<!-- AUTO-GENERATED from skills/{skill}/SKILL.md — do not edit directly -->\n"
         compiled_skill = fm_out + banner + body_resolved.rstrip("\n") + "\n"
         files[f"{skills_subdir}/{skill}/SKILL.md"] = compiled_skill.encode("utf-8")
+        if (skill in manual_only_set or bool(fields.get("manual_only", False))) and manifest["frontmatter"].get("manual_only_policy") == "codex":
+            files[f"{skills_subdir}/{skill}/agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 
     # 4. Hooks runtime bundle (excluding tests and bytecode)
     hooks_dir = root / "hooks"
