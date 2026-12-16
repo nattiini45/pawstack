@@ -1,4 +1,4 @@
-"""E9/E18 Stop hook: timed-wait promises, running background tasks, uncommitted/unpushed work."""
+"""E9/E18/E27 Stop hook: timed-wait promises, running background tasks, uncommitted/unpushed work, new AGENTS.md rot."""
 
 from __future__ import annotations
 
@@ -180,6 +180,7 @@ def check_stop(
     payload: dict[str, Any],
     touched_uncommitted: Callable[[], list[str]] | None = None,
     unpushed_commits: Callable[[], int] | None = None,
+    agents_md_findings: Callable[[], list[str]] | None = None,
 ) -> Verdict:
     """Evaluate Stop hook across Claude Code, Antigravity, Qoder, and ZCode payloads.
 
@@ -231,6 +232,14 @@ def check_stop(
         rule_ids.append("E9:unpushed-commits")
         reasons.append(f"{unpushed} commit(s) on this branch are not pushed")
         fixes.append("Push the branch if ready, or note the unpushed commits explicitly.")
+
+    # 4. E27: fail-level AGENTS.md rot this branch introduced (leak, cap, markers); advisory and older findings never block.
+    agents = agents_md_findings() if agents_md_findings else []
+    if agents:
+        rule_ids.append("E27:agents-md")
+        suffix = "; ..." if len(agents) > 3 else ""
+        reasons.append(f"{len(agents)} new AGENTS.md finding(s) from this branch ({'; '.join(agents[:3])}{suffix})")
+        fixes.append("Remove the leaked value, repair the PAWSTACK markers so one pair remains, or trim the file under the 8 KB cap; `cli_gate.py agents-md` lists every finding.")
 
     if not reasons:
         return allow()

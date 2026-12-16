@@ -23,6 +23,7 @@
     "description_lead_limit": null,
     "name_matches_directory": true
   },
+  "session_start": "rules",
   "hooks": {
     "mode": "claude_settings",
     "shim": "qoder.py",
@@ -59,6 +60,7 @@
     "PATH:skills": "~/.qoder/skills",
     "PATH:rules": "~/.qoder/AGENTS.md",
     "PRE_PR_GATE": "python -B \"~/.qoder/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"~/.qoder/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Enforced (Qoder IDE; Desktop CLI unverified):** Wired via `settings.json` (`qoder.py` exit-2 + `rule_id`/fix stderr). Verify hook firing on desktop CLI before relying on blocks.",
     "CAPABILITY:hook_runtime": "Qoder IDE JSON hooks (`qoder.py` with E11 `rule_id + fix` stderr, opt-in `Stop`) + per-repo git hooks + `cli_gate.py`."
   }

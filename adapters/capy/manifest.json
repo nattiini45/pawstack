@@ -23,6 +23,7 @@
     "description_lead_limit": null,
     "name_matches_directory": true
   },
+  "session_start": "rules",
   "hooks": {
     "mode": "advisory",
     "shim": "cli_gate.py",
@@ -50,6 +51,7 @@
     "PATH:skills": "<drive>/skills",
     "PATH:rules": "<drive>/AGENTS.md",
     "PRE_PR_GATE": "python3 -B \"<drive>/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python3 -B \"<drive>/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Advisory (Capy.ai):** Capy has no native PreToolUse hook API; `/careful` and `/freeze` are advisory here. Run `cli_gate.py pre-pr` before every PR and rely on CI checks.",
     "CAPABILITY:hook_runtime": "Advisory skill rules + per-repo git hooks + mandatory `cli_gate.py pre-pr` (Capy PR tools may bypass local git hooks)."
   }

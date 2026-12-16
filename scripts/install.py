@@ -308,6 +308,21 @@ def load_ledger(target_dir: Path) -> dict[str, Any] | None:
     return json.loads(ledger_path.read_text(encoding="utf-8"))
 
 
+def _source_label(entry: dict[str, Any] | None) -> str:
+    if not entry:
+        return "none"
+    return str(entry.get("rev") or entry.get("kind") or "?")[:12]
+
+
+def _source_change(old: dict[str, Any] | None, new: dict[str, Any] | None) -> str:
+    old_label, new_label = _source_label(old), _source_label(new)
+    if old and new and old_label == new_label:
+        old_sha = str(old.get("manifest_sha256", "?"))[:12]
+        new_sha = str(new.get("manifest_sha256", "?"))[:12]
+        return f"{old_label} manifest {old_sha} -> {new_sha}"
+    return f"{old_label} -> {new_label}"
+
+
 def _remove_empty_parents(path: Path, stop: Path) -> None:
     while path != stop and path.is_relative_to(stop) and path.is_dir() and not any(path.iterdir()):
         path.rmdir()
@@ -332,12 +347,11 @@ def run_install(
     prior_files: dict[str, str] = dict(prior_ledger.get("files", {}))
     actions: list[str] = []
     prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
-    new_sources = {kit.name: kit.ledger_entry() for kit in toolkits or []}
+    new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
     for name in sorted(set(prior_sources) | set(new_sources)):
-        old_rev = (prior_sources.get(name) or {}).get("rev") or ((prior_sources.get(name) or {}).get("kind") or "none")
-        new_rev = (new_sources.get(name) or {}).get("rev") or ((new_sources.get(name) or {}).get("kind") or "none")
-        if prior_sources.get(name) != new_sources.get(name):
-            actions.append(f"source {name}: {old_rev[:12]} -> {new_rev[:12]}")
+        old, new = prior_sources.get(name), new_sources.get(name)
+        if old != new:
+            actions.append(f"source {name}: {_source_change(old, new)}")
     new_ledger_files: dict[str, str] = {}
 
     # Guardrail: never touch forbidden user files (SOUL.md, preferences.yaml)

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import os
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -96,11 +99,81 @@ class ExternalPackSourceTests(unittest.TestCase):
         self.assertIn("skills/fixture-entry/SKILL.md", bundle)
 
     def test_no_sources_is_byte_identical(self) -> None:
+        kits = self.toolkits(self.path_sources(["fixture-entry"]))
         for host in paw_build.discover_harness_ids(ROOT):
-            self.assertEqual(
-                paw_build.build_host_bundle(ROOT, host, "all"),
-                paw_build.build_host_bundle(ROOT, host, "all", toolkits=[]),
-            )
+            with self.subTest(host=host):
+                plain = paw_build.build_host_bundle(ROOT, host, "core")
+                self.assertNotIn("sources", json.loads(plain["build-manifest.json"]))
+                self.assertEqual(plain, paw_build.build_host_bundle(ROOT, host, "core", toolkits=kits))
+
+    def test_unselected_manual_only_does_not_flip_repo_skill(self) -> None:
+        kit = write_toolkit(self.tmp / "kit", ["fixture-entry"])
+        manifest = json.loads((kit / "pawstack-pack.json").read_text(encoding="utf-8"))
+        manifest["packs"]["legacy"] = {"skills": ["pickup"]}
+        manifest["manual_only"] = ["pickup"]
+        (kit / "pawstack-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (kit / "skills" / "pickup").mkdir()
+        (kit / "skills" / "pickup" / "SKILL.md").write_text(SKILL.format(name="pickup"), encoding="utf-8")
+        kits = self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"path": str(kit)}}))
+        for host in ("claude-code", "workbuddy"):
+            with self.subTest(host=host):
+                self.assertEqual(
+                    paw_build.build_host_bundle(ROOT, host, "core"),
+                    paw_build.build_host_bundle(ROOT, host, "core", toolkits=kits),
+                )
+
+    def test_ssh_urls_without_password_keep_git_errors(self) -> None:
+        for url in ("git@host.invalid:team/x.git", "ssh://git@host.invalid/team/x.git"):
+            with self.subTest(url=url):
+                self.assertEqual(
+                    paw_sources._git_error_text("fatal: Could not read from remote repository.\n", url),
+                    "fatal: Could not read from remote repository.",
+                )
+
+    def test_sources_file_scalar_named_by_json_type(self) -> None:
+        f = self.tmp / "s.json"
+        for raw, kind in (("null", "null"), ('"x"', "string"), ("5", "number"), ("true", "boolean"), ("[]", "array")):
+            with self.subTest(raw=raw):
+                f.write_text(raw, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, f"top level is a JSON {kind};"):
+                    paw_sources.load_sources(f)
+
+    def test_source_named_pawstack_cannot_replace_repo_skills(self) -> None:
+        write_toolkit(self.tmp / "kit", ["pickup"])
+        f = write_sources(self.tmp / "s.json", {"pawstack": {"path": str(self.tmp / "kit")}})
+        with self.assertRaisesRegex(ValueError, "collides with pawstack"):
+            paw_build.build_host_bundle(ROOT, "capy", "core,pawstack:main", toolkits=self.toolkits(f))
+
+    def test_collision_only_checked_for_selected_packs(self) -> None:
+        kit = write_toolkit(self.tmp / "kit", ["fixture-entry"])
+        manifest = json.loads((kit / "pawstack-pack.json").read_text(encoding="utf-8"))
+        manifest["packs"]["legacy"] = {"skills": ["commit"]}
+        (kit / "pawstack-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (kit / "skills" / "commit").mkdir()
+        (kit / "skills" / "commit" / "SKILL.md").write_text(SKILL.format(name="commit"), encoding="utf-8")
+        kits = self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"path": str(kit)}}))
+        bundle = paw_build.build_host_bundle(ROOT, "capy", "core,fixture:main", toolkits=kits)
+        self.assertEqual(bundle["skills/commit/SKILL.md"], paw_build.build_host_bundle(ROOT, "capy", "core")["skills/commit/SKILL.md"])
+        with self.assertRaisesRegex(ValueError, "collides with pawstack"):
+            paw_build.build_host_bundle(ROOT, "capy", "fixture:legacy", toolkits=kits)
+
+    def test_non_string_skill_name_refused(self) -> None:
+        kit = write_toolkit(self.tmp / "kit", ["fixture-entry"])
+        for bad in (["fixture-entry", 5], [5]):
+            with self.subTest(bad=bad):
+                manifest = json.loads((kit / "pawstack-pack.json").read_text(encoding="utf-8"))
+                manifest["packs"]["main"]["skills"] = bad
+                (kit / "pawstack-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "invalid skill name 5"):
+                    paw_sources.load_toolkit("fixture", "path", kit, None)
+
+    def test_trailing_newline_refused_in_name_and_rev(self) -> None:
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": "https://example.invalid/k.git", "rev": "a" * 40 + "\n"}})
+        with self.assertRaisesRegex(ValueError, "40-hex"):
+            paw_sources.load_sources(f)
+        f = write_sources(self.tmp / "s.json", {"fixture\n": {"path": "/x"}})
+        with self.assertRaisesRegex(ValueError, "source name"):
+            paw_sources.load_sources(f)
 
     def test_sources_rejects_unpinned_rev(self) -> None:
         f = write_sources(self.tmp / "s.json", {"fixture": {"git": "https://example.invalid/kit.git", "rev": "main"}})
@@ -179,16 +252,48 @@ class ExternalPackSourceTests(unittest.TestCase):
             self.toolkits(f)
 
     def test_fetch_runs_no_toolkit_hooks(self) -> None:
-        repo, _ = self.git_kit(["fixture-entry"])
-        hook = repo / ".githooks" / "post-checkout"
-        hook.parent.mkdir()
+        repo, rev = self.git_kit(["fixture-entry"])
+        template = self.tmp / "template"
+        (template / "hooks").mkdir(parents=True)
         marker = self.tmp / "ran"
+        hook = template / "hooks" / "post-checkout"
         hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
         hook.chmod(0o755)
-        git("config", "core.hooksPath", ".githooks", cwd=repo)
-        rev = commit_all(repo, "hook")
-        self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": rev}}))
+        with mock.patch.dict(os.environ, {"GIT_TEMPLATE_DIR": str(template)}):
+            self.toolkits(write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": rev}}))
+        self.assertTrue((self.cache / "fixture" / rev / ".git" / "hooks" / "post-checkout").is_file())
         self.assertFalse(marker.exists())
+
+    def _protocol_v0(self):
+        return mock.patch.dict(
+            os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.version", "GIT_CONFIG_VALUE_0": "0"}
+        )
+
+    def test_fetch_falls_back_when_server_refuses_commit_fetch(self) -> None:
+        repo, first = self.git_kit(["fixture-entry"])
+        (repo / "README.md").write_text("later\n", encoding="utf-8")
+        commit_all(repo, "later")
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": first}})
+        with self._protocol_v0():
+            kits = self.toolkits(f)
+        self.assertEqual(kits[0].rev, first)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=kits[0].root), first)
+        self.assertFalse((kits[0].root / "README.md").exists())
+
+    def test_fetch_fallback_still_refuses_unknown_commit(self) -> None:
+        repo, _ = self.git_kit(["fixture-entry"])
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": "d" * 40}})
+        with self._protocol_v0(), self.assertRaisesRegex(RuntimeError, "source fixture: rev d{40} not found"):
+            self.toolkits(f)
+        self.assertFalse((self.cache / "fixture" / ("d" * 40)).exists())
+
+    def test_ledger_records_only_contributing_sources(self) -> None:
+        f = self.path_sources(["fixture-entry"])
+        target = self.tmp / "target"
+        _, out = self.install(target, f, pack="core")
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("sources", ledger)
+        self.assertNotIn("source fixture", out)
 
     # install lifecycle -------------------------------------------------
 
@@ -232,6 +337,93 @@ class ExternalPackSourceTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(paw_install.main(["--uninstall", "--target-dir", str(target)]), 0)
         self.assertFalse((target / "skills" / "fixture-entry" / "SKILL.md").exists())
+
+    def test_check_budgets_prints_one_line_error_for_bad_toolkit(self) -> None:
+        f = self.path_sources(["fixture-entry"])
+        (self.tmp / "kit" / "pawstack-pack.json").unlink()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = paw_budgets.main(["--sources", str(f), "--sources-cache", str(self.cache)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.getvalue(), "ERROR: source fixture: pawstack-pack.json is missing\n")
+
+    def test_git_error_redacts_credentials_with_at_and_slash(self) -> None:
+        self.assertEqual(
+            paw_sources._git_error_text("fatal: 'https://user:p@ss@host.invalid/x.git' failed"),
+            "fatal: 'https://***@host.invalid/x.git' failed",
+        )
+        self.assertEqual(
+            paw_sources._git_error_text("fatal: 'https://user:abc/def@host.invalid/x.git' failed"),
+            "fatal: 'https://***@host.invalid/x.git' failed",
+        )
+        withheld = paw_sources._git_error_text("fatal: host: ss", "https://user:p@ss/w0rd@host.invalid/x.git")
+        self.assertIn("withheld", withheld)
+        self.assertNotIn("host: ss", withheld)
+        clean = "fatal: 'https://host.invalid/team/x.git' and 'file:///tmp/x' failed"
+        self.assertEqual(paw_sources._git_error_text(clean), clean)
+
+    def test_unreachable_source_with_credentials_leaks_nothing(self) -> None:
+        url = "https://user:p@ss/w0rd@host.invalid/x.git"
+        f = write_sources(self.tmp / "s.json", {"demo": {"git": url, "rev": "e" * 40}})
+        with self.assertRaises(RuntimeError) as ctx:
+            self.toolkits(f)
+        msg = str(ctx.exception)
+        self.assertIn("source demo: git fetch failed: ", msg)
+        for part in ("user", "p@ss", "w0rd", "ss/"):
+            self.assertNotIn(part, msg.replace("source demo", ""))
+
+    def test_sources_file_not_an_object_is_named(self) -> None:
+        f = self.tmp / "s.json"
+        for raw in ("[]", "not json"):
+            with self.subTest(raw=raw):
+                f.write_text(raw, encoding="utf-8")
+                with self.assertRaises(ValueError) as ctx:
+                    paw_sources.load_sources(f)
+                self.assertIn(str(f), str(ctx.exception))
+                self.assertIn("JSON object", str(ctx.exception))
+
+    def test_check_budgets_one_line_error_for_non_object_sources(self) -> None:
+        f = self.tmp / "s.json"
+        f.write_text("[]", encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = paw_budgets.main(["--sources", str(f), "--sources-cache", str(self.cache)])
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.getvalue().startswith("ERROR: "), err.getvalue())
+        self.assertEqual(err.getvalue().count("\n"), 1)
+
+    def test_changed_path_source_says_what_changed(self) -> None:
+        f = self.path_sources(["fixture-entry", "fixture-old"])
+        target = self.tmp / "target"
+        _, first = self.install(target, f)
+        self.assertIn("source fixture: none -> path", first)
+        _, same = self.install(target, f)
+        self.assertNotIn("source fixture", same)
+        manifest_path = self.tmp / "kit" / "pawstack-pack.json"
+        old_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["packs"]["main"]["skills"] = ["fixture-entry"]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        new_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        _, changed = self.install(target, f)
+        self.assertIn(f"source fixture: path manifest {old_sha[:12]} -> {new_sha[:12]}", changed)
+        self.assertNotIn("path -> path", changed)
+
+    def test_unreachable_git_source_message_is_text(self) -> None:
+        missing = self.tmp / "nope"
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": missing.as_uri(), "rev": "c" * 40}})
+        with self.assertRaises(RuntimeError) as ctx:
+            self.toolkits(f)
+        msg = str(ctx.exception)
+        self.assertNotIn("['", msg)
+        self.assertIn("source fixture: git fetch failed: ", msg)
+        self.assertNotIn("\n", msg)
+
+    def test_git_error_redacts_url_credentials(self) -> None:
+        self.assertEqual(
+            paw_sources._git_error_text("fatal: unable to access 'https://user:tok@host.invalid/x.git/': boom\n\nretry\n"),
+            "fatal: unable to access 'https://***@host.invalid/x.git/': boom retry",
+        )
 
     def test_install_aborts_before_write_when_source_missing(self) -> None:
         f = write_sources(self.tmp / "s.json", {"fixture": {"git": (self.tmp / "nope").as_uri(), "rev": "b" * 40}})

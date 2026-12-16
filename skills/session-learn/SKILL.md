@@ -13,7 +13,7 @@ manual_only: true
 5. Prove each new check fails red on a real past mistake. Delete checks whose trigger no longer fires.
 6. Skills: one workflow each, a trigger-first description, numbered steps, a `**Reply:**` line; depth goes in references or scripts. Test in the real mode, unattended included.
 7. Check byte budgets before touching always-on rules ({{PATH:rules}} and the harness cap). Move runbooks into skills instead of overflowing.
-8. Scrub names, paths, devices, internal IPs and session ids. Org-wide lessons go to a pawstack PR; repo invariants go to the repo's `AGENTS.md`.
+8. Scrub names, paths, devices, internal IPs and session ids. Org-wide lessons go to a pawstack PR; repo invariants go to the repo's `AGENTS.md` via `agents-md-refine`.
 9. Show the owner exact diffs, with the failure each prevents and its enforcer level; apply only what they approve. Never edit installed copies; change the source and rebuild.
 
 **Reply:** corpus and exclusions, lessons accepted (problem, enforcer, level), rejected with reason, backlog, files changed or awaiting approval.

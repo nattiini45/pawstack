@@ -26,6 +26,7 @@
     "description_lead_limit": null,
     "name_matches_directory": true
   },
+  "session_start": "hook",
   "hooks": {
     "mode": "claude_settings",
     "shim": "workbuddy.py",
@@ -72,6 +73,7 @@
     "PATH:skills": "~/.workbuddy-ai/skills",
     "PATH:rules": "~/.workbuddy-ai/AGENTS.md",
     "PRE_PR_GATE": "python -B \"~/.workbuddy-ai/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"~/.workbuddy-ai/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Enforced (WorkBuddy AI):** Wired via `settings.json` (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`) with headless `ask`->warning degradation and fail-closed `/freeze`. Always-on rules are re-injected by the `SessionStart` hook because WorkBuddy only auto-loads `AGENTS.md` from the project root, not from the config dir.",
     "CAPABILITY:hook_runtime": "Native `settings.json` (`workbuddy.py` on 5 events + `PYTHONUTF8=1`) + per-repo git hooks + `cli_gate.py`. Hooks execute under Git Bash on Windows, so the installer binds an absolute Python interpreter."
   }

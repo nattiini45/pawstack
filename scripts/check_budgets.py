@@ -41,6 +41,14 @@ def extract_frontmatter_and_body(raw_bytes: bytes) -> tuple[bytes, bytes, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description="Check pawstack compiled bundle budgets across every configured harness.")
     parser.add_argument("--root", default=None, help="Repository root (default: parent of scripts/)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report instead of Markdown")

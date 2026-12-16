@@ -38,7 +38,7 @@ HARNESS_IDS = discover_harness_ids()
 # Path tokens that must always match the install layout (install.default_target or
 # install.portable_root + manifest paths). build.py derives them at install time and
 # load_adapter() rejects manifests whose portable values drift from that layout.
-LAYOUT_TOKENS = ("PATH:worker", "PATH:quirks", "PATH:skills", "PATH:rules", "PRE_PR_GATE")
+LAYOUT_TOKENS = ("PATH:worker", "PATH:quirks", "PATH:skills", "PATH:rules", "PRE_PR_GATE", "UPSTREAM_REFS")
 ADAPTER_PLACEHOLDER_RE = re.compile(r"@[A-Z][A-Z_]*@")
 
 CANONICAL_TOKENS = frozenset({
@@ -57,6 +57,7 @@ CANONICAL_TOKENS = frozenset({
     "PATH:skills",
     "PATH:rules",
     "PRE_PR_GATE",
+    "UPSTREAM_REFS",
     "CAPABILITY:safety_banner",
     "CAPABILITY:hook_runtime",
 })
@@ -208,25 +209,46 @@ def load_packs(root: Path) -> dict[str, Any]:
     return json.loads(read_utf8(root / "packs.json"))
 
 
-def merge_toolkits(root: Path, packs_data: dict[str, Any], toolkits: list[Any]) -> tuple[dict[str, Any], dict[str, Path]]:
-    """Add external toolkit packs as `<source>:<pack>`; return merged packs and each skill's source dir."""
+def merge_toolkits(
+    root: Path, packs_data: dict[str, Any], toolkits: list[Any], selected_packs: list[str] | None = None
+) -> tuple[dict[str, Any], dict[str, Path]]:
+    """Add external toolkit packs as `<source>:<pack>`; return merged packs and each selected skill's source dir.
+
+    Collisions are checked only for toolkit packs in `selected_packs` (all packs when None).
+    """
     merged = {**packs_data, "packs": dict(packs_data["packs"]), "manual_only": list(packs_data.get("manual_only", []))}
     skill_dirs: dict[str, Path] = {}
-    owner: dict[str, str] = {p.parent.name: "pawstack" for p in (root / "skills").glob("*/SKILL.md")}
+    owner: dict[str, str | None] = {p.parent.name: None for p in (root / "skills").glob("*/SKILL.md")}
     for kit in toolkits:
         for pack, info in kit.packs.items():
-            merged["packs"][f"{kit.name}:{pack}"] = {**info, "default": False}
+            key = f"{kit.name}:{pack}"
+            merged["packs"][key] = {**info, "default": False}
+            if selected_packs is not None and key not in selected_packs:
+                continue
             for skill in info["skills"]:
-                prior = owner.get(skill)
-                if prior is not None and prior != kit.name:
-                    raise ValueError(f"source {kit.name}: skill {skill!r} collides with {prior}")
+                if skill in owner and owner[skill] != kit.name:
+                    raise ValueError(f"source {kit.name}: skill {skill!r} collides with {owner[skill] or 'pawstack'}")
                 owner[skill] = kit.name
                 skill_dirs[skill] = kit.skill_file(skill).parent
-        merged["manual_only"].extend(s for s in kit.manual_only if s not in merged["manual_only"])
+                if skill in kit.manual_only and skill not in merged["manual_only"]:
+                    merged["manual_only"].append(skill)
     return merged, skill_dirs
 
 
+def contributing_toolkits(toolkits: list[Any], selected_packs: list[str]) -> list[Any]:
+    return [kit for kit in toolkits if any(f"{kit.name}:{pack}" in selected_packs for pack in kit.packs)]
+
+
 def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
+    skills: list[str] = []
+    for p in select_packs(packs_data, pack_arg, host):
+        for s in packs_data["packs"][p]["skills"]:
+            if s not in skills:
+                skills.append(s)
+    return skills
+
+
+def select_packs(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
     packs_map = packs_data["packs"]
     if pack_arg == "all":
         selected_packs = [
@@ -244,12 +266,7 @@ def resolve_pack_skills(packs_data: dict[str, Any], pack_arg: str, host: str | N
                 raise ValueError(
                     f"Pack {p!r} is restricted to hosts {allowed_hosts}; cannot build for host {host!r}"
                 )
-    skills: list[str] = []
-    for p in selected_packs:
-        for s in packs_map[p]["skills"]:
-            if s not in skills:
-                skills.append(s)
-    return skills
+    return selected_packs
 
 
 def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> dict[str, str]:
@@ -261,6 +278,7 @@ def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> d
         "PATH:skills": f"{root_str}/{paths['skills_subdir']}",
         "PATH:rules": f"{root_str}/{paths['rules_file']}",
         "PRE_PR_GATE": f'{python_cmd} -B "{root_str}/hooks/shims/cli_gate.py" pre-pr',
+        "UPSTREAM_REFS": f'{python_cmd} -B "{root_str}/scripts/upstream_refs.py"',
     }
     for key in manifest.get("install", {}).get("descriptive_tokens", []):
         out.pop(key, None)
@@ -283,6 +301,8 @@ def load_adapter(root: Path, host: str) -> tuple[dict[str, Any], str]:
     inst = manifest.get("install")
     if not isinstance(inst, dict) or not inst.get("default_target") or inst.get("python") not in ("python", "python3"):
         raise ValueError(f"{label}: 'install' needs 'default_target' and 'python' ('python' or 'python3')")
+    if manifest.get("session_start") not in ("hook", "rules"):
+        raise ValueError(f"{label}: 'session_start' must be 'hook' (a session-start hook injects core/session-start.md) or 'rules'")
     portable_root = str(inst.get("portable_root") or inst["default_target"])
     for key, expected in layout_tokens(manifest, portable_root, inst["python"]).items():
         if manifest["tokens"].get(key) != expected:
@@ -583,9 +603,12 @@ def build_host_bundle(
     toolkits: list[Any] | None = None,
 ) -> dict[str, bytes]:
     """Compile a single harness bundle in memory as {relative_posix_path: utf8_lf_bytes}."""
-    packs_data, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [])
+    packs_data, _ = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=[])
+    selected_packs = select_packs(packs_data, pack_arg, host=host)
+    selected_data, skill_dirs = merge_toolkits(root, load_packs(root), toolkits or [], selected_packs=selected_packs)
+    toolkits = contributing_toolkits(toolkits or [], selected_packs)
     selected_skills = resolve_pack_skills(packs_data, pack_arg, host=host)
-    manual_only_set = set(packs_data.get("manual_only", []))
+    manual_only_set = set(selected_data.get("manual_only", []))
     manifest, quirks_raw = load_adapter(root, host)
     tokens = effective_tokens(manifest, install_root)
     paths = manifest["paths"]
@@ -600,6 +623,8 @@ def build_host_bundle(
             contract_names.append(p.name)
 
     sections: list[str] = []
+    if manifest["session_start"] == "rules":
+        sections.append(read_utf8(root / "core" / "session-start.md").strip())
     for name in contract_names:
         raw = read_utf8(contracts_dir / name).strip()
         sections.append(resolve_tokens(raw, tokens, f"{host}:core/contracts/{name}"))
@@ -666,7 +691,7 @@ def build_host_bundle(
             files[f"hooks/{rel}"] = data
 
     # 4b. Runtime helper scripts (keeps installed bundles self-contained for cli_gate/skills)
-    for helper_name in ("gate_diff.py", "worktree_audit.py", "decision_log.py"):
+    for helper_name in ("gate_diff.py", "worktree_audit.py", "decision_log.py", "upstream_refs.py"):
         helper_src = root / "scripts" / helper_name
         if helper_src.is_file():
             files[f"scripts/{helper_name}"] = normalize_lf(helper_src.read_text(encoding="utf-8-sig")).encode("utf-8")

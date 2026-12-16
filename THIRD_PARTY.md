@@ -94,3 +94,16 @@ SOFTWARE.
 Not taken from gstack: the 2.9 MB / 65-skill catalog, eval-null skills (`/plan-ceo-review`, `/investigate`, `/cso`), bash/Bun/Node setup chain, headless Chromium `browse` daemon, and committed multi-host renders.
 
 Licence note: MIT requires the copyright and permission notices with copies, so both notices are kept verbatim above and referenced — not repeated — in adapted files.
+
+---
+
+## 3. Referenced skill sets (not bundled)
+
+`skills/feature-flow` and `skills/ui-route` are pawstack's own wording. They route to the upstream skills below: through the host's own install when present, or through `scripts/upstream_refs.py`, which reads a pinned checkout the user fetches on request into a cache outside this repository. No upstream text, reference file, script or binary is copied into this repository or its builds; nothing upstream is executed, and pins change only by a reviewed edit. Each project keeps its own licence, which ships inside the fetched checkout.
+
+| Upstream | Pinned commit | Family root read | Licence | Routed from |
+|---|---|---|---|---|
+| `github.com/mattpocock/skills` | `5863806dd4e15c63174bee4e7515a4256792ecfa` | `skills` | MIT | `skills/feature-flow` |
+| `github.com/GoogleChrome/modern-web-guidance` | `4dd968349e54ca45a05dd5c818fb035c9054b022` | `skills/modern-web-guidance` | Apache-2.0 | `skills/ui-route` |
+| `github.com/vercel-labs/ui` | `c53df2f45c7502bebf0f52619dfe75007a309eb6` | `packages/core/skills/ui-sdk` | Apache-2.0 | `skills/ui-route` |
+| `github.com/pbakaus/impeccable` (tag `skill-v4.8.1`) | `924bbd194d02e5e15a227e75b5901fb0d7a4ecad` | `.agents/skills/impeccable` | Apache-2.0 | `skills/ui-route` |
