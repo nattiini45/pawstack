@@ -1501,6 +1501,25 @@ class DevinRepoPluginTests(unittest.TestCase):
             self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
             self.assertEqual(sorted(p.name for p in outside.iterdir()), ["SKILL.md"])
 
+    def test_write_guard_catches_redirects_that_are_not_reported_as_symlinks(self) -> None:
+        sys.path.insert(0, str(self.REPO / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "rules").parent.mkdir(parents=True, exist_ok=True)
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            try:
+                os.symlink(outside, root / "rules", target_is_directory=True)
+            except OSError:
+                self.skipTest("symlink not permitted")
+            with mock.patch.object(Path, "is_symlink", return_value=False):
+                with self.assertRaises(ValueError):
+                    paw_build._refuse_symlinks(root, "rules/pawstack-core.md")
+
     def test_check_with_external_sources_still_reports_stale_committed_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._copy(Path(tmp) / "repo")

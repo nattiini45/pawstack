@@ -804,6 +804,8 @@ def _refuse_symlinks(root: Path, rel: str) -> None:
         path = path / part
         if path.is_symlink():
             raise ValueError(f"refusing to write through symlink: {path.relative_to(root).as_posix()}")
+    if not (root / rel).resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"refusing to write through symlink or junction outside the checkout: {rel}")
 
 
 def write_repo_files(root: Path, host: str, files: dict[str, bytes]) -> None:
@@ -814,7 +816,7 @@ def write_repo_files(root: Path, host: str, files: dict[str, bytes]) -> None:
         base = root / d
         if base.is_dir():
             for p in base.rglob("*"):
-                if p.is_symlink():
+                if p.is_symlink() or not p.resolve().is_relative_to(root.resolve()):
                     raise ValueError(f"refusing to write through symlink: {p.relative_to(root).as_posix()}")
     for d in dirs:
         write_bundle(root / d, {rel[len(d):]: data for rel, data in files.items() if rel.startswith(d)})
