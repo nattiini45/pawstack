@@ -1422,6 +1422,157 @@ class CodexAdapterBuildTests(unittest.TestCase):
             self.assertEqual(no_rules.stdout, "")
 
 
+class DevinRepoPluginTests(unittest.TestCase):
+    """Devin installs from the repository: build.py renders the committed plugin files and --check catches drift."""
+
+    REPO = _HOOKS_ROOT.parent
+    TRACKED = (".devin-plugin", "rules", "adapters", "core", "skills", "hooks", "scripts", "templates", "packs.json", "LICENSE", "THIRD_PARTY.md")
+
+    def _copy(self, dest: Path) -> Path:
+        for name in self.TRACKED:
+            src = self.REPO / name
+            if src.is_dir():
+                shutil.copytree(src, dest / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            elif src.exists():
+                shutil.copy2(src, dest / name)
+        return dest
+
+    def _build(self, root: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+        return _run_py(self.REPO / "scripts" / "build.py",
+                       ["--root", str(root), "--host", "devin", "--pack", "core", "--out", str(root / "dist"), *extra],
+                       cwd=str(root))
+
+    def test_committed_plugin_matches_the_compiler(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp))
+            self.assertEqual(self._build(root).returncode, 0)
+            ok = self._build(root, "--check")
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            manifest = json.loads((root / ".devin-plugin" / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["skills"], "adapters/devin/skills")
+            skills = sorted(p.parent.name for p in (root / "adapters" / "devin" / "skills").glob("*/SKILL.md"))
+            self.assertEqual(len(skills), 12)
+            rule = (root / "rules" / "pawstack-core.md").read_text(encoding="utf-8")
+            self.assertTrue(rule.startswith("---\ntrigger: always_on\n---\n<!-- PAWSTACK:START -->\n"
+                                            "Don't settle for functional when exceptional is an option.\n"), rule[:200])
+            guard = (root / "adapters" / "devin" / "skills" / "safety-guard" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("triggers:", guard.split("---")[1])
+            self.assertNotIn("pack:", guard.split("---")[1])
+            self.assertNotIn("triggers:", (root / "adapters" / "devin" / "skills" / "pickup" / "SKILL.md").read_text(encoding="utf-8").split("---")[1])
+
+    def test_check_reports_stale_missing_and_extra_committed_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp))
+            self.assertEqual(self._build(root).returncode, 0)
+            skill = root / "adapters" / "devin" / "skills" / "pickup" / "SKILL.md"
+            skill.write_text(skill.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
+            (root / "rules" / "pawstack-core.md").unlink()
+            (root / "adapters" / "devin" / "skills" / "stray").mkdir()
+            (root / "adapters" / "devin" / "skills" / "stray" / "SKILL.md").write_text("x\n", encoding="utf-8")
+            bad = self._build(root, "--check")
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("STALE: adapters/devin/skills/pickup/SKILL.md", bad.stderr)
+            self.assertIn("MISSING: rules/pawstack-core.md", bad.stderr)
+            self.assertIn("EXTRA: adapters/devin/skills/stray/SKILL.md", bad.stderr)
+            self.assertEqual(self._build(root, "--write-repo-files").returncode, 0)
+            self.assertFalse((root / "adapters" / "devin" / "skills" / "stray").exists())
+            self.assertEqual(self._build(root, "--check").returncode, 0)
+
+    def test_write_repo_files_refuses_symlinks_out_of_the_checkout(self) -> None:
+        if not hasattr(os, "symlink"):
+            self.skipTest("no symlink support")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            victim = outside / "SKILL.md"
+            victim.write_text("keep\n", encoding="utf-8")
+            pickup = root / "adapters" / "devin" / "skills" / "pickup"
+            shutil.rmtree(pickup)
+            try:
+                os.symlink(outside, pickup, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlink not permitted")
+            rule = root / "rules" / "pawstack-core.md"
+            rule.unlink()
+            os.symlink(victim, rule)
+            r = self._build(root, "--write-repo-files")
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("symlink", r.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+            self.assertEqual(sorted(p.name for p in outside.iterdir()), ["SKILL.md"])
+
+    def test_write_guard_catches_redirects_that_are_not_reported_as_symlinks(self) -> None:
+        sys.path.insert(0, str(self.REPO / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "rules").parent.mkdir(parents=True, exist_ok=True)
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            try:
+                os.symlink(outside, root / "rules", target_is_directory=True)
+            except OSError:
+                self.skipTest("symlink not permitted")
+            with mock.patch.object(Path, "is_symlink", return_value=False):
+                with self.assertRaises(ValueError):
+                    paw_build._refuse_symlinks(root, "rules/pawstack-core.md")
+
+    def test_write_repo_files_breaks_hard_links_instead_of_writing_through(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            victim = Path(tmp) / "outside.md"
+            victim.write_text("keep\n", encoding="utf-8")
+            for rel in ("rules/pawstack-core.md", "adapters/devin/skills/pickup/SKILL.md"):
+                (root / rel).unlink()
+                try:
+                    os.link(victim, root / rel)
+                except OSError:
+                    self.skipTest("hard links not permitted")
+            r = self._build(root, "--write-repo-files")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+            self.assertEqual(self._build(root, "--check").returncode, 0)
+
+    def test_write_repo_files_ignores_planted_temp_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            victim = Path(tmp) / "outside.md"
+            victim.write_text("keep\n", encoding="utf-8")
+            rule = root / "rules" / "pawstack-core.md"
+            try:
+                os.symlink(victim, rule.with_name(rule.name + ".pawstack-tmp"))
+                os.link(victim, rule.with_name(rule.name + ".tmp"))
+            except OSError:
+                self.skipTest("links not permitted")
+            r = self._build(root, "--write-repo-files")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+
+    def test_check_with_external_sources_still_reports_stale_committed_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            kit = Path(tmp) / "kit"
+            (kit / "skills" / "kit-step").mkdir(parents=True)
+            (kit / "pawstack-pack.json").write_text(json.dumps({"schema_version": 1, "name": "kit", "entry_skill": "kit-step",
+                "packs": {"main": {"description": "Fixture pack.", "hosts": None, "skills": ["kit-step"]}}}), encoding="utf-8")
+            (kit / "skills" / "kit-step" / "SKILL.md").write_text(
+                "---\nname: kit-step\ndescription: Load before fixture work. Example external skill for tests.\n---\n# kit-step\n1. Do it.\n",
+                encoding="utf-8")
+            sources = Path(tmp) / "sources.json"
+            sources.write_text(json.dumps({"schema_version": 1, "sources": {"kit": {"path": str(kit)}}}), encoding="utf-8")
+            built = self._build(root, "--sources", str(sources))
+            self.assertEqual(built.returncode, 0, built.stderr)
+            skill = root / "adapters" / "devin" / "skills" / "pickup" / "SKILL.md"
+            skill.write_text(skill.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
+            bad = self._build(root, "--check", "--sources", str(sources))
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("STALE: adapters/devin/skills/pickup/SKILL.md", bad.stderr)
+
+
 class CodexManualOnlyFrontmatterTests(unittest.TestCase):
     """A --sources skill marked manual_only only in its own frontmatter still gets the Codex explicit-only sidecar."""
 
@@ -3177,7 +3328,7 @@ class TestSessionStartLine(unittest.TestCase):
         "antigravity": "antigravity.py",
         "codex": "codex_session_start.py",
     }
-    RULES_HOSTS = ("capy", "hark", "qoder", "zcode")
+    RULES_HOSTS = ("capy", "devin", "hark", "qoder", "zcode")
 
     @classmethod
     def setUpClass(cls) -> None:

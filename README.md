@@ -1,6 +1,6 @@
 # pawstack
 
-Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **ten harnesses**: **Codex**, **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, and **Hark**.
+Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **eleven harnesses**: **Codex**, **Devin**, **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, and **Hark**.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
 
@@ -27,7 +27,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
     - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
     - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py`, `hermes_plugin/` and the opt-in `pawlearn.py` loop, see `hooks/LEARN.md`; its scratch cleanup is report-only and deletes nothing, deletion is deferred), and `hooks/tests/test_hooks.py`.
-- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, and `codex`.
+- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, `codex`, and `devin`.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
 - `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
 - `dist/` — Gitignored compiled per-harness bundles.
@@ -58,6 +58,7 @@ python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Ca
 python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (37 skills)
 python -B scripts/install.py --host mcode --pack all                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
+# Devin installs from the repository itself (12 Core skills); see "Install in Devin" below
 ```
 
 `--pack` accepts `core`, `all` (automatically filters host-scoped packs so `hermes-ops` installs only on `hermes`), or a comma-separated list (e.g. `--pack core,verify-and-qa,game-and-media`). Requesting an incompatible host-scoped pack fails fast with a clear error. `--all-profiles` applies install, `--status`, and `--uninstall` to every profile of adapters that declare `install.profiles_subdir` (Hermes).
@@ -83,6 +84,7 @@ Every session opens with `Don't settle for functional when exceptional is an opt
 | `hark` | file: first line of the project skill (`project-skill.md`) | no hooks (`hooks.mode: advisory`) |
 | `zcode` | file: first line of the always-on `AGENTS.md` block | hooks advisory, none wired |
 | `codex` | hook: plugin `SessionStart` `additionalContext`, once per `session_id`, ahead of the compiled rules | plugin `hooks/hooks.json` wires only `SessionStart` |
+| `devin` | file: first line of the always-on rule (`rules/pawstack-core.md`, `trigger: always_on`) | no Devin hooks (`hooks.mode: advisory`) |
 | `qoder` | file: first line of the always-on `AGENTS.md` block | manifest wires no `SessionStart` (first wired hook is per prompt) |
 
 Hook hosts keep the line out of their rules file, so no host gets it twice. File hosts add 60 B of always-on text.
@@ -111,6 +113,18 @@ codex plugin add pawstack@pawstack-local
 Open a new local Codex chat and invoke a Pawstack skill, such as **pickup**. For automatic rule context, review the plugin's **SessionStart** hook in Codex (Settings → Hooks or `/hooks`). Only the approved hook reads the compiled rules; it does not block commands, and `/careful` and `/freeze` are advisory. Run the pre-PR gate explicitly. Python 3.10+ must be on PATH for the hook (use `python3` on macOS/Linux).
 
 To update, rebuild with the desired packs, then remove and re-add `pawstack@pawstack-local` so Codex copies the new bundle. Review the hook again if Codex requests it. To remove the plugin, run `codex plugin remove pawstack@pawstack-local`.
+
+### Install in Devin
+
+In [Customize → Plugins](https://app.devin.ai/customize?tab=plugins), choose **Add plugin → From repository** and enter `nattiini45/pawstack`. Choose **Personal** to load Pawstack in your own future sessions across repositories. You can also install from the Devin CLI:
+
+```sh
+devin plugins install nattiini45/pawstack
+```
+
+The plugin loads the Core contracts and worker guidance in every session through `rules/pawstack-core.md` and exposes the 12 Core skills under `/pawstack:` (for example `/pawstack:pickup`). Pawstack's Python checks run on demand from the repository root, and its safety boundaries are advisory in Devin.
+
+Because Devin reads the repository, the plugin files are committed: `.devin-plugin/plugin.json`, `rules/pawstack-core.md` and `adapters/devin/skills/`. They are compiled from `adapters/devin/manifest.json` (`repo_files`) like every other adapter. After changing shared rules, Core skills or the Devin adapter, run `python -B scripts/build.py --host devin --write-repo-files` and commit the result; `build.py --check` reports any drift.
 
 ### External pack sources
 

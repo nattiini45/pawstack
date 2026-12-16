@@ -1,0 +1,80 @@
+{
+  "id": "devin",
+  "display_name": "Devin",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "advisory",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "rules.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/devin.md",
+    "skills_subdir": "skills",
+    "scratch": "a run-specific, gitignored scratch directory"
+  },
+  "frontmatter": {
+    "mode": "denylist",
+    "strip_fields": ["pack", "manual_only", "triggers"],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true,
+    "conditional_fields": [
+      {"if_key": "manual_only", "if_value": true, "add_key": "triggers", "add_value": ["user"]}
+    ]
+  },
+  "session_start": "rules",
+  "hooks": {
+    "mode": "advisory",
+    "shim": "cli_gate.py",
+    "config_file": null,
+    "events": []
+  },
+  "install": {
+    "default_target": "<Pawstack plugin root>",
+    "python": "python3",
+    "descriptive_tokens": [
+      "PATH:worker",
+      "PATH:quirks",
+      "PATH:skills",
+      "PATH:rules",
+      "PRE_PR_GATE",
+      "UPSTREAM_REFS"
+    ],
+    "post_install_note": "Devin installs from the repository (README.md, Install in Devin); copying a bundle alone does not activate it."
+  },
+  "repo_files": {
+    "pack": "core",
+    "map": {
+      ".devin-plugin/plugin.json": ".devin-plugin/plugin.json",
+      "rules.md": "rules/pawstack-core.md",
+      "skills/": "adapters/devin/skills/"
+    },
+    "preamble": {
+      "rules.md": "---\ntrigger: always_on\n---\n"
+    }
+  },
+  "tokens": {
+    "LEAD": "lead Devin",
+    "TOOL:ask": "Devin's user question tool",
+    "TOOL:shell": "shell execution",
+    "TOOL:read": "file reads",
+    "TOOL:edit": "edits",
+    "TOOL:write": "file writes",
+    "TOOL:spawn": "Devin's delegation tools",
+    "TOOL:message": "Devin's child-session messaging tool",
+    "TOOL:schedule": "an authorized Devin reminder or automation",
+    "PATH:worker": "the Pawstack Core rule",
+    "PATH:scratch": "a run-specific, gitignored scratch directory",
+    "PATH:quirks": "the Working in Devin section of the Pawstack Core rule",
+    "PATH:skills": "<Pawstack plugin root>/adapters/devin/skills",
+    "PATH:rules": "<Pawstack plugin root>/rules/pawstack-core.md",
+    "PRE_PR_GATE": "python3 -B \"<Pawstack plugin root>/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python3 -B \"<Pawstack plugin root>/scripts/upstream_refs.py\"",
+    "CAPABILITY:safety_banner": "> **Safety Advisory (Devin):** no Devin hook runs these checks; `/careful` and `/freeze` are advisory instructions. Run the pre-PR gate explicitly.",
+    "CAPABILITY:hook_runtime": "On-demand CLI checks (cli_gate.py, gate_diff.py) and advisory safety instructions; no Devin hooks."
+  }
+}
