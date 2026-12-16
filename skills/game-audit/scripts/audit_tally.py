@@ -12,7 +12,8 @@ instead of guessing:
   exit 1  no graded rows at all (an audit that checked nothing)
   exit 1  the same term graded twice (rows are never counted twice)
   exit 1  with --require-all: a vocabulary term missing from an audited section, or an audited section
-          whose heading is not a glossary section (a renamed heading would skip the check)
+          whose heading matches no glossary section (a renamed heading would skip the check); a heading
+          differing only in punctuation or case ("Sky air and water") still checks the glossary section
   exit 2  --write with malformed totals markers (missing, repeated or reversed); the file is not touched
 
 The vocabulary defaults to the sibling game-terms glossary (../../game-terms/references/glossary.md from this
@@ -64,6 +65,10 @@ DEFAULT_VOCAB = Path(__file__).resolve().parent.parent.parent / "game-terms" / "
 def norm(text: str) -> str:
     text = re.sub(r"[*_`]", "", text).strip().lower()
     return re.sub(r"\s+", " ", text)
+
+
+def heading_key(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
 
 
 def term_keys(term: str) -> set:
@@ -154,21 +159,23 @@ def parse_vocab(text: str) -> dict:
 
 
 def unknown_sections(audit: dict, vocab: dict) -> list:
-    known = {norm(s) for s in vocab}
-    return [sec for sec in audit["terms"] if norm(sec) not in known]
+    known = {heading_key(s) for s in vocab}
+    return [sec for sec in audit["terms"] if heading_key(sec) not in known]
 
 
 def missing_terms(audit: dict, vocab: dict) -> dict:
     out: dict = {}
-    vocab_by_norm = {norm(s): s for s in vocab}
+    by_key: dict = {}
     for sec, rows in audit["terms"].items():
-        vsec = vocab_by_norm.get(norm(sec))
-        if vsec is None:
+        by_key.setdefault(heading_key(sec), []).extend(rows)
+    for vsec, vterms in vocab.items():
+        rows = by_key.get(heading_key(vsec))
+        if rows is None:
             continue
         have: set = set()
         for row in rows:
             have |= term_keys(row)
-        gaps = [t for t in vocab[vsec] if not (term_keys(t) & have)]
+        gaps = [t for t in vterms if not (term_keys(t) & have)]
         if gaps:
             out[vsec] = gaps
     return out

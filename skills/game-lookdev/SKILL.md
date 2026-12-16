@@ -6,7 +6,7 @@ pack: game-and-media
 <!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic. Licence notice: NOTICE.md in this skill's folder. -->
 # Game lookdev
 
-Turn flat, plastic or too-clean real-time 3D into grounded, cinematic frames inside the frame budget, on any renderer (custom, three.js, Blender, Unreal, Unity, Godot). For "looks fake/flat/washed out", "add rain reflections", "add GI", "fix tone mapping or grain".
+Turn flat, plastic or too-clean real-time 3D into grounded, cinematic frames inside the frame budget, on any renderer (custom, three.js, Blender, Unreal, Unity, Godot). Run commands from this skill's folder. For "looks fake/flat/washed out", "add rain reflections", "add GI", "fix tone mapping or grain".
 
 Beside this file: `references/workflow.md` (every step in detail: selection matrix, audit, pillars A-F, critique rounds) and, read only as step 1 selects: `references/lighting-and-tech-catalog.md`, `references/cinematography-and-atmospherics.md`, `references/lighting-and-wetness.md`, `references/aging-and-roughness.md`, `references/tonemapping-and-optics.md`, `references/engine-adapters.md`; `scripts/lookdev_check.py` (stdlib regression signals).
 

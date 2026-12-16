@@ -6,7 +6,7 @@ pack: game-and-media
 <!-- Glossary meanings adapted from z-stack (MIT); see references/glossary.md and NOTICE.md in this skill's folder. -->
 # Game terms
 
-Plain-English answers for game-dev and 3D jargon, offline: meaning, how to spot it in a game, other names, a playable on/off demo, and the Pawstack workflow that acts on it. One glossary serves every game skill: `game-audit` grades against it, `game-lookdev`, `turnaround-sheets` and `bird-rig` use its terms.
+Plain-English answers for game-dev and 3D jargon, offline: meaning, how to spot it in a game, other names, a playable on/off demo, and the Pawstack workflow that acts on it. One glossary serves every game skill: `game-audit` grades against it; the rest use its terms. Run commands from this skill's folder.
 
 Beside this file: `references/glossary.md` (308 craft terms in 19 sections plus 30 terms this pack uses; a symptoms table; one line per term) and `scripts/game_terms.py` (stdlib lookup).
 

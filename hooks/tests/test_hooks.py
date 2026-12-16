@@ -3650,6 +3650,96 @@ class TestGameSkillHelpers(unittest.TestCase):
         r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
         self.assertEqual(audit.read_text(encoding="utf-8"), second)
 
+    def test_audit_tally_invalid_later_row_fails_without_touching_bytes_and_manual_totals_survive(self) -> None:
+        audit = self.tmp / "GAME-AUDIT.md"
+        audit.write_text(self.AUDIT, encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        manual = "\n## Totals\n\nManual totals written by the owner.\n"
+        audit.write_bytes(audit.read_bytes() + manual.encode())
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Manual totals written by the owner.", audit.read_text(encoding="utf-8"))
+        before = audit.read_bytes()
+        bad = ("\n## Owner note\nKeep this fixture note.\n\n## Light\n\n| term | status | evidence | opportunity |\n"
+               "|---|---|---|---|\n| Fill | BROKEN | | inspect |\n")
+        audit.write_bytes(before + bad.encode())
+        snapshot = audit.read_bytes()
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write", "--no-vocab")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unknown status 'BROKEN'", r.stderr)
+        self.assertIn("totals not written", r.stderr)
+        self.assertEqual(audit.read_bytes(), snapshot)
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--no-vocab")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(audit.read_bytes(), snapshot)
+
+    def test_game_audit_headings_follow_the_glossary_and_a_misspelt_heading_still_reports_gaps(self) -> None:
+        import re
+
+        glossary = (self.SKILLS / "game-terms" / "references" / "glossary.md").read_text(encoding="utf-8")
+        sections, current = {}, None
+        for line in glossary.splitlines():
+            if line.startswith("## "):
+                current = line[3:].strip()
+                sections[current] = []
+            elif current and line.startswith("- **"):
+                sections[current].append(re.match(r"- \*\*(.+?)\*\*:", line).group(1))
+        audit_sections = [s for s in sections if s not in ("Symptoms: which term is it?", "Pawstack terms: lookdev, rigging and pipeline")]
+        self.assertEqual(len(audit_sections), 19)
+        brief = (self.SKILLS / "game-audit" / "references" / "auditor-brief.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| (Feel|Play and interface|Systems|Performance and nature|Image) \| ([^|]+) \|", brief, re.M)
+        self.assertEqual(len(rows), 5)
+        listed = [s.strip() for _, names in rows for s in names.split(";")]
+        self.assertEqual(sorted(listed), sorted(audit_sections))
+        full = (self.SKILLS / "game-audit" / "references" / "full-audit.md").read_text(encoding="utf-8")
+        tracks = next(line for line in full.splitlines() if "five read-only tracks" in line)
+        for sec in audit_sections:
+            self.assertIn(sec, tracks, sec)
+        self.assertNotIn("Sky air and water", brief)
+
+        hdr = "## {}\n| term | status | evidence | opportunity |\n|---|---|---|---|\n"
+        row = "| Rain / rain streaks / splashes | MISSING | none found | inspect |\n"
+        deficient = self.tmp / "deficient.md"
+        deficient.write_text(hdr.format("Sky air and water") + row, encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(deficient), "--require-all")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("Sky, air and water: 12 vocabulary term(s) not graded", r.stderr)
+        self.assertNotIn("not a glossary section", r.stderr)
+        r = self.run_tool("game-audit", "audit_tally.py", str(deficient))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARN: Sky, air and water: 12", r.stderr)
+
+        whole = self.tmp / "whole.md"
+        whole.write_text("".join(hdr.format(s) + "".join(f"| {term} | PARTIAL | fixture:1 | parse only |\n" for term in sections[s])
+                               for s in audit_sections), encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(whole), "--require-all", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["counts"]["PARTIAL"], 308)
+        omitted = self.tmp / "omitted.md"
+        omitted.write_text(hdr.format("Game feel") + "| Coyote time | HAVE | src/player.rs:40 | tune |\n", encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(omitted))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARN: Game feel:", r.stderr)
+        r = self.run_tool("game-audit", "audit_tally.py", str(omitted), "--require-all")
+        self.assertEqual(r.returncode, 1)
+
+    def test_game_audit_skill_splits_replies_by_mode_and_names_its_working_directory(self) -> None:
+        text = (self.SKILLS / "game-audit" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("**Reply (full audit):**", text)
+        self.assertIn("**Reply (focused audit):**", text)
+        full = text[text.index("**Reply (full audit):**"):text.index("**Reply (focused audit):**")]
+        focused = text[text.index("**Reply (focused audit):**"):]
+        self.assertIn("both file paths", full)
+        self.assertNotIn("file path", focused.replace("no files unless asked", ""))
+        self.assertIn("prompt", focused)
+        self.assertIn("run commands from this skill's folder", text.lower())
+
+    def test_game_skills_tell_the_agent_where_relative_commands_run(self) -> None:
+        for skill in ("game-terms", "game-audit", "game-lookdev", "turnaround-sheets", "bird-rig"):
+            text = (self.SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("run commands from this skill's folder", text.lower(), skill)
+
     def test_audit_tally_refuses_ambiguous_totals_markers_without_writing(self) -> None:
         audit = self.tmp / "GAME-AUDIT.md"
         audit.write_text(self.AUDIT, encoding="utf-8")
