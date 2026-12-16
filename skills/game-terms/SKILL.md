@@ -1,0 +1,36 @@
+---
+name: game-terms
+description: Load when a game or 3D term is unclear ("what's X?"). Offline glossary of 338 terms with aliases, symptoms, playable demos and the next workflow.
+pack: game-and-media
+---
+<!-- Glossary meanings adapted from z-stack (MIT); see references/glossary.md and THIRD_PARTY.md at the repo root. -->
+# Game terms
+
+Plain-English answers for game-dev and 3D jargon, offline: meaning, how to spot it in a game, other names, a playable on/off demo, and the Pawstack workflow that acts on it. One glossary serves every game skill: `game-audit` grades against it, `game-lookdev`, `turnaround-sheets` and `bird-rig` use its terms.
+
+Beside this file: `references/glossary.md` (308 craft terms in 19 sections plus 30 terms this pack uses; a symptoms table; one line per term) and `scripts/game_terms.py` (stdlib lookup).
+
+## Answer "what's X?"
+1. Look it up instead of answering from memory:
+   ```
+   python3 scripts/game_terms.py "GTAO"
+   python3 scripts/game_terms.py "what's coyote time?"
+   python3 scripts/game_terms.py --symptom "my jump didn't register"
+   python3 scripts/game_terms.py --list "shadows"
+   ```
+   It matches exact names, aliases and acronyms (TAA, CSM, PCSS, HZB, SSR, LUT, FTUE, POI, HRTF, LUFS), partial words ("froxel", "toe"), and close spellings. Exit 0 found; 1 not found.
+2. **Ambiguous names list every sense** with how to tell them apart: "occlusion" (ambient, specular, culling, audio), "LOD" (mesh, HLOD, audio), "rubber-banding" (difficulty catch-up vs network snap). Ask which one the user means, or answer from the context they are in.
+3. **Not found** prints close spellings or says it is missing. Say so plainly; then answer from the engine's own documentation and label it `unverified` or with its source. Never invent a definition or a demo link.
+4. Reply in this shape: what it is (one sentence, plain words); why it matters or how a player notices it; how to check it in this game; the next step (the `Next:` workflow); the Atlas demo link when the entry has one ("toggle it on and off to feel the difference").
+
+## Tell neighbours apart by symptom
+`--symptom` returns the closest rows of the symptoms table: candidate terms plus the observation that separates them. A jump that "didn't register" is coyote time when pressed just after leaving a ledge, jump buffering when pressed just before landing; "stutter" is allocation when periodic, shader compilation on first use.
+
+## Demo links
+`*Atlas:*` links open The Game Dev Atlas (gamedev-atlas.pages.dev): browser demos that switch each concept on and off. They need a network; each was checked against the live site on 2026-12-16. If one fails, say so and use the glossary text. Nothing from the Atlas is copied.
+
+## Keep it true
+- One glossary: add or fix a term here, never in a second list. Keep one `- **Term**: meaning. *Check:* ...` line per term so `game-audit`'s tally can read it.
+- `python3 scripts/game_terms.py --validate` exits 1 on a term without a check or workflow, a duplicate, a malformed or shared demo link, or a symptom row naming an unknown term.
+
+**Reply:** the term as found (or "not in the glossary"), meaning, how to spot or check it, the next workflow, the demo link if any, and which sense you assumed for an ambiguous name.

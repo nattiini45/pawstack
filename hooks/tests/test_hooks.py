@@ -933,7 +933,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             hooks = json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"], "pawstack")
             self.assertEqual(manifest["author"], "pawstack contributors")
-            self.assertEqual(len(manifest["skills"]), 37)
+            self.assertEqual(len(manifest["skills"]), 42)
             self.assertEqual(
                 set(hooks["hooks"]),
                 {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"},
@@ -1618,7 +1618,7 @@ class HarkAdapterBuildTests(unittest.TestCase):
         payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
         self.assertEqual(payload["project_skill"]["content"], rules)
         names = [s["name"] for s in payload["custom_skills"]]
-        self.assertEqual(len(names), 37)
+        self.assertEqual(len(names), 42)
         self.assertIn("tear-model-test", names)
         self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
         for skill in payload["custom_skills"]:
@@ -3397,3 +3397,314 @@ class TestSessionStartLine(unittest.TestCase):
         self.assertTrue(turn1["context"].startswith(self.LINE), turn1)
         self.assertEqual(turn1["context"].count(self.LINE), 1)
         self.assertNotIn(self.LINE, turn2["context"])
+
+
+def _paw_build():
+    sys.path.insert(0, str(_HOOKS_ROOT.parent / "scripts"))
+    try:
+        import build as paw_build
+    finally:
+        sys.path.pop(0)
+    return paw_build
+
+
+class TestSkillSupportFiles(unittest.TestCase):
+    """Files beside a SKILL.md (references/, scripts/) ship with it, and every local path such a skill names resolves."""
+
+    SUPPORT_RE = __import__("re").compile(r"(?<![\w/.-])((?:references|scripts)/[A-Za-z0-9_./-]+\.(?:md|py|json))")
+
+    def test_support_files_ship_with_their_skill_on_every_host(self) -> None:
+        paw_build = _paw_build()
+        root = _HOOKS_ROOT.parent
+        sources = {
+            p.relative_to(root / "skills").as_posix(): p
+            for p in sorted((root / "skills").rglob("*"))
+            if p.is_file() and p.name != "SKILL.md" and "__pycache__" not in p.parts
+        }
+        self.assertIn("game-terms/references/glossary.md", sources)
+        for host in paw_build.HARNESS_IDS:
+            manifest, _ = paw_build.load_adapter(root, host)
+            subdir = manifest["paths"]["skills_subdir"].strip("/")
+            bundle = paw_build.build_host_bundle(root, host, "all")
+            shipped = set(json.loads(bundle["build-manifest.json"])["skills"])
+            for rel, src in sources.items():
+                if rel.split("/", 1)[0] not in shipped:
+                    continue
+                key = f"{subdir}/{rel}"
+                self.assertTrue(key in bundle, f"{host}: {key} missing")
+                self.assertEqual(bundle[key], paw_build.read_utf8(src).encode("utf-8"), f"{host}: {key} differs")
+
+    def test_every_support_path_a_skill_names_is_in_the_bundle(self) -> None:
+        paw_build = _paw_build()
+        root = _HOOKS_ROOT.parent
+        with_support = {
+            d.name for d in (root / "skills").iterdir() if any(f.is_file() and f.name != "SKILL.md" for f in d.rglob("*"))
+        }
+        self.assertIn("game-audit", with_support)
+        checked = 0
+        for host in paw_build.HARNESS_IDS:
+            manifest, _ = paw_build.load_adapter(root, host)
+            subdir = manifest["paths"]["skills_subdir"].strip("/")
+            bundle = paw_build.build_host_bundle(root, host, "all")
+            for rel, data in bundle.items():
+                if not rel.startswith(f"{subdir}/") or not rel.endswith(".md"):
+                    continue
+                skill = rel[len(subdir) + 1 :].split("/", 1)[0]
+                if skill not in with_support:
+                    continue
+                for ref in self.SUPPORT_RE.findall(data.decode("utf-8")):
+                    checked += 1
+                    self.assertTrue(f"{subdir}/{skill}/{ref}" in bundle, f"{host}: {rel} names {ref}, not shipped")
+        self.assertGreater(checked, 0, "no support paths found: the check tested nothing")
+
+    def test_cross_skill_paths_resolve_in_every_pack_that_ships_the_skill(self) -> None:
+        import re as _re
+
+        paw_build = _paw_build()
+        root = _HOOKS_ROOT.parent
+        cross = _re.compile(r"\.\./([a-z0-9-]+)/((?:references|scripts)/[A-Za-z0-9_./-]+\.(?:md|py|json))")
+        packs = paw_build.load_packs(root)["packs"]
+        checked = 0
+        for pack, info in packs.items():
+            host = (info.get("hosts") or ["claude-code"])[0]
+            manifest, _ = paw_build.load_adapter(root, host)
+            subdir = manifest["paths"]["skills_subdir"].strip("/")
+            bundle = paw_build.build_host_bundle(root, host, pack)
+            for rel, data in bundle.items():
+                if not rel.startswith(f"{subdir}/") or not rel.endswith((".md", ".py")):
+                    continue
+                for skill, ref in cross.findall(data.decode("utf-8")):
+                    checked += 1
+                    self.assertTrue(f"{subdir}/{skill}/{ref}" in bundle, f"pack {pack}: {rel} needs ../{skill}/{ref}, which this pack does not ship")
+        self.assertGreater(checked, 0, "no cross-skill paths found: the check tested nothing")
+
+
+def _write_png(path: Path, w: int, h: int, pixel) -> None:
+    """Tiny RGB PNG writer for fixtures; pixel(x, y) -> (r, g, b)."""
+    import struct
+    import zlib
+
+    rows = b"".join(b"\x00" + bytes(c for x in range(w) for c in pixel(x, y)) for y in range(h))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class TestGameSkillHelpers(unittest.TestCase):
+    """Shipped game-and-media helpers pass on original fixtures and fail loudly on planted faults."""
+
+    SKILLS = _HOOKS_ROOT.parent / "skills"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_tool(self, skill: str, script: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return _run_py(self.SKILLS / skill / "scripts" / script, list(args), cwd=str(self.tmp))
+
+    # game-audit -----------------------------------------------------------
+    AUDIT = (
+        "# Audit\n\n## Game feel\n\n| term | status | evidence | opportunity |\n|---|---|---|---|\n"
+        "| Coyote time | HAVE | src/player.rs:40 | tune window |\n"
+        "| Hitstop | MISSING + bug | none found | crash freeze |\n"
+        "| Jump buffering | HAVE (off) | --no-jump-buffer | turn on |\n\n"
+        "## Camera\n\n| term | status | evidence | opportunity |\n|---|---|---|---|\n| Halation | N/A | | no film look |\n"
+    )
+
+    def test_audit_tally_counts_and_writes_totals(self) -> None:
+        audit = self.tmp / "GAME-AUDIT.md"
+        audit.write_text(self.AUDIT, encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["counts"], {"HAVE": 2, "PARTIAL": 0, "MISSING": 1, "N/A": 1})
+        self.assertEqual((data["bugs"], data["have_off"]), (1, 1))
+        self.assertIn("Fast fall", data["skipped_vocabulary_terms"]["Game feel"])  # default vocab = sibling glossary
+        self.assertIn("WARN: Game feel", r.stderr)
+        r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| **total** | **4** |", audit.read_text(encoding="utf-8"))
+
+    def test_audit_tally_fails_on_unknown_status_missing_evidence_empty_or_skipped_terms(self) -> None:
+        cases = {
+            "typo": self.AUDIT.replace("| HAVE | src/player.rs:40", "| HAV | src/player.rs:40"),
+            "no-evidence": self.AUDIT.replace("src/player.rs:40", ""),
+            "empty": "# Audit\n\nnothing graded\n",
+        }
+        for name, text in cases.items():
+            audit = self.tmp / f"{name}.md"
+            audit.write_text(text, encoding="utf-8")
+            r = self.run_tool("game-audit", "audit_tally.py", str(audit), "--write")
+            self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}{r.stderr}")
+            self.assertIn("ERROR", r.stderr, name)
+            self.assertNotIn("## Totals", audit.read_text(encoding="utf-8"), name)
+        good = self.tmp / "good.md"
+        good.write_text(self.AUDIT, encoding="utf-8")
+        r = self.run_tool("game-audit", "audit_tally.py", str(good), "--require-all")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ERROR: Game feel", r.stderr)
+
+    # game-lookdev ---------------------------------------------------------
+    def test_lookdev_compare_flags_no_op_lifted_blacks_and_kill_switch_drift(self) -> None:
+        flat, lifted, contrast = self.tmp / "flat.png", self.tmp / "lifted.png", self.tmp / "contrast.png"
+        _write_png(flat, 64, 48, lambda x, y: (x * 3, x * 3, x * 3))
+        _write_png(lifted, 64, 48, lambda x, y: (40 + x * 2, 40 + x * 2, 40 + x * 2))
+        _write_png(contrast, 64, 48, lambda x, y: (min(255, x * 4), min(255, x * 4), min(255, x * 4)))
+        same = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(flat), "--after", str(flat))
+        self.assertEqual(same.returncode, 1, same.stdout)
+        self.assertIn("0% of pixels changed", same.stderr)
+        ok = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(flat), "--after", str(contrast), "--strict")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        strict = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(flat), "--after", str(lifted), "--strict")
+        self.assertEqual(strict.returncode, 1, strict.stdout)
+        self.assertIn("black floor", strict.stderr)
+        switch_off = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(flat), "--after", str(flat), "--expect-identical")
+        self.assertEqual(switch_off.returncode, 0, switch_off.stderr)
+        drift = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(flat), "--after", str(contrast), "--expect-identical")
+        self.assertEqual(drift.returncode, 1)
+        missing = self.run_tool("game-lookdev", "lookdev_check.py", "stats", str(self.tmp / "nope.png"))
+        self.assertEqual(missing.returncode, 2)
+
+    def test_lookdev_squint_and_curve(self) -> None:
+        img = self.tmp / "frame.png"
+        _write_png(img, 320, 180, lambda x, y: (250, 240, 200) if (x - 240) ** 2 + (y - 60) ** 2 < 400 else (30, 30, 35))
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "squint", str(img), "--out", str(self.tmp / "thumb.png"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        info = json.loads(r.stdout)
+        self.assertEqual(info["size"], [160, 90])
+        self.assertGreater(info["anchor_centroid"][0], 0.6)
+        self.assertEqual(info["verdict"], "one anchor reads first")
+        self.assertTrue((self.tmp / "thumb.png").read_bytes().startswith(b"\x89PNG"))
+        good = self.run_tool("game-lookdev", "lookdev_check.py", "curve")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn("curve invariants: OK", good.stdout)
+        for bad in (["--toe-power", "0.9"], ["--contrast", "0.5"]):
+            r = self.run_tool("game-lookdev", "lookdev_check.py", "curve", *bad)
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("FAIL", r.stderr)
+
+    # turnaround-sheets ----------------------------------------------------
+    def _figure(self, path: Path, top: int, height: int, span: int, cx: int, size: int = 128) -> None:
+        def px(x: int, y: int):
+            body = top <= y < top + height and abs(x - cx) < max(2, height // 10)
+            arms = top + height // 4 <= y < top + height // 4 + 4 and abs(x - cx) < span // 2
+            shadow = y == top + height and abs(x - cx) < 12
+            return (90, 60, 40) if body or arms else (248, 248, 248) if shadow else (255, 255, 255)
+
+        _write_png(path, size, size, px)
+
+    def test_align_turnaround_aligns_drifted_views_and_check_catches_drift(self) -> None:
+        views = {"front": (20, 90, 100, 64), "back": (15, 95, 104, 66), "left": (25, 85, 14, 60), "right": (22, 88, 14, 68)}
+        for name, (top, h, span, cx) in views.items():
+            self._figure(self.tmp / f"{name}.png", top, h, span, cx)
+        args = [f"--{v}={self.tmp / (v + '.png')}" for v in views]
+        raw = self.run_tool("turnaround-sheets", "align_turnaround.py", "check", *args)
+        self.assertEqual(raw.returncode, 1, raw.stdout)
+        self.assertIn("crown rows differ", raw.stderr)
+        out = self.tmp / "out"
+        r = self.run_tool("turnaround-sheets", "align_turnaround.py", "align", *args, "--out-dir", str(out), "--prefix", "fx", "--size", "128")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((out / "fx_align_check.png").is_file())
+        aligned = [f"--{v}={out / ('fx_' + v + '.png')}" for v in views]
+        r = self.run_tool("turnaround-sheets", "align_turnaround.py", "check", *aligned, "--tolerance", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = json.loads(r.stdout)["views"]
+        self.assertEqual(len({rows[v]["top"] for v in views}), 1)
+        self.assertEqual(len({rows[v]["bottom"] for v in views}), 1)
+        _write_png(self.tmp / "blank.png", 64, 64, lambda x, y: (255, 255, 255))
+        blank = self.run_tool("turnaround-sheets", "align_turnaround.py", "check", *aligned[:3], f"--right={self.tmp / 'blank.png'}")
+        self.assertEqual(blank.returncode, 2)
+        self.assertIn("no subject found", blank.stderr)
+
+    # game-terms -----------------------------------------------------------
+    def test_game_terms_lookup_aliases_ambiguity_symptoms_and_misses(self) -> None:
+        r = self.run_tool("game-terms", "game_terms.py", "--validate", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        summary = json.loads(r.stdout)
+        self.assertEqual(summary["with_atlas_link"], 308)
+        self.assertGreaterEqual(summary["terms"], 330)
+        r = self.run_tool("game-terms", "game_terms.py", "GTAO")
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue(r.stdout.startswith("Ambient occlusion"), r.stdout)
+        self.assertIn("https://gamedev-atlas.pages.dev/worlds/3d-diorama/ambient-occlusion-ssao-gtao-rtao", r.stdout)
+        r = self.run_tool("game-terms", "game_terms.py", "what's", "coyote", "time?")
+        self.assertIn("Next:", r.stdout)
+        self.assertIn("/worlds/platformer/coyote-time", r.stdout)
+        r = self.run_tool("game-terms", "game_terms.py", "occlusion")
+        self.assertIn("has 4 meanings", r.stdout)
+        r = self.run_tool("game-terms", "game_terms.py", "--symptom", "my jump didn't register")
+        self.assertIn("coyote-time", r.stdout)
+        self.assertIn("jump-buffering", r.stdout)
+        self.assertNotIn("Fast fall", r.stdout)
+        r = self.run_tool("game-terms", "game_terms.py", "wave function collapse")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not in the glossary", r.stderr)
+        r = self.run_tool("game-terms", "game_terms.py", "ambient oclusion")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Did you mean", r.stderr)
+
+    def test_game_terms_symptom_search_matches_words_not_fragments(self) -> None:
+        cases = {
+            "washed out colours": "Tone mapping",
+            "the world feels dead and silent": "Ambience beds",
+            "game is too hard": "Difficulty curve",
+            "movement feels sluggish": "Acceleration curves",
+            "laggy online": "Client-side prediction",
+        }
+        for complaint, term in cases.items():
+            r = self.run_tool("game-terms", "game_terms.py", "--symptom", complaint)
+            self.assertEqual(r.returncode, 0, f"{complaint}: {r.stderr}")
+            self.assertIn(term, r.stdout, complaint)
+            self.assertNotIn("Step-up", r.stdout, complaint)
+            self.assertNotIn("Specular occlusion", r.stdout, complaint)
+        r = self.run_tool("game-terms", "game_terms.py", "--symptom", "purple teapot outage")
+        self.assertEqual(r.returncode, 1, r.stdout)
+
+    def test_game_terms_validate_fails_on_broken_glossary(self) -> None:
+        src = (self.SKILLS / "game-terms" / "references" / "glossary.md").read_text(encoding="utf-8")
+        broken = {
+            "symptom": src.replace("| Coyote time |", "| Coyote tme |", 1),
+            "link": src.replace("(https://gamedev-atlas.pages.dev/worlds/platformer/coyote-time)", "(https://example.invalid/coyote)", 1),
+            "check": src.replace(" *Check:* jump pressed 50-150 ms after leaving ground still jumps.", "", 1),
+        }
+        for name, text in broken.items():
+            self.assertNotEqual(text, src, name)
+            g = self.tmp / f"{name}.md"
+            g.write_text(text, encoding="utf-8")
+            r = self.run_tool("game-terms", "game_terms.py", "--validate", "--glossary", str(g))
+            self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}{r.stderr}")
+
+    def test_skill_scripts_compile_and_never_reach_the_network(self) -> None:
+        import ast
+
+        scripts = sorted(self.SKILLS.glob("*/scripts/*.py"))
+        self.assertGreater(len(scripts), 0)
+        banned = {"urllib", "http", "socket", "requests", "ftplib", "smtplib", "ssl"}
+        for p in scripts:
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+            for node in ast.walk(tree):
+                names = []
+                if isinstance(node, ast.Import):
+                    names = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module]
+                for n in names:
+                    self.assertNotIn(n.split(".")[0], banned, f"{p.relative_to(self.SKILLS)} imports {n}")
+
+    def test_symlinked_support_file_is_refused(self) -> None:
+        paw_build = _paw_build()
+        src_root = _HOOKS_ROOT.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            shutil.copytree(src_root, root, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__"))
+            secret = Path(tmp) / "outside.txt"
+            secret.write_text("not for bundles\n", encoding="utf-8")
+            (root / "skills" / "game-terms" / "references" / "leak.md").symlink_to(secret)
+            with self.assertRaisesRegex(ValueError, "symlinks are not shipped"):
+                paw_build.build_host_bundle(root, "claude-code", "game-and-media")
