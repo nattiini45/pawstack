@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/tonemapping-and-optics.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/tonemapping-and-optics.md. Licence notice: NOTICE.md in this skill's folder. -->
 # Filmic Tone Mapping & Photochemical Optical Texture
 
 Concrete math and pipeline rules for pillar F (tone mapping and optical texture). `scripts/lookdev_check.py curve` checks a toe/shoulder curve's invariants numerically.

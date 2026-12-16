@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/lighting-and-tech-catalog.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/lighting-and-tech-catalog.md. Licence notice: NOTICE.md in this skill's folder. -->
 # Real-Time Lighting & Light-Transport Tech Catalog (High-FPS Selection Guide)
 
 Never bolt every rendering technology onto every project. During **step 1 (whole-game analysis)**, match what the game actually contains (interiors, wet streets, characters, foliage, water, night neon, dynamic sun) against the hardware/FPS tier, then select only the highest-ROI technologies.

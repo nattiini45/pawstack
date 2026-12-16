@@ -1,4 +1,4 @@
-# Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird/scripts/rig_bird_blender.py. Licence notice: THIRD_PARTY.md at the repo root.
+# Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird/scripts/rig_bird_blender.py. Licence notice: NOTICE.md in this skill's folder.
 """
 Dual-mesh bird auto-rigger for the bird-rig skill (Blender 4.0+).
 

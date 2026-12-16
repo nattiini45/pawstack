@@ -3,7 +3,7 @@ name: game-lookdev
 description: Load before lighting, material or post work on a 3D scene. Pick only the tech the game needs, switch-gate it, three capture-and-critique rounds.
 pack: game-and-media
 ---
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic. Licence notice: NOTICE.md in this skill's folder. -->
 # Game lookdev
 
 Turn flat, plastic or too-clean real-time 3D into grounded, cinematic frames inside the frame budget, on any renderer (custom, three.js, Blender, Unreal, Unity, Godot). For "looks fake/flat/washed out", "add rain reflections", "add GI", "fix tone mapping or grain".

@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/aging-and-roughness.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/aging-and-roughness.md. Licence notice: NOTICE.md in this skill's folder. -->
 # Roughness-First Surface Contrast & Anthropogenic Aging ("Scratches of Time")
 
 Concrete rules for pillar C (materials, roughness and wear): turning mathematically perfect CG surfaces into materials shaped by decades of human contact, footwear, weather, and gravity.

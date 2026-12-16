@@ -138,6 +138,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+Each adapted skill ships this notice in full as `NOTICE.md` beside its `SKILL.md`, and Hark's text-only `hark-skills.json` appends it to the skill's content, so the notice travels with every installed or exported copy.
+
 ### Pieces adapted from z-stack
 
 | pawstack file | z-stack material adapted | Upstream source |

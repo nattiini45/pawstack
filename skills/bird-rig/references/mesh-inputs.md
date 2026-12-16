@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: NOTICE.md in this skill's folder. -->
 # Mesh inputs
 ## What the rigger needs
 - Two meshes of the same individual bird: open-wing (wings straight out sideways at shoulder height, leading edge flat, primaries and secondaries fanned, not raised in a V, not folded) and closed-wing (natural standing pose, both wings folded flush along the body toward the tail).

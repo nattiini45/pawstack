@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853,
-# plugins/z-stack/skills/game-cinematic/scripts/cinematic_check.py. Licence notice: THIRD_PARTY.md at the repo root.
+# plugins/z-stack/skills/game-cinematic/scripts/cinematic_check.py. Licence notice: NOTICE.md in this skill's folder.
 """Regression signals for lighting and look-development work. Python 3.8+ standard library only.
 
   stats    <png>                         luminance percentiles, black crush, clipping, dark balance
@@ -283,6 +283,8 @@ def cmd_compare(args) -> int:
     if (wb, hb) != (wa, ha):
         raise InputError(f"size mismatch: before {wb}x{hb}, after {wa}x{ha}; capture both at the same resolution")
     before, after = analyze(wb, hb, rb), analyze(wa, ha, ra)
+    if args.threshold is None:
+        args.threshold = 0 if args.expect_identical else 2
     changed = changed_pixels(rb, ra, args.threshold)
     diff = 100.0 * changed / (wb * hb)
     warnings = regression_warnings(before, after)
@@ -475,7 +477,7 @@ def main(argv=None) -> int:
     c = sub.add_parser("compare", help="Compare matched before/after PNG captures")
     c.add_argument("--before", required=True)
     c.add_argument("--after", required=True)
-    c.add_argument("--threshold", type=int, default=2, help="Per-channel change threshold 0..255 (default 2)")
+    c.add_argument("--threshold", type=int, default=None, help="Per-channel change threshold 0..255 (default 2; 0 with --expect-identical, so the kill-switch check is exact)")
     c.add_argument("--json-out", help="Write the full diagnostics as JSON")
     c.add_argument("--strict", action="store_true", help="Exit 1 on any regression warning")
     c.add_argument("--expect-identical", action="store_true", help="Kill-switch check: exit 1 if more than --tolerance %% changed")

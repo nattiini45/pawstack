@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/lighting-and-wetness.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/lighting-and-wetness.md. Licence notice: NOTICE.md in this skill's folder. -->
 # Lighting Ratios, Damp Ground, Rain Reflections & Multi-Scale Occlusion
 
 Concrete engineering patterns for pillar A (lighting) and pillar D (wetness, rain reflections, occlusion).

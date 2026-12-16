@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird/scripts/analyze_audio.py. Licence notice: THIRD_PARTY.md at the repo root.
+# Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird/scripts/analyze_audio.py. Licence notice: NOTICE.md in this skill's folder.
 """Bird call and wing-flap analyser for the bird-rig skill (Python 3 stdlib only).
 
 Writes audio_analysis.json for rig_bird_blender.py --audio-json:

@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit. Licence notice: NOTICE.md in this skill's folder. -->
 # Full audit, step by step
 1. **Rules first.** Read AGENTS.md or the agent rules file, the README, play guide and any roadmap. Write down the house rules the plan must obey: frame budget, quality bars, feature-flag convention, owner priorities, text rules. Note uncommitted work and its owner; the plan never builds over it.
 2. **Map the code.** Engine or crates, where input, camera, UI, render, audio, net, sim and tests live, how features switch on and off, the play modes and the one players actually launch.

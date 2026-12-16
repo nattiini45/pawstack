@@ -3,7 +3,7 @@ name: turnaround-sheets
 description: Load before making 4-view model or rig reference sheets. Anchor-first generation, pose rules per body type, pixel alignment and a drift check.
 pack: game-and-media
 ---
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/tpose-turnaround and skills/bird (turnaround sets). Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/tpose-turnaround and skills/bird (turnaround sets). Licence notice: NOTICE.md in this skill's folder. -->
 # Turnaround sheets
 
 Four aligned orthographic views (front, back, left, right) of a character, creature or prop, for modelling image planes, rigging or multi-view-to-3D. Views generated independently drift in identity and scale, so every view anchors on an approved one and a script proves the alignment. Beside this file: `references/generation.md` (style presets, pose and camera rules per body type, generation order, failure modes, two-pose sets) and `scripts/align_turnaround.py` (stdlib, PNG in and out).

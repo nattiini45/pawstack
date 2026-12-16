@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit/references/auditor-brief.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit/references/auditor-brief.md. Licence notice: NOTICE.md in this skill's folder. -->
 # Auditor brief
 
 Fill the `<…>` slots from steps 1-2 of the audit and give one copy per track to a read-only agent (or work through the tracks yourself). Start all tracks together when the host can run them in parallel.

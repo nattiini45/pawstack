@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: NOTICE.md in this skill's folder. -->
 # Bird_Rig spec
 What scripts/rig_bird_blender.py builds and checks. Distances are in units of S = height / 0.551727 (S = 1 at the default 0.5517 m crown height, a pigeon-sized bird), so "30 mm" means 0.030 x S.
 

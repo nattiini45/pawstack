@@ -3,7 +3,7 @@ name: game-audit
 description: Load to audit a game against 308 craft terms. HAVE/PARTIAL/MISSING with file:line evidence, then a phased plan with switches, costs and checks.
 pack: game-and-media
 ---
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit. Licence notice: NOTICE.md in this skill's folder. -->
 # Game audit
 
 Grade the game against the craft with evidence, then plan the fixes. **Full audit** ("what is my game missing") or **focused audit** of one complaint ("feels floaty", "stutters"). Read-only until the owner asks for changes.

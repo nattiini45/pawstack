@@ -3,7 +3,7 @@ name: game-terms
 description: Load when a game or 3D term is unclear ("what's X?"). Offline glossary of 338 terms with aliases, symptoms, playable demos and the next workflow.
 pack: game-and-media
 ---
-<!-- Glossary meanings adapted from z-stack (MIT); see references/glossary.md and THIRD_PARTY.md at the repo root. -->
+<!-- Glossary meanings adapted from z-stack (MIT); see references/glossary.md and NOTICE.md in this skill's folder. -->
 # Game terms
 
 Plain-English answers for game-dev and 3D jargon, offline: meaning, how to spot it in a game, other names, a playable on/off demo, and the Pawstack workflow that acts on it. One glossary serves every game skill: `game-audit` grades against it, `game-lookdev`, `turnaround-sheets` and `bird-rig` use its terms.

@@ -3,7 +3,7 @@ name: bird-rig
 description: Load before rigging a bird from two meshes. Dual-mesh Blender rig, 52 bones, six actions, audio sync, seven critique sheets, demo MP4.
 pack: game-and-media
 ---
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: NOTICE.md in this skill's folder. -->
 # Bird rig
 Two meshes of one bird share one skeleton: the open-wing T-pose mesh flies, the closed-wing mesh idles, walks and eats, and both bind to the same 52-bone `Bird_Rig`, so takeoff and touchdown are an instant mesh swap. Folding a single T-pose mesh tears the shoulders; get two meshes (`turnaround-sheets` makes the reference views).
 

@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: NOTICE.md in this skill's folder. -->
 # Critique sheets
 rig_bird_blender.py renders seven PNG sheets into the output folder, all with motion blur off (blur hides frozen vertices and split feathers), the armature hidden. Open every sheet at full size, write down each defect, fix, re-run, re-open. A sheet you did not open is a sheet you cannot vouch for.
 

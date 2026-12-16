@@ -1,4 +1,4 @@
-# Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird/scripts/render_bird_demo.py. Licence notice: THIRD_PARTY.md at the repo root.
+# Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird/scripts/render_bird_demo.py. Licence notice: NOTICE.md in this skill's folder.
 """
 Render the demo video (default 1280x720 @ 24 fps, EEVEE, motion blur on) from a
 <slug>_rigged.blend written by rig_bird_blender.py, mux the scene's call and

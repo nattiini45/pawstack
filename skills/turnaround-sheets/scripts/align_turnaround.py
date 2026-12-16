@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853,
-# plugins/z-stack/skills/tpose-turnaround/scripts/align_turnaround.py. Licence notice: THIRD_PARTY.md at the repo root.
+# plugins/z-stack/skills/tpose-turnaround/scripts/align_turnaround.py. Licence notice: NOTICE.md in this skill's folder.
 """Align four orthographic turnaround views (front, back, left, right) onto identical square PNGs
 with the same crown row and foot baseline, write a guide-line check strip, and check alignment.
 

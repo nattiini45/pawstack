@@ -589,7 +589,8 @@ def render_skill_export(files: dict[str, bytes], manifest: dict[str, Any], skill
     """Package the compiled bundle as skill-tool payloads (Hark `skill create`).
 
     The always-on block becomes the single project skill; each playbook becomes a custom
-    skill (name + description <= limit + markdown content without the build banner).
+    skill (name + description <= limit + markdown content without the build banner). A skill's
+    NOTICE.md is appended verbatim, since a text-only export carries no support files.
     """
     spec = manifest.get("skill_export") or {}
     paths = manifest["paths"]
@@ -604,6 +605,9 @@ def render_skill_export(files: dict[str, bytes], manifest: dict[str, Any], skill
         desc = str(fields["description"])
         if len(desc) > limit:
             raise ValueError(f"{manifest['id']}:{skill}: description is {len(desc)} chars (max {limit})")
+        notice = files.get(f"{skills_subdir}/{skill}/NOTICE.md")
+        if notice is not None:
+            body = body.rstrip("\n") + "\n\n" + notice.decode("utf-8")
         custom.append({"name": str(fields["name"]), "description": desc, "content": body})
     project = spec.get("project_skill") or {}
     payload = {

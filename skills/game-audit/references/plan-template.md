@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit/references/plan-template.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit/references/plan-template.md. Licence notice: NOTICE.md in this skill's folder. -->
 # GAME-IMPROVEMENT-PLAN.md template
 
 Replace every `<…>`. Keep the section order. Write plainly: short sentences, numbers over adjectives, no marketing.

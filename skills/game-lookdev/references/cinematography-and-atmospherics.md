@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/cinematography-and-atmospherics.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/cinematography-and-atmospherics.md. Licence notice: NOTICE.md in this skill's folder. -->
 # Game Cinematography, High-FPS Hybrid Lighting & Atmospherics
 
 How to apply film-director cinematography (guiding the player's eye, emotional color scripting, hero three-point/rim separation, volumetric fog, godrays, and lens flares) while keeping real-time games locked at **60 to 120+ FPS**.

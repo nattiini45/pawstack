@@ -3408,6 +3408,62 @@ def _paw_build():
     return paw_build
 
 
+class TestZStackNotice(unittest.TestCase):
+    """Every skill adapted from z-stack carries the complete MIT notice in every package, Hark's text export included."""
+
+    ROOT = _HOOKS_ROOT.parent
+
+    def canonical(self) -> str:
+        text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        section = text[text.index("## 4. z-stack (MIT)"):]
+        start = section.index("```\n") + 4
+        return section[start:section.index("```", start)]
+
+    def adapted(self) -> list:
+        return sorted(d.name for d in (self.ROOT / "skills").iterdir()
+                      if any("z-stack" in f.read_text(encoding="utf-8") for f in d.rglob("*") if f.is_file() and f.suffix in (".md", ".py")))
+
+    def test_each_adapted_skill_carries_the_canonical_notice_and_points_to_it(self) -> None:
+        notice = self.canonical()
+        self.assertIn("Copyright (c) 2026 duola", notice)
+        self.assertIn("Permission is hereby granted", notice)
+        adapted = self.adapted()
+        self.assertEqual(adapted, ["bird-rig", "game-audit", "game-lookdev", "game-terms", "turnaround-sheets"])
+        for skill in adapted:
+            path = self.ROOT / "skills" / skill / "NOTICE.md"
+            self.assertTrue(path.is_file(), skill)
+            self.assertIn(notice, path.read_text(encoding="utf-8"), skill)
+            for f in (self.ROOT / "skills" / skill).rglob("*"):
+                if f.is_file() and f.suffix in (".md", ".py"):
+                    self.assertNotIn("THIRD_PARTY.md at the repo root", f.read_text(encoding="utf-8"), f"{f}: pointer is not true inside a package")
+
+    def test_notice_ships_in_every_bundle_and_hark_export_without_pack_bleed(self) -> None:
+        paw_build = _paw_build()
+        notice = self.canonical()
+        adapted = set(self.adapted())
+        for host in paw_build.HARNESS_IDS:
+            manifest, _ = paw_build.load_adapter(self.ROOT, host)
+            subdir = manifest["paths"]["skills_subdir"].strip("/")
+            bundle = paw_build.build_host_bundle(self.ROOT, host, "all")
+            shipped = set(json.loads(bundle["build-manifest.json"])["skills"])
+            for skill in adapted & shipped:
+                key = f"{subdir}/{skill}/NOTICE.md"
+                self.assertTrue(key in bundle, f"{host}: {key} missing")
+                self.assertTrue(notice in bundle[key].decode("utf-8"), f"{host}: {key} lacks the notice")
+            notices = {k for k in bundle if k.endswith("/NOTICE.md")}
+            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in adapted & shipped}, host)
+            core = paw_build.build_host_bundle(self.ROOT, host, "core")
+            self.assertFalse([k for k in core if k.endswith("NOTICE.md")], f"{host}: core bundle carries a z-stack notice")
+            if "hark-skills.json" in bundle:
+                payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
+                for s in payload["custom_skills"]:
+                    if s["name"] in adapted:
+                        self.assertTrue(notice in s["content"], f"hark: {s['name']} lacks the notice")
+                    else:
+                        self.assertNotIn("Copyright (c) 2026 duola", s["content"], f"hark: {s['name']}")
+                self.assertNotIn("Copyright (c) 2026 duola", payload["project_skill"]["content"])
+
+
 class TestSkillSupportFiles(unittest.TestCase):
     """Files beside a SKILL.md (references/, scripts/) ship with it, and every local path such a skill names resolves."""
 
@@ -3769,6 +3825,18 @@ class TestGameSkillHelpers(unittest.TestCase):
         strip = NS(path_from_id=lambda prop: f'sequence_editor.sequences_all["Bird_Call_SFX"].{prop}')
         self.assertEqual(mod.strip_volume_keys(scene, strip), [(1.0, 0.9), (40.0, 0.0)])
         self.assertEqual(mod.strip_volume_keys(NS(animation_data=None), strip), [])
+
+    def test_lookdev_expect_identical_is_exact_by_default(self) -> None:
+        base, near = self.tmp / "k_base.png", self.tmp / "k_near.png"
+        _write_png(base, 40, 40, lambda x, y: (100, 100, 100))
+        _write_png(near, 40, 40, lambda x, y: (101, 100, 100) if (x, y) == (3, 3) else (100, 100, 100))
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(base), "--after", str(near), "--expect-identical")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(base), "--after", str(base), "--expect-identical")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_tool("game-lookdev", "lookdev_check.py", "compare", "--before", str(base), "--after", str(near),
+                          "--expect-identical", "--threshold", "2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_lookdev_squint_and_curve(self) -> None:
         img = self.tmp / "frame.png"

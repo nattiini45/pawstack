@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853,
-# plugins/z-stack/skills/game-audit/scripts/tally.py. Licence notice: THIRD_PARTY.md at the repo root.
+# plugins/z-stack/skills/game-audit/scripts/tally.py. Licence notice: NOTICE.md in this skill's folder.
 """Count and validate the status column of a GAME-AUDIT.md.
 
 Reads every table row shaped `| term | status | evidence | opportunity |` under `## <section>`

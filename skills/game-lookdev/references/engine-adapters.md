@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/engine-adapters.md. Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic/references/engine-adapters.md. Licence notice: NOTICE.md in this skill's folder. -->
 # Engine & Pipeline Adapters
 
 How to map the `game-lookdev` pillars onto a target codebase or 3D tool. Setting and API names move between engine versions: confirm each one in the installed version's documentation or editor before relying on it, and label unconfirmed ones `unverified`.

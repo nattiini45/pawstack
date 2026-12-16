@@ -1,4 +1,4 @@
-<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/tpose-turnaround and skills/bird (turnaround sets). Licence notice: THIRD_PARTY.md at the repo root. -->
+<!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/tpose-turnaround and skills/bird (turnaround sets). Licence notice: NOTICE.md in this skill's folder. -->
 # Generating the views
 
 ## 1. Brief and rights
