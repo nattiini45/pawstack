@@ -28,6 +28,7 @@
     "description_lead_limit": null,
     "name_matches_directory": true
   },
+  "session_start": "hook",
   "hooks": {
     "mode": "advisory",
     "shim": "cli_gate.py",
@@ -44,7 +45,8 @@
       "PATH:quirks",
       "PATH:skills",
       "PATH:rules",
-      "PRE_PR_GATE"
+      "PRE_PR_GATE",
+      "UPSTREAM_REFS"
     ],
     "post_install_note": "Use the native plugin marketplace setup in README.md; copying a bundle alone does not activate it."
   },
@@ -64,6 +66,7 @@
     "PATH:skills": "<Pawstack plugin root>/skills",
     "PATH:rules": "<Pawstack plugin root>/rules.md",
     "PRE_PR_GATE": "python -B \"<Pawstack plugin root>/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"<Pawstack plugin root>/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Advisory (Codex):** SessionStart loads rules after hook review; it does not block tool calls. Run the pre-PR gate explicitly.",
     "CAPABILITY:hook_runtime": "Native Codex SessionStart context + optional repository git hooks + explicit cli_gate.py; no Codex pre-tool enforcement."
   }

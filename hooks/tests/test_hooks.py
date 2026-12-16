@@ -3148,6 +3148,7 @@ class TestSessionStartLine(unittest.TestCase):
         "workbuddy": "workbuddy.py",
         "mcode": "mcode.py",
         "antigravity": "antigravity.py",
+        "codex": "codex_session_start.py",
     }
     RULES_HOSTS = ("capy", "hark", "qoder", "zcode")
 
