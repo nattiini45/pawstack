@@ -1477,6 +1477,26 @@ class DevinRepoPluginTests(unittest.TestCase):
             self.assertFalse((root / "adapters" / "devin" / "skills" / "stray").exists())
             self.assertEqual(self._build(root, "--check").returncode, 0)
 
+    def test_check_with_external_sources_still_reports_stale_committed_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy(Path(tmp) / "repo")
+            kit = Path(tmp) / "kit"
+            (kit / "skills" / "kit-step").mkdir(parents=True)
+            (kit / "pawstack-pack.json").write_text(json.dumps({"schema_version": 1, "name": "kit", "entry_skill": "kit-step",
+                "packs": {"main": {"description": "Fixture pack.", "hosts": None, "skills": ["kit-step"]}}}), encoding="utf-8")
+            (kit / "skills" / "kit-step" / "SKILL.md").write_text(
+                "---\nname: kit-step\ndescription: Load before fixture work. Example external skill for tests.\n---\n# kit-step\n1. Do it.\n",
+                encoding="utf-8")
+            sources = Path(tmp) / "sources.json"
+            sources.write_text(json.dumps({"schema_version": 1, "sources": {"kit": {"path": str(kit)}}}), encoding="utf-8")
+            built = self._build(root, "--sources", str(sources))
+            self.assertEqual(built.returncode, 0, built.stderr)
+            skill = root / "adapters" / "devin" / "skills" / "pickup" / "SKILL.md"
+            skill.write_text(skill.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
+            bad = self._build(root, "--check", "--sources", str(sources))
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("STALE: adapters/devin/skills/pickup/SKILL.md", bad.stderr)
+
 
 class HarkAdapterBuildTests(unittest.TestCase):
     """Hark adapter: always-on core -> one project skill, playbooks -> custom skills (<= 160-char descriptions)."""

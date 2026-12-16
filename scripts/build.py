@@ -864,7 +864,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         try:
-            repo_files = None if toolkits else render_repo_files(root, host)
+            repo_files = render_repo_files(root, host)
         except Exception as exc:
             print(f"ERROR [{host}]: {exc}", file=sys.stderr)
             return 1
