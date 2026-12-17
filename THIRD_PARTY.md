@@ -157,3 +157,9 @@ Not taken from z-stack: `ambitious`, `ui-demo`, `evidence` and `pr-evidence` (ge
 ## 5. The Game Dev Atlas (linked, not bundled)
 
 `skills/game-terms/references/glossary.md` links the 308 craft terms and the Systems correctness overview to The Game Dev Atlas (`gamedev-atlas.pages.dev`, routes `/worlds/<world>/<concept>`). No reuse licence was found, so only concept titles and URLs are used; none of its explanations, demos, code or images are copied. All 309 titles, worlds and concept IDs matched the live site's route data on 2026-12-16.
+
+---
+
+## 6. Baku (referenced, not bundled)
+
+`skills/blender-baku` is pawstack's own wording. It tells an agent to run Baku's `ba` command (`github.com/anomalyco/baku`, `anoma.ly/baku`) as a separate program that the owner installs with Baku's official script, and to read the skill Baku ships inside its own install folder. Baku is licensed GPL-3.0-or-later because it links Blender in-process. pawstack copies none of its text, code or skill, bundles or downloads none of its files, and configures no MCP server for it. The skill's commands were checked against Baku 0.7.4 (`ba 0.7.4 (61a78b8 2026-12-16)`, Blender 5.3.0) on Linux x86_64 on 2026-12-17.

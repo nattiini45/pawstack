@@ -23,6 +23,7 @@ python3 scripts/lookdev_check.py curve --toe-power 1.6 --contrast 1.35 --grey-di
 
 ## Rules
 - Only the tech the game needs and can afford; subtract fake light before adding post.
+- Blender scene with `ba` (Baku) installed: load `blender-baku` for the session, snapshot and contact-sheet loop.
 - Every addition has a switch, a measured ms cost on the bench path and matched captures.
 - Mood, wear, warmth and grain strength are the owner's: matched A/B pairs, owner picks (`look-change`).
 
