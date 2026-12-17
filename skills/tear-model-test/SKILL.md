@@ -3,7 +3,7 @@ name: tear-model-test
 description: Load for stateful, concurrent or sync code. Model it with Tear, run seeded action orderings against invariants, shrink failures, keep the replay as a test.
 pack: verify-and-qa
 ---
-<!-- Upstream tool: https://github.com/anomalyco/tear (npm @anomaly/tear, MIT OR Apache-2.0). Written for pawstack; no upstream text copied. -->
+<!-- Upstream tool: https://github.com/anomalyco/tear (npm @anomaly/tear, MIT). Written for pawstack; no upstream text copied. -->
 # Tear model test
 Use when correctness depends on history or interleaving: state machines, queues and caches, offline sync and merge, server state with several clients, Firestore-style documents written by more than one writer, check-then-act or double-claim races. A rule that holds for one input with no history is a property test, not a model test. Plain CRUD stays in the project's unit tests.
 
