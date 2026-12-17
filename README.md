@@ -19,11 +19,11 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 ## Repository layout
 
 - `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E30` + `D2` registry (`core/rules-table.md`), `core/session-start.md` (the session-start line), and `core/models.example.md`.
-- `packs.json` & `skills/<name>/SKILL.md` — **46 playbooks across 10 packs**:
+- `packs.json` & `skills/<name>/SKILL.md` — **47 playbooks across 10 packs**:
   - **Core Pack (`core`, default on every harness — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
   - **General opt-in packs (6 packs — 20 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `engineering-flow` (`feature-flow`: idea, spec, test-first, review, retro), `web-ui` (`ui-route`: platform, component and design guidance by concern); both route to pinned upstream skills (see *Upstream guidance* below), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`, `tear-model-test`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `agents-md-refine`, `eval-blind`, `secret-handling`).
-  - **Domain & harness opt-in packs (3 packs — 14 skills):**
-    - `game-and-media` (all compiled hosts — 7 skills): `media-qa`, `game-headless-qa`, `game-terms` (offline glossary with symptom lookup and Game Dev Atlas demo links), `game-audit`, `game-lookdev`, `turnaround-sheets`, `bird-rig`. Bundles include Markdown references, Python helpers and the adapted skills' MIT notices. The rig needs Blender with NumPy (tested on 4.0.2). Hark text exports need the companion folders; Devin's native repository install is Core-only.
+  - **Domain & harness opt-in packs (3 packs — 15 skills):**
+    - `game-and-media` (all compiled hosts — 8 skills): `media-qa`, `game-headless-qa`, `game-terms` (offline glossary with symptom lookup and Game Dev Atlas demo links), `game-audit`, `game-lookdev`, `turnaround-sheets`, `bird-rig`, `blender-baku` (drives Blender 5.3 through Baku's `ba` CLI when the owner has installed it; not bundled, see `THIRD_PARTY.md`). Bundles include Markdown references, Python helpers and the adapted skills' MIT notices. The rig needs Blender with NumPy (tested on 4.0.2). Hark text exports need the companion folders; Devin's native repository install is Core-only.
     - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
     - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py`, `hermes_plugin/` and the opt-in `pawlearn.py` loop, see `hooks/LEARN.md`; its scratch cleanup is report-only and deletes nothing, deletion is deferred), and `hooks/tests/test_hooks.py`.
@@ -37,7 +37,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 Requires **Python 3.10+** (standard library only; no `npm`, `node`, or `bun` required).
 
 ```sh
-# 1. Compile Core (12 skills) or host-compatible All (46 on hermes, 42 on every other harness)
+# 1. Compile Core (12 skills) or host-compatible All (47 on hermes, 43 on every other harness)
 python -B scripts/build.py --host all --pack core
 python -B scripts/build.py --host all --pack all
 
@@ -49,13 +49,13 @@ python -B scripts/check_budgets.py
 python -B -m unittest discover -s hooks/tests -v
 
 # 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
-python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (42 skills)
+python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (43 skills)
 python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude (12 skills)
-python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*; 46 skills)
+python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*; 47 skills)
 python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder (12 skills)
 python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode (12 skills)
 python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Capy.ai drive
-python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (42 skills)
+python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (43 skills)
 python -B scripts/install.py --host mcode --pack all                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
 # Devin installs from the repository itself (12 Core skills); see "Install in Devin" below
