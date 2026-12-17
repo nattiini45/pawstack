@@ -9,14 +9,14 @@ Baku's `ba` keeps a warm Blender 5.3 per named session: edit the live scene with
 
 1. **Check, never assume.** `ba --version`, then `ba --session <job> session.ping`: pass is `"pong":true` with a `blender_version`. `ba` missing or any nonzero exit (1 failure, 2 usage or parse error, 3 not found, 5 state, 6 check failed): say so and fall back to plain Blender. Never report a Baku step that did not run.
 2. **Install only with the owner's go** (user-level setup, `ops-change`). Linux x86_64, macOS on Apple silicon or Windows x64. Download the official script (`https://anoma.ly/release/baku/cli/stable/install`; PowerShell: `install-ps1`) into a new empty folder, read it, then run the file. Where `~/.baku` is not writable, set `BAKU_RUNTIME_DIR`.
-3. **Learn it in place:** Baku's own skill at `~/.local/share/baku/current/skills/baku/SKILL.md` (Windows: `%LOCALAPPDATA%\baku\current\skills\baku`), `ba guide`, `ba describe <command>`. Never copy that skill into a skills folder: it goes stale on `ba update` and its name `baku` collides.
-4. **One unique session per job** (`--session shot04-lookdev` or `BAKU_SESSION`), never the shared `default`. Any command starts it; `--no-start` does not.
+3. **Learn it in place:** Baku's own skill at `~/.local/share/baku/current/skills/baku/SKILL.md` (Windows: `%LOCALAPPDATA%\baku\current\skills\baku\SKILL.md`), `ba guide`, `ba describe <command>`. Never copy that skill into a skills folder: it goes stale on `ba update` and its name `baku` collides.
+4. **One unique session per job** (`--session shot04-lookdev` or `BAKU_SESSION`) on every command, never the shared `default`: a command without it acts on `default`. Any command starts it; `--no-start` does not.
 5. **Edit with a way back:** `snapshot.save --name <n>` before a risky edit, `snapshot.restore --name <n>` to undo. A throwing `script.run` rolls back and exits 1. Scripts are JavaScript over the bpy API; Python fails to parse, so Python pipelines (`bird-rig`) stay on plain Blender.
 6. **Look before the final render:** `render.contact_sheet` with `views` (no new cameras); open the PNG. Workbench and EEVEE previews need a GPU (exit 5): without one, set the scene engine to Cycles in `script.run` and pass `--preset scene --device CPU`. Look changes follow `game-lookdev` and `look-change`.
-7. **Save, then stop your own session:** `session.save --path <new file>` overwrites silently, so check the path is free. Then `session.shutdown` and `ba session.list`. Never stop a session you did not start.
+7. **Save, then stop your own session:** `ba --session <job> session.save --path <new file>` overwrites silently, so check the path is free. Then `ba --session <job> session.shutdown` and `ba session.list`. Never stop a session you did not start.
 
 ## Rules
-- Baku saves Blender 5.3 files. If the project pins an older Blender, never save its `.blend` with Baku (`game-headless-qa` rule 1): work on a copy and say so.
+- Baku is Blender 5.3. If the project pins any other Blender version, never save its `.blend` with Baku (`game-headless-qa` rule 1): use the pinned Blender, or work on a copy and say so.
 - MCP is optional, added by hand from Baku's README with a unique session name; pawstack configures none.
 - One heavy render per machine (`heavy-run`, ops-and-platform pack).
 
