@@ -19,7 +19,7 @@ Tested on: the prompts and numbers below are upstream's, written for Nano Banana
 
 ## G-REF1: character design reference
 
-- **Inputs:** the owner's character art or text design; optionally a style image the owner has rights to; for pose and grid, one mannequin frame (`side_chibi_64/side2/cards/ref_pose_idle_R.png`, a quadruped's `ref1_pose_SE.png`, or a single cell cropped from the archetype's `idle.png` and enlarged with nearest-neighbour; the crop is a pawstack suggestion, not run).
+- **Inputs:** the owner's character art or text design; optionally a bundled style starter (`starters/<archetype>/<style>_starter.png`) or a style image the owner has rights to; for pose and grid, one mannequin frame (`side_chibi_64/side2/cards/ref_pose_idle_R.png`, a quadruped's `ref1_pose_SE.png`, or a single cell cropped from the archetype's `idle.png` and enlarged with nearest-neighbour; the crop is a pawstack suggestion, not run).
 - **Request:** 1:1, about 1K. One character, standing, same view as the pose image.
 - **Prompt skeleton:** "Pixel-art game character on a flat #FF00FF background. Keep the exact block size, head-to-body ratio, outline and shading style of the reference. Character: <role, hair, outfit, 3-4 signature colours>. <face budget>. Hard square pixels, no anti-aliasing, blur, shadow or text." Quadrupeds: "copy only the style of image 1, do not draw a human; match the species proportions and four-leg stance of image 2; ignore its grey belly band and dark-slate leg coding."
 - **Gate:** owner approves the look (`look-change`). No script gate: this image is a reference, not a sprite.

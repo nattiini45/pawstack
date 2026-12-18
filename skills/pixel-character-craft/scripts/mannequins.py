@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Build the CC0 pose mannequins and NPC action cards into a project folder, then verify them.
+"""Build the CC0 pose mannequins, NPC action cards and style starters into a project folder, then verify them.
 
-The mannequin PNGs are not stored in pawstack: the upstream generators rebuild them, and
-the 14 NPC action skeletons and cards unpack from npc_actions_data.py. `verify` compares
-every image's pixels with the hashes pinned from Pixel Barista nb3-pixel-character-craft
-at 519beae, so a build is known to equal the upstream CC0 set.
+The mannequin PNGs are not stored in pawstack: the upstream generators rebuild them, the
+14 NPC action skeletons and cards unpack from npc_actions_data.py, and the style starters
+unpack byte for byte from starters_data.py. `verify` compares every mannequin image's pixels
+with the hashes pinned from Pixel Barista nb3-pixel-character-craft at 519beae and every
+starter file's sha256, so a build is known to equal the upstream CC0 set.
 
-  python3 scripts/mannequins.py build --out <dir> [--set humanoid side2 quad actions]
+  python3 scripts/mannequins.py build --out <dir> [--set humanoid side2 quad actions starters]
   python3 scripts/mannequins.py verify --dir <dir> [--set ...]
   python3 scripts/mannequins.py encode-actions --src <upstream mannequins/actions> --out <file.py>
+  python3 scripts/mannequins.py encode-starters --src <upstream starters> --out <file.py>
 
 `build` writes <dir>/mannequins/... (same layout and catalog paths as upstream) and then
 verifies. humanoid, side2 and quad need numpy and Pillow (uv run --with numpy --with pillow);
-actions alone is stdlib. Exit 0 = built and identical, 1 = a pixel or catalog mismatch,
+actions and starters alone are stdlib. Exit 0 = built and identical, 1 = a pixel or catalog mismatch,
 2 = bad arguments, missing dependencies or an output inside the skill folder.
 """
 from __future__ import annotations
@@ -30,12 +32,13 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
-SETS = ("humanoid", "side2", "quad", "actions")
+SETS = ("humanoid", "side2", "quad", "actions", "starters")
 SET_PREFIX = {
     "humanoid": ("mannequins/chibi_32/", "mannequins/cozy_48/", "mannequins/studio_64/", "mannequins/heroic_128/"),
     "side2": ("mannequins/side_chibi_64/",),
     "quad": ("mannequins/quad_pet_64/",),
     "actions": ("mannequins/actions/",),
+    "starters": (),
 }
 CATALOG = "mannequins/MANNEQUIN_CATALOG.json"
 
@@ -76,6 +79,36 @@ def unpack_actions(root: Path) -> int:
     return count
 
 
+def unpack_starters(root: Path) -> int:
+    sys.path.insert(0, str(HERE))
+    import starters_data as data
+
+    for rel, (digest, b64) in sorted(data.FILES.items()):
+        body = base64.b64decode(b64)
+        if hashlib.sha256(body).hexdigest() != digest:
+            raise ValueError(f"{rel}: packed bytes do not match their sha256")
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+    return len(data.FILES)
+
+
+def verify_starters(root: Path) -> list[str]:
+    sys.path.insert(0, str(HERE))
+    import starters_data as data
+
+    bad = []
+    for rel, (digest, _) in sorted(data.FILES.items()):
+        path = root / rel
+        if not path.is_file():
+            bad.append(f"missing {rel}")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            bad.append(f"bytes differ {rel}")
+    found = {p.relative_to(root).as_posix() for p in (root / "starters").rglob("*") if p.is_file()} if (root / "starters").is_dir() else set()
+    bad += [f"unexpected {rel}" for rel in sorted(found - set(data.FILES))]
+    return bad
+
+
 def pixel_digest(path: Path) -> str:
     from PIL import Image
 
@@ -95,15 +128,19 @@ def need_imaging(numpy_too: bool = True) -> None:
 
 
 def verify(root: Path, sets: list[str]) -> int:
+    bad = verify_starters(root) if "starters" in sets else []
+    n_starters = len(__import__("starters_data").FILES) if "starters" in sets else 0
+    pixel_sets = [s for s in sets if s != "starters"]
+    if not pixel_sets:
+        return _report(bad, n_starters, sets)
     need_imaging(numpy_too=False)
     sys.path.insert(0, str(HERE))
     import mannequin_manifest as manifest
 
-    prefixes = tuple(p for s in sets for p in SET_PREFIX[s])
+    prefixes = tuple(p for s in pixel_sets for p in SET_PREFIX[s])
     expected = {rel: d for rel, d in manifest.PIXELS.items() if rel.startswith(prefixes)}
     found = {p.relative_to(root).as_posix() for p in (root / "mannequins").rglob("*.png")} if (root / "mannequins").is_dir() else set()
     found = {rel for rel in found if rel.startswith(prefixes)}
-    bad = []
     for rel in sorted(expected):
         if rel not in found:
             bad.append(f"missing {rel}")
@@ -118,17 +155,21 @@ def verify(root: Path, sets: list[str]) -> int:
         cat = root / CATALOG
         if not cat.is_file() or json.loads(cat.read_text(encoding="utf-8")) != manifest.CATALOG:
             bad.append("MANNEQUIN_CATALOG.json differs")
+    return _report(bad, len(expected) + n_starters, sets)
+
+
+def _report(bad: list[str], total: int, sets: list[str]) -> int:
     for line in bad[:40]:
         print(f"FAIL: {line}", file=sys.stderr)
     if bad:
-        print(f"FAIL: {len(bad)} of {len(expected)} images or catalogs do not match the pinned upstream set", file=sys.stderr)
+        print(f"FAIL: {len(bad)} of {total} images or catalogs do not match the pinned upstream set", file=sys.stderr)
         return 1
-    print(f"OK: {len(expected)} images match the pinned upstream pixels ({', '.join(sets)})")
+    print(f"OK: {total} images match the pinned upstream pixels ({', '.join(sets)})")
     return 0
 
 
 def build(root: Path, sets: list[str]) -> int:
-    if any(s != "actions" for s in sets):
+    if any(s not in ("actions", "starters") for s in sets):
         need_imaging()
     man_root = str(root / "mannequins")
     os.makedirs(man_root, exist_ok=True)
@@ -147,7 +188,9 @@ def build(root: Path, sets: list[str]) -> int:
             return 1
     if "actions" in sets:
         print(f"[OK] unpacked {unpack_actions(root)} NPC action images")
-    if sets == ["actions"]:
+    if "starters" in sets:
+        print(f"[OK] unpacked {unpack_starters(root)} style starter files")
+    if set(sets) <= {"actions", "starters"} and "actions" in sets:
         try:
             import PIL
         except ImportError:
@@ -187,6 +230,23 @@ def encode_actions(src: Path, out: Path) -> int:
     return 0
 
 
+def encode_starters(src: Path, out: Path) -> int:
+    files = {}
+    for path in sorted(p for p in src.rglob("*") if p.is_file()):
+        body = path.read_bytes()
+        files["starters/" + path.relative_to(src).as_posix()] = (hashlib.sha256(body).hexdigest(), base64.b64encode(body).decode())
+    lines = ['"""CC0-1.0 style starters from Pixel Barista nb3-pixel-character-craft at 519beae (starters/),',
+             "dedicated to the public domain by the Pixel Barista index LICENSE at 199f52b. Original file bytes,",
+             'base64 with their sha256. Generated by `mannequins.py encode-starters`; do not edit by hand."""', "", "FILES = {"]
+    for rel, (digest, b64) in files.items():
+        lines.append(f"    {rel!r}: ({digest!r},")
+        lines.append("        " + "\n        ".join(repr(b64[i:i + 96]) for i in range(0, len(b64), 96)) + "),")
+    lines += ["}", ""]
+    out.write_text("\n".join(lines), encoding="utf-8")
+    print(f"WROTE {out} ({len(files)} files)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -194,12 +254,15 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(cmd)
         p.add_argument("--out" if cmd == "build" else "--dir", dest="root", required=True)
         p.add_argument("--set", nargs="+", choices=SETS, default=list(SETS))
-    p = sub.add_parser("encode-actions")
-    p.add_argument("--src", required=True)
-    p.add_argument("--out", required=True)
+    for cmd in ("encode-actions", "encode-starters"):
+        p = sub.add_parser(cmd)
+        p.add_argument("--src", required=True)
+        p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "encode-actions":
         return encode_actions(Path(args.src), Path(args.out))
+    if args.cmd == "encode-starters":
+        return encode_starters(Path(args.src), Path(args.out))
     root = Path(args.root).resolve()
     if root == SKILL_DIR or SKILL_DIR in root.parents:
         print("ERROR: output is inside the skill folder; write to the project instead", file=sys.stderr)

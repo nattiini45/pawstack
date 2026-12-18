@@ -433,7 +433,7 @@ def extract_8_frames_2x4(img_path, archetype, ref2_path=None, out_strip_path=Non
         tx = max(0, min(cell - fw, tx))
         ty = max(0, min(cell - fh, ty))
         strip.paste(Image.fromarray(crop, "RGBA"), (f * cell + tx, ty))
-        frame_stats.append({"frame": f + 1, "h": fh, "w": fw, "tx": tx, "ty": ty, "y0": ty, "y1": ty + fh - 1, "clip": fh > cell or fw > cell})
+        frame_stats.append({"frame": f + 1, "h": fh, "w": fw, "tx": tx, "ty": ty, "y0": ty, "y1": ty + fh - 1, "clip": tx < 1 or ty < 1 or tx + fw > cell - 1 or ty + fh > cell - 1})
 
     if out_strip_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_strip_path)), exist_ok=True)
@@ -492,7 +492,7 @@ def extract_4_frames_auto_pitch(img_path, archetype, out_strip_path=None):
     fg_raw = ~((r0 > 200) & (b0 > 200) & (g0 < 60))
     slot_w_raw = W // 4
     vw = min(cell - 4, int(round((slot_w_raw / step_x) + 4)))
-    vh = min(cell, int(round(62)))
+    vh = cell - 2
 
     strip = Image.new("RGBA", (cell * 4, cell), (0, 0, 0, 0))
     frame_stats = []
@@ -602,7 +602,7 @@ def extract_4_frames_auto_pitch(img_path, archetype, out_strip_path=None):
             "w": int(cx.max() - cx.min() + 1),
             "y0": int(cy.min()),
             "y1": int(cy.max()),
-            "clip": bool(y0_s + dy < 0 or y1_s + dy >= cell or x0_s + dx < 0 or x1_s + dx >= cell),
+            "clip": bool(y0_s == 0 or y0_s + dy < 1 or y1_s + dy > cell - 2 or x0_s + dx < 1 or x1_s + dx > cell - 2),
         })
 
     if out_strip_path:
@@ -773,6 +773,20 @@ def extract_8_frames_quad_2x4(raw_path, out_strip_path=None):
     }
 
 
+def _edge_frames(path):
+    """Frames of a written strip whose opaque pixels touch the cell border (what sheet assembly rejects)."""
+    if not path or not os.path.isfile(path):
+        return []
+    a = np.array(Image.open(path).convert("RGBA"))[..., 3] > 0
+    cell = a.shape[0]
+    out = []
+    for i in range(a.shape[1] // cell):
+        f = a[:, i * cell:(i + 1) * cell]
+        if f.any() and (f[0].any() or f[-1].any() or f[:, 0].any() or f[:, -1].any()):
+            out.append(i + 1)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True, help="Raw generator output (4:3 2x4 8-frame OR 16:9 1x4 4-frame)")
@@ -815,7 +829,7 @@ def _run(args):
     empty = [f["frame"] for f in res["frames"] if not f.get("h")]
     if empty:
         problems.append(f"empty frames {empty}")
-    clipped = [f["frame"] for f in res["frames"] if f.get("clip")]
+    clipped = sorted({f["frame"] for f in res["frames"] if f.get("clip")} | set(_edge_frames(args.output)))
     if clipped:
         problems.append(f"frames touching the cell border {clipped}")
     if res.get("leak_pct", 0.0) > args.max_leak:

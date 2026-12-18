@@ -23,7 +23,7 @@ Never stretch a non-2:1 render to fit; fix the camera.
 | Tier | Logical canvas | 256x144 tiles | Use |
 | :--- | :--- | :---: | :--- |
 | 1, start here | 640x360 | 9 (3x3) | first style test, one shopfront, courtyard or room |
-| 2 | 960x540 | 24 (4x6) | street segment or multi-room hub after tier 1 passes |
+| 2 | 960x540 | 25 (5x5) | street segment or multi-room hub after tier 1 passes |
 | 3 | 1280x720 | 42 (6x7) | full district; even/odd wavefront |
 | 4 | N x 1280x720 with a 192x720 shared corridor | 42 per zone | connected zones; zone K+1 grows from zone K's frozen right 192 px |
 

@@ -4504,3 +4504,99 @@ class TestPixelBaristaSkills(unittest.TestCase):
         r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", "tall.png", "--archetype", "action_64", "--output", "tall_SE.png")
         self.assertEqual(r.returncode, 1, "a frame taller than its cell must fail, not be cropped: " + r.stdout[-400:] + r.stderr)
         self.assertIn("cell border", r.stderr)
+
+    def test_scene_tier_table_matches_the_tile_planner(self) -> None:
+        import re
+
+        try:
+            import numpy
+            import PIL
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        skill = self.ROOT / "skills" / "pixel-scene-craft"
+        rows = re.findall(r"^\| \d[^|]*\| (\d+)x(\d+) \| (\d+) \((\d+)x(\d+)\) \|", (skill / "references" / "scene-contract.md").read_text(encoding="utf-8"), re.M)
+        self.assertGreaterEqual(len(rows), 3)
+        code = "import json, sys; sys.path.insert(0, sys.argv[1]); import domino_v52 as d; print(json.dumps([len(d.build_tile_plan(int(w), int(h))) for w, h in json.loads(sys.argv[2])]))"
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(skill / "scripts"), json.dumps([(w, h) for w, h, *_ in rows])],
+                           cwd=str(self.tmp), env=_clean_env(None), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        planned = json.loads(r.stdout)
+        for (w, h, n, a, b), got in zip(rows, planned):
+            self.assertEqual((int(n), int(a) * int(b)), (got, got), f"{w}x{h}: table says {n} ({a}x{b}), planner makes {got}")
+
+    def _studio_card(self) -> Path:
+        rig = self.tmp / "rig"
+        self.assertEqual(self.run_skill("pixel-character-craft", "mannequins.py", "build", "--out", str(rig), "--set", "humanoid").returncode, 0)
+        return rig / "mannequins"
+
+    def test_auto_pitch_keeps_a_large_archetype_whole(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        card = self._studio_card() / "heroic_128" / "iso8" / "cards" / "ref2_walk_S_h0.png"
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "heroic_128", "--output", "grid.png")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "heroic_128", "--auto-pitch", "--output", "pitch.png")
+
+        def heights(name: str) -> list:
+            a = np.array(Image.open(self.tmp / name).convert("RGBA"))[..., 3] > 0
+            return [int(np.ptp(np.where(a[:, i * 128:(i + 1) * 128])[0])) + 1 for i in range(4)]
+
+        if r.returncode == 0:
+            for got, want in zip(heights("pitch.png"), heights("grid.png")):
+                self.assertGreaterEqual(got, want - 4, "auto-pitch passed a heroic_128 strip with the head cropped")
+        else:
+            self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_2x4_extraction_rejects_frames_touching_the_cell_edge(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        card = self._studio_card() / "studio_64" / "iso8" / "cards" / "ref2_walk_S_2x4.png"
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "studio_64", "--output", "ok.png")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        a = np.array(Image.open(card).convert("RGB"))
+        block = a.shape[1] // 180
+        mag = (a[..., 0] > 200) & (a[..., 2] > 200) & (a[..., 1] < 60)
+        ys, xs = np.where(~mag[:, : a.shape[1] // 4])
+        foot, cx = int(ys[ys < a.shape[0] // 2].max()), int(np.median(xs))
+        top = foot - 64 * block + 1
+        a[top:foot + 1, cx - 2 * block:cx + 2 * block] = (18, 18, 22)
+        Image.fromarray(a).save(self.tmp / "tall64.png")
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", "tall64.png", "--archetype", "studio_64", "--output", "edge.png")
+        self.assertEqual(r.returncode, 1, "a 2x4 frame that fills its cell must fail extraction, as sheet assembly would: " + r.stderr)
+        self.assertIn("cell border", r.stderr)
+
+    def test_style_starters_unpack_byte_exact_under_the_index_cc0_grant(self) -> None:
+        import re
+
+        r = self.run_skill("pixel-character-craft", "mannequins.py", "build", "--out", "rig", "--set", "starters", flags=("-I", "-S"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        root = self.tmp / "rig"
+        files = sorted(p for p in (root / "starters").rglob("*") if p.is_file())
+        self.assertEqual(len(files), 37)
+        catalog = json.loads((root / "starters" / "STARTER_CATALOG.json").read_text(encoding="utf-8"))
+        named = re.findall(r'"(starters/[^"]+)"', json.dumps(catalog))
+        self.assertGreaterEqual(len(named), 30)
+        for rel in named:
+            self.assertTrue((root / rel).is_file(), rel)
+        self.assertEqual(self.run_skill("pixel-character-craft", "mannequins.py", "verify", "--dir", "rig", "--set", "starters", flags=("-I", "-S")).returncode, 0)
+        victim = root / "starters" / "chibi_32" / "jp_urban_starter.png"
+        body = bytearray(victim.read_bytes())
+        body[-20] ^= 1
+        victim.write_bytes(bytes(body))
+        r = self.run_skill("pixel-character-craft", "mannequins.py", "verify", "--dir", "rig", "--set", "starters", flags=("-I", "-S"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("bytes differ starters/chibi_32/jp_urban_starter.png", r.stderr)
+        text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        sub = text[text.index("### pixel-barista\n"):]
+        start = sub.index("```\n") + 4
+        index_licence = sub[start:sub.index("```", start)]
+        self.assertIn("skills/nb3-pixel-character-craft/{starters,mannequins,samples}/", index_licence)
+        notice = (self.ROOT / "skills" / "pixel-character-craft" / "NOTICE.md").read_text(encoding="utf-8")
+        self.assertIn(index_licence, notice)
+        self.assertIn("github.com/cayden970207/pixel-barista at commit 199f52b844e1d39b1bfe1094d8f8d087e41bd614", notice)
