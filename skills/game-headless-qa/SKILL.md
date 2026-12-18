@@ -14,5 +14,6 @@ pack: game-and-media
 8. Record p50 and p95 frame or step times with machine load and margin. A tiny margin is fragile, not comfortable.
 9. Capture shutdown object and resource leaks against a baseline; unresolved leaks stay open.
 10. Captures carry a manifest (engine, build, resolution, frame rate). Any rebuild invalidates earlier verdicts.
+11. The pixel skills' Godot and WebGL ports (`pixel-character-craft`, `pixel-water-and-25d-layers`) follow steps 1, 3 and 4.
 
 **Reply:** engine hash, import and smoke markers, fixture canary result, suite parity, performance margin, leak delta, open failures.

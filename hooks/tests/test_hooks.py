@@ -933,7 +933,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             hooks = json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"], "pawstack")
             self.assertEqual(manifest["author"], "pawstack contributors")
-            self.assertEqual(len(manifest["skills"]), 43)
+            self.assertEqual(len(manifest["skills"]), 46)
             self.assertEqual(
                 set(hooks["hooks"]),
                 {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"},
@@ -1618,7 +1618,7 @@ class HarkAdapterBuildTests(unittest.TestCase):
         payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
         self.assertEqual(payload["project_skill"]["content"], rules)
         names = [s["name"] for s in payload["custom_skills"]]
-        self.assertEqual(len(names), 43)
+        self.assertEqual(len(names), 46)
         self.assertIn("tear-model-test", names)
         self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
         for skill in payload["custom_skills"]:
@@ -3451,7 +3451,8 @@ class TestZStackNotice(unittest.TestCase):
                 self.assertTrue(key in bundle, f"{host}: {key} missing")
                 self.assertTrue(notice in bundle[key].decode("utf-8"), f"{host}: {key} lacks the notice")
             notices = {k for k in bundle if k.endswith("/NOTICE.md")}
-            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in adapted & shipped}, host)
+            pixel = {"pixel-character-craft", "pixel-scene-craft", "pixel-water-and-25d-layers"}
+            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel) & shipped}, host)
             core = paw_build.build_host_bundle(self.ROOT, host, "core")
             self.assertFalse([k for k in core if k.endswith("NOTICE.md")], f"{host}: core bundle carries a z-stack notice")
             if "hark-skills.json" in bundle:
@@ -4181,3 +4182,218 @@ class TestGameSkillHelpers(unittest.TestCase):
             (root / "skills" / "game-terms" / "references" / "leak.md").symlink_to(secret)
             with self.assertRaisesRegex(ValueError, "symlinks are not shipped"):
                 paw_build.build_host_bundle(root, "claude-code", "game-and-media")
+
+
+class TestPixelBaristaSkills(unittest.TestCase):
+    """The pixel skills carry their repo's licence, verify their embedded engine files and gate their helpers."""
+
+    ROOT = _HOOKS_ROOT.parent
+    SKILLS = {
+        "pixel-character-craft": "nb3-pixel-character-craft",
+        "pixel-scene-craft": "nb3-pixel-scene-craft",
+        "pixel-water-and-25d-layers": "pixel-water-and-25d-layers",
+    }
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def licences(self) -> dict:
+        text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        section = text[text.index("## 7. Pixel Barista"):]
+        out = {}
+        for repo in self.SKILLS.values():
+            sub = section[section.index(f"### {repo}\n"):]
+            start = sub.index("```\n") + 4
+            out[repo] = sub[start:sub.index("```", start)]
+        return out
+
+    def run_skill(self, skill: str, script: str, *args: str, flags: tuple = ()) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-B", *flags, str(self.ROOT / "skills" / skill / "scripts" / script), *args],
+            cwd=str(self.tmp), env=_clean_env(None), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+
+    def test_each_skill_carries_its_repo_licence_verbatim(self) -> None:
+        licences = self.licences()
+        for skill, repo in self.SKILLS.items():
+            self.assertIn("Permission is hereby granted", licences[repo], repo)
+            notice = (self.ROOT / "skills" / skill / "NOTICE.md").read_text(encoding="utf-8")
+            self.assertIn(licences[repo], notice, skill)
+            self.assertIn(f"github.com/cayden970207/{repo}", notice, skill)
+        claimed = sorted(
+            d.name for d in (self.ROOT / "skills").iterdir()
+            if any("Adapted from Pixel Barista" in f.read_text(encoding="utf-8") for f in d.rglob("*") if f.is_file() and f.suffix in (".md", ".py"))
+        )
+        self.assertEqual(claimed, sorted(self.SKILLS))
+        for skill in self.SKILLS:
+            for f in (self.ROOT / "skills" / skill).rglob("*"):
+                if f.is_file() and f.name != "NOTICE.md" and f.suffix in (".md", ".py") and "Adapted from Pixel Barista" in f.read_text(encoding="utf-8"):
+                    self.assertIn("NOTICE.md in this skill's folder", f.read_text(encoding="utf-8"), str(f))
+
+    def test_embedded_engine_files_verify_and_an_edited_block_fails(self) -> None:
+        copies = {(self.ROOT / "skills" / s / "scripts" / "embedded_files.py").read_bytes() for s in self.SKILLS}
+        self.assertEqual(len(copies), 1, "embedded_files.py copies differ between the pixel skills")
+        checked = []
+        for skill in self.SKILLS:
+            for md in sorted((self.ROOT / "skills" / skill / "references").glob("*.md")):
+                if "<!-- embedded-file: " not in md.read_text(encoding="utf-8"):
+                    continue
+                r = self.run_skill(skill, "embedded_files.py", "check", str(md))
+                self.assertEqual(r.returncode, 0, f"{md}: {r.stderr}")
+                checked.append(md)
+        self.assertGreater(len(checked), 0, "no embedded files found: the check tested nothing")
+        text = checked[0].read_text(encoding="utf-8")
+        marker = text.index("<!-- embedded-file: ")
+        body = text.index("\n", text.index("\n", marker) + 1) + 1
+        tampered = self.tmp / "tampered.md"
+        tampered.write_text(text[:body] + "x" + text[body:], encoding="utf-8")
+        r = self.run_skill("pixel-character-craft", "embedded_files.py", "check", str(tampered))
+        self.assertEqual(r.returncode, 1, r.stderr)
+        unsafe = self.tmp / "unsafe.md"
+        unsafe.write_text("<!-- embedded-file: ../x.gd sha256=" + "0" * 64 + " -->\n```\nx\n```\n", encoding="utf-8")
+        r = self.run_skill("pixel-character-craft", "embedded_files.py", "extract", str(unsafe), "--out", str(self.tmp / "o"))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertFalse((self.tmp / "x.gd").exists())
+
+    def _sheet(self, w: int, h: int, cols: int = 8, rows=("S", "E", "N", "W")) -> Path:
+        _write_png(self.tmp / "hero_walk.png", w, h, lambda x, y: (0, 0, 0, 0))
+        meta = {"perspective": "topdown4", "archetype": "studio_64", "cellSize": [64, 64], "sheetSize": [cols * 64, len(rows) * 64],
+                "cols": cols, "rows": list(rows), "frameDurationMs": 100}
+        path = self.tmp / "hero_walk.meta.json"
+        path.write_text(json.dumps(meta), encoding="utf-8")
+        return path
+
+    def test_sheet_atlas_writes_json_hash_with_pivots_and_tags(self) -> None:
+        meta = self._sheet(512, 256)
+        r = self.run_skill("pixel-character-craft", "sheet_atlas.py", str(meta), "--cycle", "walk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        atlas = json.loads((self.tmp / "hero_walk.atlas.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(atlas["frames"]), 32)
+        self.assertEqual([t["name"] for t in atlas["meta"]["frameTags"]], ["walk_S", "walk_E", "walk_N", "walk_W"])
+        self.assertEqual(atlas["meta"]["frameTags"][2], {"name": "walk_N", "from": 16, "to": 23, "direction": "forward"})
+        f = atlas["frames"]["hero_walk_E_3"]
+        self.assertEqual(f["frame"], {"x": 192, "y": 64, "w": 64, "h": 64})
+        self.assertEqual(f["pivot"], {"x": 0.5, "y": 58 / 64})
+        self.assertEqual(f["duration"], 100)
+        art = atlas["meta"]["pixelArt"]
+        self.assertEqual((art["filter"], art["mipmaps"], art["compression"], art["pivotPx"]), ("nearest", False, "none", [32, 58]))
+
+    def test_sheet_atlas_fails_on_a_sheet_that_does_not_match_its_grid(self) -> None:
+        meta = self._sheet(512, 192)
+        r = self.run_skill("pixel-character-craft", "sheet_atlas.py", str(meta))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("expected 512x256", r.stderr)
+        self.assertFalse((self.tmp / "hero_walk.atlas.json").exists())
+        (self.tmp / "bad.meta.json").write_text('{"cols": 8}', encoding="utf-8")
+        r = self.run_skill("pixel-character-craft", "sheet_atlas.py", str(self.tmp / "bad.meta.json"), "--image", str(self.tmp / "hero_walk.png"))
+        self.assertEqual(r.returncode, 2, r.stdout)
+
+    def test_npc_action_cards_unpack_without_imaging_libraries(self) -> None:
+        r = self.run_skill("pixel-character-craft", "mannequins.py", "build", "--out", str(self.tmp / "rig"), "--set", "actions", flags=("-I", "-S"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        actions = self.tmp / "rig" / "mannequins" / "actions"
+        pngs = sorted(actions.rglob("*.png"))
+        self.assertEqual(len(pngs), 34)
+        catalog = json.loads((actions / "ACTIONS_CATALOG.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(catalog["actions"]), 14)
+        for p in pngs:
+            head = p.read_bytes()[:24]
+            self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n", p.name)
+            w, h = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+            self.assertEqual((w, h), (2560, 1440) if p.parent.name == "cards" else (256, h), p.name)
+        inside = self.ROOT / "skills" / "pixel-character-craft" / "rig_out"
+        r = self.run_skill("pixel-character-craft", "mannequins.py", "build", "--out", str(inside), "--set", "actions")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertFalse(inside.exists())
+
+    def test_imaging_scripts_exit_2_with_an_install_hint_when_numpy_is_missing(self) -> None:
+        import re
+
+        checked = 0
+        for skill in self.SKILLS:
+            for script in sorted((self.ROOT / "skills" / skill / "scripts").glob("*.py")):
+                text = script.read_text(encoding="utf-8")
+                if not re.search(r'^except ImportError:\n    (sys\.stderr\.write\(|print\()"ERROR: needs ', text, re.M):
+                    continue
+                r = self.run_skill(skill, script.name, "--help", flags=("-I", "-S"))
+                self.assertEqual(r.returncode, 2, f"{skill}/{script.name}: {r.stdout}{r.stderr}")
+                self.assertIn("ERROR: needs ", r.stderr, f"{skill}/{script.name}")
+                checked += 1
+        self.assertGreater(checked, 3, "no imaging script found: the check tested nothing")
+
+    def test_action_cards_extract_on_their_own_grid(self) -> None:
+        try:
+            import numpy
+            import PIL
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        rig = self.tmp / "rig"
+        self.assertEqual(self.run_skill("pixel-character-craft", "mannequins.py", "build", "--out", str(rig), "--set", "actions").returncode, 0)
+        card = rig / "mannequins" / "actions" / "cards" / "ref2_uni_wave_beckon.png"
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "action_64", "--output", str(self.tmp / "s" / "wave_SE.png"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "studio_64", "--layout", "1x4", "--output", str(self.tmp / "x.png"))
+        self.assertEqual(r.returncode, 1, "a 128x72 action card read on the 160x90 studio grid must fail the block-grid gate")
+        r = self.run_skill("pixel-character-craft", "assemble_sheet.py", "--perspective", "action2", "--archetype", "action_64", "--input-dir", str(self.tmp / "s"),
+                           "--prefix", "wave", "--output", str(self.tmp / "out" / "wave.png"), "--emit-meta")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_skill("pixel-character-craft", "sheet_atlas.py", str(self.tmp / "out" / "wave.meta.json"), "--cycle", "wave")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        from PIL import Image
+
+        strip = Image.open(self.tmp / "s" / "wave_SE.png").convert("RGBA")
+        strip.paste((0, 0, 0, 0), (64, 0, 128, 64))
+        strip.save(self.tmp / "hole.png")
+        r = self.run_skill("pixel-character-craft", "stabilize_strip.py", "--input", str(self.tmp / "hole.png"), "--output", str(self.tmp / "y.png"))
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("FAIL: 1 empty frames", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_scene_first_tile_is_gated_against_its_guide(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image, ImageChops
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        rng = np.random.default_rng(7)
+        blocks = rng.integers(40, 220, size=(36, 64), dtype=np.uint8)
+        Image.fromarray(np.kron(blocks, np.ones((10, 10), np.uint8))).convert("RGB").save(self.tmp / "guide.png")
+        work = self.tmp / "work"
+        self.assertEqual(self.run_skill("pixel-scene-craft", "domino_v52.py", "init", "--guide", str(self.tmp / "guide.png"), "--out", str(work)).returncode, 0)
+        self.assertEqual(self.run_skill("pixel-scene-craft", "domino_v52.py", "guide", "--work", str(work), "--tile", "C0").returncode, 0)
+        guide = Image.open(work / "C0" / "guide_1344x756.png").convert("RGB")
+        ImageChops.offset(guide, 0, 24).save(self.tmp / "shifted.png")
+        r = self.run_skill("pixel-scene-craft", "domino_v52.py", "commit", "--work", str(work), "--tile", "C0", "--raw", str(self.tmp / "shifted.png"), "--max-shift", "3")
+        self.assertEqual(r.returncode, 1, "a first tile 24 px off its guide must not commit: " + r.stdout + r.stderr)
+        self.assertIn("vs guide", r.stderr)
+        painted = np.clip(np.asarray(guide, np.float32) * [0.8, 0.9, 1.1], 0, 255).astype(np.uint8)
+        Image.fromarray(painted).save(self.tmp / "painted.png")
+        r = self.run_skill("pixel-scene-craft", "domino_v52.py", "commit", "--work", str(work), "--tile", "C0", "--raw", str(self.tmp / "painted.png"), "--max-shift", "3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("shift=(+0,+0)px vs guide", r.stdout)
+        r = self.run_skill("pixel-scene-craft", "domino_v52.py", "restitch", "--work", str(work), "--out", str(self.tmp / "m.png"))
+        self.assertEqual(r.returncode, 1, "restitch with 8 uncommitted tiles must fail")
+
+    def test_water_layers_pass_on_the_fixture_and_fail_on_planted_defects(self) -> None:
+        skill = "pixel-water-and-25d-layers"
+        self.assertEqual(self.run_skill(skill, "make_fixture.py", "--out", "fx", flags=("-I",)).returncode, 0)
+        r = self.run_skill(skill, "qa_walk_depth.py", "fx/base_clean.png", "fx/walk.png", "fx/depth.png", "--meta", "fx/scene_meta.json", flags=("-I",))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.run_skill(skill, "pixel_layer_utils.py", "check-water", "fx/water.png", flags=("-I",)).returncode, 0)
+        for defect, script, args, needle in (
+            ("floor-leak", "qa_walk_depth.py", ("base_clean.png", "walk.png", "depth.png", "--meta", "scene_meta.json"), "floor-leak"),
+            ("stray-island", "qa_walk_depth.py", ("base_clean.png", "walk.png", "depth.png", "--meta", "scene_meta.json"), "stray walkable"),
+            ("water-aa", "pixel_layer_utils.py", ("check-water", "water.png"), "anti-aliased"),
+        ):
+            self.assertEqual(self.run_skill(skill, "make_fixture.py", "--out", defect, "--defect", defect, flags=("-I",)).returncode, 0)
+            r = self.run_skill(skill, script, *[a if a.startswith("-") or a.startswith("check") else f"{defect}/{a}" for a in args], flags=("-I",))
+            self.assertEqual(r.returncode, 1, f"{defect}: {r.stdout}{r.stderr}")
+            self.assertIn(needle, r.stdout + r.stderr, defect)
+        self.assertEqual(self.run_skill(skill, "make_fixture.py", "--out", "bad", "--defect", "corrupt-png", flags=("-I",)).returncode, 0)
+        r = self.run_skill(skill, "pixel_layer_utils.py", "check-water", "bad/water.png", flags=("-I",))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
