@@ -4466,3 +4466,41 @@ class TestPixelBaristaSkills(unittest.TestCase):
         r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "action_64", "--layout", "1x4", "--output", "wave_SE.png")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(Image.open(self.tmp / "wave_SE.png").size, (256, 64))
+
+    def test_scene_tile_audit_checks_size_and_refuses_an_unused_lock(self) -> None:
+        try:
+            import numpy
+            import PIL
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        for name, size in (("good", 64), ("small", 8)):
+            d = self.tmp / name
+            d.mkdir()
+            _write_png(d / "t.png", size, size, lambda x, y: (90 + (x * 7 + y * 3) % 16, 100, 110))
+        r = self.run_skill("pixel-scene-craft", "asset_extractor_v2.py", "verify-tiles", "--dir", "good")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_skill("pixel-scene-craft", "asset_extractor_v2.py", "verify-tiles", "--dir", "small")
+        self.assertEqual(r.returncode, 1, "an 8x8 tile must not pass the 64x64 tile contract: " + r.stdout)
+        (self.tmp / "lock.json").write_text('{"sha256": "00"}', encoding="utf-8")
+        r = self.run_skill("pixel-scene-craft", "qa_scene_audit.py", "--tiles-dir", "good", "--sha-json", "lock.json")
+        self.assertEqual(r.returncode, 2, "a lock with no master to check must be refused, not ignored: " + r.stdout)
+
+    def test_strip_extraction_fails_when_a_frame_is_taller_than_its_cell(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        rig = self.tmp / "rig"
+        self.assertEqual(self.run_skill("pixel-character-craft", "mannequins.py", "build", "--out", str(rig), "--set", "actions").returncode, 0)
+        card = rig / "mannequins" / "actions" / "cards" / "ref2_uni_wave_beckon.png"
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "action_64", "--output", "ok.png")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        a = np.array(Image.open(card).convert("RGB"))
+        fg = np.argwhere((np.abs(a.astype(int) - a[0, 0].astype(int)).sum(axis=2) > 60))
+        x = int(np.median(fg[fg[:, 1] < a.shape[1] // 4][:, 1]))
+        a[20:a.shape[0] - 20, x - 20:x + 20] = a[fg[0][0], fg[0][1]]
+        Image.fromarray(a).save(self.tmp / "tall.png")
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", "tall.png", "--archetype", "action_64", "--output", "tall_SE.png")
+        self.assertEqual(r.returncode, 1, "a frame taller than its cell must fail, not be cropped: " + r.stdout[-400:] + r.stderr)
+        self.assertIn("cell border", r.stderr)

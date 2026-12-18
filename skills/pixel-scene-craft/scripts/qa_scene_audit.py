@@ -42,11 +42,14 @@ def main() -> None:
     ap.add_argument("--water-map", default=None, help="06_water_map.png paired with --underbed")
     ap.add_argument("--sprites-dir", default=None, help="Directory of binary-alpha sprite PNGs")
     ap.add_argument("--tiles-dir", default=None, help="Directory of seamless 64x64 tile PNGs")
+    ap.add_argument("--tile-size", type=int, default=64)
     ap.add_argument("--seam-threshold", type=float, default=1.75)
     args = ap.parse_args()
 
     if not (args.master or args.sprites_dir or args.tiles_dir):
         ap.error("give at least one of --master, --sprites-dir, --tiles-dir")
+    if args.sha_json and not args.master:
+        ap.error("--sha-json needs --master")
     if bool(args.underbed) != bool(args.water_map):
         ap.error("--underbed and --water-map go together")
     for path in (args.master, args.sha_json, args.underbed, args.water_map):
@@ -101,7 +104,7 @@ def main() -> None:
 
     if args.tiles_dir:
         d = Path(args.tiles_dir).resolve()
-        rows = [verify_tile_seamless(p) for p in sorted(d.glob("*.png")) if not p.name.startswith("_")]
+        rows = [verify_tile_seamless(p, args.tile_size) for p in sorted(d.glob("*.png")) if not p.name.startswith("_")]
         fails = [r for r in rows if not r["pass"]]
         report["checks"]["tiles"] = {
             "total": len(rows),

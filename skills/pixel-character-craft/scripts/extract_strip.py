@@ -286,7 +286,7 @@ def extract_4_frames(img_path, archetype, ref2_path=None, out_strip_path=None):
         ty = max(1, min(cell - 1 - fh, ty))
         tx = max(1, min(cell - 1 - fw, tx))
         strip.paste(Image.fromarray(crop, "RGBA"), (i * cell + tx, ty))
-        frame_stats.append({"frame": i + 1, "h": fh, "w": fw, "tx": tx, "ty": ty})
+        frame_stats.append({"frame": i + 1, "h": fh, "w": fw, "tx": tx, "ty": ty, "clip": fh > cell - 2 or fw > cell - 2})
 
     if out_strip_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_strip_path)), exist_ok=True)
@@ -433,7 +433,7 @@ def extract_8_frames_2x4(img_path, archetype, ref2_path=None, out_strip_path=Non
         tx = max(0, min(cell - fw, tx))
         ty = max(0, min(cell - fh, ty))
         strip.paste(Image.fromarray(crop, "RGBA"), (f * cell + tx, ty))
-        frame_stats.append({"frame": f + 1, "h": fh, "w": fw, "tx": tx, "ty": ty, "y0": ty, "y1": ty + fh - 1})
+        frame_stats.append({"frame": f + 1, "h": fh, "w": fw, "tx": tx, "ty": ty, "y0": ty, "y1": ty + fh - 1, "clip": fh > cell or fw > cell})
 
     if out_strip_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_strip_path)), exist_ok=True)
@@ -602,6 +602,7 @@ def extract_4_frames_auto_pitch(img_path, archetype, out_strip_path=None):
             "w": int(cx.max() - cx.min() + 1),
             "y0": int(cy.min()),
             "y1": int(cy.max()),
+            "clip": bool(y0_s + dy < 0 or y1_s + dy >= cell or x0_s + dx < 0 or x1_s + dx >= cell),
         })
 
     if out_strip_path:

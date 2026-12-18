@@ -73,7 +73,7 @@ The runtime layers of `pixel-water-and-25d-layers` use another depth encoding (D
 | Locked master | SHA-256 equals the lock file | `qa_scene_audit.py --sha-json` |
 | Water underbed | 0 dry pixels changed | `scene_maps.py underbed`, `qa_scene_audit.py --underbed` |
 | Sprites | alpha in {0,255}, 0 chroma fringe, 0 trapped chroma, 0 pure black | `asset_extractor_v2.py audit-dir` |
-| Ground tiles | wrap MAE ratio <= 2.2 or wrap MAE <= 5.5 each axis | `asset_extractor_v2.py verify-tiles` |
+| Ground tiles | exactly 64x64 (`--tile-size`), wrap MAE ratio <= 2.2 or wrap MAE <= 5.5 each axis | `asset_extractor_v2.py verify-tiles` |
 | Mode C layers | layers over the read-only master rebuild the working master with MAE 0 | `domino_v52.py verify-layers` |
 | Cool-grey road twin source | R-B <= 12 | by eye on the chosen crop (no script) |
 | Crispness at 500% | within-5x5 std < 18, p92 edge >= 82 | upstream manual check, no script here |

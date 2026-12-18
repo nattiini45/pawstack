@@ -186,7 +186,7 @@ def audit_png(path: Path, key: str = "green") -> Dict:
     }
 
 
-def verify_tile_seamless(path: Path) -> Dict:
+def verify_tile_seamless(path: Path, size: int = 64) -> Dict:
     arr = np.array(Image.open(path).convert("RGB"), dtype=np.float32)
     h, w = arr.shape[:2]
     h_wrap = float(np.mean(np.abs(arr[:, 0, :] - arr[:, -1, :])))
@@ -196,7 +196,7 @@ def verify_tile_seamless(path: Path) -> Dict:
     h_ratio = h_wrap / max(h_int, 1.0)
     v_ratio = v_wrap / max(v_int, 1.0)
     pb = int(np.sum((arr[:, :, 0] == 0) & (arr[:, :, 1] == 0) & (arr[:, :, 2] == 0)))
-    ok = ((h_ratio <= 2.2 or h_wrap <= 5.5) and (v_ratio <= 2.2 or v_wrap <= 5.5) and pb == 0)
+    ok = ((h_ratio <= 2.2 or h_wrap <= 5.5) and (v_ratio <= 2.2 or v_wrap <= 5.5) and pb == 0 and (w, h) == (size, size))
     return {
         "file": path.name,
         "size": [w, h],
@@ -228,6 +228,7 @@ def main() -> None:
 
     p_tl = sub.add_parser("verify-tiles", help="Verify 3x3 wraparound seamlessness of ground/floor tiles")
     p_tl.add_argument("--dir", required=True)
+    p_tl.add_argument("--tile-size", type=int, default=64)
 
     args = ap.parse_args()
     if args.cmd == "extract-sheet":
@@ -266,7 +267,7 @@ def main() -> None:
         d = Path(args.dir).resolve()
         if not d.is_dir():
             ap.error(f"{d} is not a directory")
-        rows = [verify_tile_seamless(p) for p in sorted(d.glob("*.png")) if not p.name.startswith("_")]
+        rows = [verify_tile_seamless(p, args.tile_size) for p in sorted(d.glob("*.png")) if not p.name.startswith("_")]
         fails = [r for r in rows if not r["pass"]]
         print(json.dumps({"total": len(rows), "passed": len(rows) - len(fails), "tiles": rows}, indent=2))
         if fails or not rows:
