@@ -942,6 +942,56 @@ def _same_size(paths: list[str], channels: list[int]) -> tuple[int, int, list[by
     return size[0], size[1], bufs
 
 
+def scene_depth16_to_v2(scene: bytearray, w: int, h: int) -> tuple[bytearray, list[str]]:
+    """pixel-scene-craft 05_depth16 (D = R * 256 + B, G tag, A 255) to this depth contract (D = 2R + (B >= 128))."""
+    out = bytearray(w * h * 4)
+    fails: list[str] = []
+    too_deep = bad_alpha = bad_tag = zero = 0
+    for i in range(w * h):
+        o = i * 4
+        r, g, b, a = scene[o], scene[o + 1], scene[o + 2], scene[o + 3]
+        if a == 0:
+            continue
+        if a != 255:
+            bad_alpha += 1
+            continue
+        d = r * 256 + b
+        if d > 510:
+            too_deep += 1
+        elif d == 0:
+            zero += 1
+        elif g not in (0, 128, 255):
+            bad_tag += 1
+        else:
+            out[o], out[o + 1], out[o + 2], out[o + 3] = d >> 1, g, 255 if d & 1 else 0, 255
+    if too_deep:
+        fails.append(f"{too_deep} occluder px have depth over 510, beyond the 9-bit depth contract (split the scene or rebase D)")
+    if bad_alpha:
+        fails.append(f"{bad_alpha} depth px have alpha other than 0 or 255")
+    if zero:
+        fails.append(f"{zero} occluder px have depth 0")
+    if bad_tag:
+        fails.append(f"{bad_tag} occluder px have a G tag outside 0, 128, 255")
+    return out, fails
+
+
+def _from_scene(maps: Path, out_dir: Path) -> int:
+    w, h, scene = read_image(maps / "05_depth16.png", 4)
+    ww, wh, walk = read_image(maps / "05_walk_nav.png", 3)
+    if (ww, wh) != (w, h):
+        raise ValueError(f"05_walk_nav.png is {ww}x{wh}, 05_depth16.png is {w}x{h}")
+    depth, fails = scene_depth16_to_v2(scene, w, h)
+    for f in fails:
+        print(f"FAIL: {f}", file=sys.stderr)
+    if fails:
+        return 1
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_png(depth, w, h, 4, out_dir / "depth.png")
+    (out_dir / "walk.png").write_bytes((maps / "05_walk_nav.png").read_bytes())
+    print(f"Saved depth.png (D = 2R + (B >= 128)) and walk.png ({w}x{h}) -> {out_dir}; build water.png from 06_water_map zones per the water contract")
+    return 0
+
+
 def _cli(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -986,6 +1036,9 @@ def _cli(argv: list[str] | None = None) -> int:
     p = sub.add_parser("encode-walk")
     p.add_argument("walk")
     p.add_argument("out")
+    p = sub.add_parser("from-scene", help="convert pixel-scene-craft maps (05_depth16, 05_walk_nav) to depth.png and walk.png")
+    p.add_argument("--maps-dir", required=True)
+    p.add_argument("--out-dir", required=True)
     p = sub.add_parser("nav-polys")
     p.add_argument("walk")
     p.add_argument("out")
@@ -1071,6 +1124,8 @@ def _run(args: argparse.Namespace) -> int:
         verdict = gate >= args.min_identical
         print(f"{'PASS' if verdict else 'FAIL'}: {gate:.3f}% {'>=' if verdict else '<'} {args.min_identical}%")
         return 0 if verdict else 1
+    if args.cmd == "from-scene":
+        return _from_scene(Path(args.maps_dir), Path(args.out_dir))
     if args.cmd == "encode-walk":
         w, h, walk = read_image(args.walk, 3)
         save_png(encode_walk_sdf(walk, w=w, h=h), w, h, 3, args.out)

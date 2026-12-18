@@ -13,7 +13,7 @@ Beside this file: `references/layer-contract.md` (channels, depth formula, occlu
 1. **Prove the tools:** `python3 scripts/make_fixture.py --out fx`; steps 3-5 pass on it, and `--defect floor-leak` must make step 4 exit 1.
 2. **Audit:** `python3 scripts/pixel_layer_utils.py grid scene.png grid.png`; open it and sample real colours before writing any threshold.
 3. **Water and clean base:** water type per pixel, G and B distances from `edt_2d`, frozen painted foam repainted as bed. Gates: `pixel_layer_utils.py check-water water.png` and `compare scene.png base_clean.png --min-identical 95`.
-4. **Walk and depth:** paint walkable ground, `encode-walk`; occluders carry ground-contact depth `D = y_foot + elev_z`. Gate: `python3 scripts/qa_walk_depth.py base_clean.png walk.png depth.png --meta scene_meta.json --out qa.png` (exit 1 on floor leaks, cliffs, stray islands, bad anchors, broken contract).
+4. **Walk and depth:** from `pixel-scene-craft` maps run `pixel_layer_utils.py from-scene` (its depth encoding differs); otherwise paint walkable ground, `encode-walk`; occluders carry ground-contact depth `D = y_foot + elev_z`. Gate: `python3 scripts/qa_walk_depth.py base_clean.png walk.png depth.png --meta scene_meta.json --out qa.png` (exit 1 on floor leaks, cliffs, stray islands, bad anchors, broken contract).
 5. **Look:** `pixel_layer_utils.py qa-water base_clean.png water.png qa4.png`; open the strip and the overlay yourself.
 6. **Engine:** unpack the port, render the fixture at fixed times and compare with the reference (`frame --t 0.5`, then `compare --mask water.png --min-identical 99.9`; occlusion via `occlude`, `--tolerance 1`).
 

@@ -4397,3 +4397,72 @@ class TestPixelBaristaSkills(unittest.TestCase):
         r = self.run_skill(skill, "pixel_layer_utils.py", "check-water", "bad/water.png", flags=("-I",))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
+
+    def _water_utils(self):
+        import importlib.util
+
+        path = self.ROOT / "skills" / "pixel-water-and-25d-layers" / "scripts" / "pixel_layer_utils.py"
+        spec = importlib.util.spec_from_file_location("pixel_layer_utils_under_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_scene_maps_convert_to_the_water_layer_depth_encoding(self) -> None:
+        u = self._water_utils()
+        maps = self.tmp / "maps"
+        maps.mkdir()
+        scene_px = {(0, 0): (300 >> 8, 0, 300 & 255, 255), (1, 0): (301 >> 8, 128, 301 & 255, 255), (2, 0): (1, 255, 10, 255)}
+        _write_png(maps / "05_depth16.png", 4, 2, lambda x, y: scene_px.get((x, y), (0, 0, 0, 0)))
+        _write_png(maps / "05_walk_nav.png", 4, 2, lambda x, y: (140, 8, 200))
+        r = self.run_skill("pixel-water-and-25d-layers", "pixel_layer_utils.py", "from-scene", "--maps-dir", "maps", "--out-dir", "layers", flags=("-I",))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        w, h, depth = u.read_image(self.tmp / "layers" / "depth.png", 4)
+        px = [tuple(depth[i * 4:i * 4 + 4]) for i in range(w * h)]
+        self.assertEqual(px[0], (150, 0, 0, 255), "scene D=300 must become water D=2R+(B>=128)=300")
+        self.assertEqual(px[1], (150, 128, 255, 255), "scene D=301 keeps its canopy tag and odd parity")
+        self.assertEqual(px[2], (133, 255, 0, 255), "scene D=266 (R=1, B=10) must decode as R*256+B")
+        self.assertEqual(px[3], (0, 0, 0, 0))
+        self.assertEqual((self.tmp / "layers" / "walk.png").read_bytes(), (maps / "05_walk_nav.png").read_bytes())
+        _write_png(maps / "05_depth16.png", 4, 2, lambda x, y: (2, 0, 100, 255) if x == 0 else (0, 0, 0, 0))
+        r = self.run_skill("pixel-water-and-25d-layers", "pixel_layer_utils.py", "from-scene", "--maps-dir", "maps", "--out-dir", "tall", flags=("-I",))
+        self.assertEqual(r.returncode, 1, "scene depth 612 does not fit the 9-bit water depth and must not be clipped silently")
+        self.assertFalse((self.tmp / "tall" / "depth.png").exists())
+
+    def test_water_qa_rejects_a_depth_map_with_partial_alpha(self) -> None:
+        u = self._water_utils()
+        skill = "pixel-water-and-25d-layers"
+        self.assertEqual(self.run_skill(skill, "make_fixture.py", "--out", "fx", flags=("-I",)).returncode, 0)
+        w, h, depth = u.read_image(self.tmp / "fx" / "depth.png", 4)
+        occ = [i for i in range(w * h) if depth[i * 4 + 3] == 255]
+        self.assertGreater(len(occ), 0)
+        for i in occ[:50]:
+            depth[i * 4 + 3] = 127
+        u.save_png(depth, w, h, 4, self.tmp / "fx" / "depth_soft.png")
+        r = self.run_skill(skill, "qa_walk_depth.py", "fx/base_clean.png", "fx/walk.png", "fx/depth_soft.png", "--meta", "fx/scene_meta.json", flags=("-I",))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("alpha", r.stdout + r.stderr)
+
+    def test_scene_asset_audits_fail_on_an_empty_directory(self) -> None:
+        try:
+            import numpy
+            import PIL
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        (self.tmp / "empty").mkdir()
+        for args in (("asset_extractor_v2.py", "audit-dir", "--dir", "empty"), ("asset_extractor_v2.py", "verify-tiles", "--dir", "empty"),
+                     ("qa_scene_audit.py", "--sprites-dir", "empty"), ("qa_scene_audit.py", "--tiles-dir", "empty")):
+            r = self.run_skill("pixel-scene-craft", *args)
+            self.assertEqual(r.returncode, 1, f"{args}: {r.stdout}{r.stderr}")
+
+    def test_strip_extraction_writes_to_a_bare_file_name(self) -> None:
+        try:
+            import numpy
+            from PIL import Image
+        except ImportError:
+            self.skipTest("needs numpy and Pillow (run: uv run --with numpy --with pillow python -m unittest ...)")
+        rig = self.tmp / "rig"
+        self.assertEqual(self.run_skill("pixel-character-craft", "mannequins.py", "build", "--out", str(rig), "--set", "actions").returncode, 0)
+        card = rig / "mannequins" / "actions" / "cards" / "ref2_uni_wave_beckon.png"
+        r = self.run_skill("pixel-character-craft", "extract_strip.py", "--input", str(card), "--archetype", "action_64", "--layout", "1x4", "--output", "wave_SE.png")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(Image.open(self.tmp / "wave_SE.png").size, (256, 64))

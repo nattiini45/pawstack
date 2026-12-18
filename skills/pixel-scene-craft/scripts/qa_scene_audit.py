@@ -94,9 +94,9 @@ def main() -> None:
             "total": len(rows),
             "passed": len(rows) - len(fails),
             "failed": fails,
-            "pass": len(fails) == 0,
+            "pass": bool(rows) and not fails,
         }
-        if fails:
+        if fails or not rows:
             report["pass"] = False
 
     if args.tiles_dir:
@@ -107,9 +107,9 @@ def main() -> None:
             "total": len(rows),
             "passed": len(rows) - len(fails),
             "failed": fails,
-            "pass": len(fails) == 0,
+            "pass": bool(rows) and not fails,
         }
-        if fails:
+        if fails or not rows:
             report["pass"] = False
 
     print(json.dumps(report, indent=2))

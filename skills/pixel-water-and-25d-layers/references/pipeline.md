@@ -28,6 +28,8 @@ The clean fixture passes (exit 0); the defect run must exit 1. Defects: `stray-i
 
 ## 3. Walk, elevation and depth
 
+**Maps from `pixel-scene-craft`:** `python3 scripts/pixel_layer_utils.py from-scene --maps-dir <maps> --out-dir <layers>` re-encodes `05_depth16.png` (D = R x 256 + B) as `depth.png` (D = 2R + (B >= 128)) and copies `05_walk_nav.png` to `walk.png`; it exits 1 on depth over 510, partial alpha, depth 0 or unknown tags instead of clipping. Build `water.png` from `06_water_map.png` zones with section 2. Never load `05_depth16.png` as `depth_map` directly.
+
 **Route A, a 3D greybox exists** (for example a Blender scene behind the art from `pixel-scene-craft`): raycast it instead of tracing 2D shapes. Procedure only; no script ships for it.
 1. Split visible meshes into floor (floors, rugs, treads, paths) and obstacles (walls, pillars, furniture, doors, planters); tag arches, pendant lamps and canopies 128; skip only glass panes, never solid mullions.
 2. Cast one orthographic ray per scene pixel from the art's own camera; store camera-axis hit distance in 16 bits (R, G), tag in B, `A = 255` on obstacles. At runtime compare each sprite row's camera distance with the scene's: no colour thresholds, automatic multi-storey sorting.

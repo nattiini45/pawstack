@@ -10,6 +10,7 @@ and check them with `python3 scripts/embedded_files.py check references/engine-a
 ## Neutral import rules (every engine)
 - Filtering nearest / point; no mipmaps; lossless (no block compression, no lossy WebP or JPEG); no NPOT rescale; clamp wrap.
 - Colour master and sprites in sRGB; map PNGs (hard mask, walk nav, depth16, water) as linear data, read as raw bytes.
+- `05_depth16.png` (D = R x 256 + B) is not the runtime depth layer of `pixel-water-and-25d-layers` (D = 2R + (B >= 128)). Convert before assigning it to an occlusion shader: `python3 ../pixel-water-and-25d-layers/scripts/pixel_layer_utils.py from-scene --maps-dir <maps> --out-dir <layers>` (exit 1 when any depth exceeds 510).
 - Integer scale only (1x, 2x, 3x ...) with the logical canvas as the reference resolution; snap 2D transforms and the camera to whole logical pixels.
 - 2D runtime scale: 1 logical px = 1/ppm metre (PPU 32 at 32 ortho px/m) so props, characters and maps share one unit.
 - Decode depth as D = R x 256 + B from the raw bytes; y-sort a character against an occluder pixel by comparing the character's foot row with D.

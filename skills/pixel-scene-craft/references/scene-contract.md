@@ -52,6 +52,8 @@ Mode B (pure 2D, 640x360) uses a fixed chain: right column x=384 (T1 y=0, T2 y=1
 | `06_water_map.png` | R > 0 = water (value = water zone), 0 = dry |
 | `06_scene_meta.json` | logical size, ortho_px_per_m, camera {azimuth_deg 45, elevation_deg 30}, sanity gates, seats, trees (pit anchors), interacts |
 
+The runtime layers of `pixel-water-and-25d-layers` use another depth encoding (D = 2R + (B >= 128), max 510): convert with its `pixel_layer_utils.py from-scene`, never load `05_depth16.png` into its shaders directly. `05_walk_nav.png` already matches its `walk.png`.
+
 `scene_maps.py encode-walk` turns a raw walk pass (R >= 128 walkable, G, B as above) into the SDF form; `scene_maps.py check-maps` validates sizes, binary hard mask, surface ids, depth alpha, tags and D > 0, and the camera in the meta file.
 
 ## 5. Thresholds (scripts enforce these; exit 1 on failure)

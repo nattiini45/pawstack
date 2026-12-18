@@ -260,7 +260,7 @@ def main() -> None:
         rows = [audit_png(p, key=args.key) for p in sorted(d.glob("*.png")) if not p.name.startswith("_")]
         fails = [r for r in rows if not r["pass"]]
         print(json.dumps({"total": len(rows), "passed": len(rows) - len(fails), "failed": fails}, indent=2))
-        if fails:
+        if fails or not rows:
             sys.exit(1)
     elif args.cmd == "verify-tiles":
         d = Path(args.dir).resolve()
@@ -269,7 +269,7 @@ def main() -> None:
         rows = [verify_tile_seamless(p) for p in sorted(d.glob("*.png")) if not p.name.startswith("_")]
         fails = [r for r in rows if not r["pass"]]
         print(json.dumps({"total": len(rows), "passed": len(rows) - len(fails), "tiles": rows}, indent=2))
-        if fails:
+        if fails or not rows:
             sys.exit(1)
 
 

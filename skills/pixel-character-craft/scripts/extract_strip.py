@@ -289,7 +289,7 @@ def extract_4_frames(img_path, archetype, ref2_path=None, out_strip_path=None):
         frame_stats.append({"frame": i + 1, "h": fh, "w": fw, "tx": tx, "ty": ty})
 
     if out_strip_path:
-        os.makedirs(os.path.dirname(out_strip_path), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(out_strip_path)), exist_ok=True)
         strip.save(out_strip_path)
 
     return {

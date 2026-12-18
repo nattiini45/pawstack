@@ -50,8 +50,11 @@ def validate_scene(
     depth_b_vals = set()
     canopy_px = 0
     solid_px = 0
+    depth_bad_alpha = 0
     for i in range(W * H):
         o = i * 4
+        if depth[o + 3] not in (0, 255):
+            depth_bad_alpha += 1
         if depth[o + 3] > 128:
             depth_g_tags.add(depth[o + 1])
             depth_b_vals.add(depth[o + 2])
@@ -59,7 +62,7 @@ def validate_scene(
                 canopy_px += 1
             elif depth[o + 1] < 64:
                 solid_px += 1
-    depth_is_v2 = depth_g_tags.issubset({0, 128, 255}) and depth_b_vals.issubset({0, 255})
+    depth_is_v2 = depth_g_tags.issubset({0, 128, 255}) and depth_b_vals.issubset({0, 255}) and depth_bad_alpha == 0
 
     # --- Check 2A: connected components ---
     comp = [-1] * (W * H)
@@ -220,6 +223,7 @@ def validate_scene(
         "size": [W, H],
         "walk_is_sdf": walk_is_sdf,
         "depth_is_v2": depth_is_v2,
+        "depth_bad_alpha_px": depth_bad_alpha,
         "solid_occluder_px": solid_px,
         "canopy_xray_px": canopy_px,
         "components": len(comp_sizes),
@@ -242,7 +246,7 @@ def verdict(res: dict) -> tuple[list[str], list[str]]:
     if not res["walk_is_sdf"]:
         fails.append("walk R is binary, not a signed distance field (run pixel_layer_utils.py encode-walk)")
     if not res["depth_is_v2"]:
-        fails.append("depth occluders carry G tags outside {0,128,255} or B outside {0,255}")
+        fails.append(f"depth occluders carry G tags outside {{0,128,255}} or B outside {{0,255}}, or {res['depth_bad_alpha_px']} px have alpha other than 0 or 255")
     if res["main_comp_px"] == 0:
         fails.append("no walkable pixels (walk R >= 128 nowhere)")
     if res["stray_islands"]:
