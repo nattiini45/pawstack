@@ -22,6 +22,7 @@ python3 scripts/lookdev_check.py curve --toe-power 1.6 --contrast 1.35 --grey-di
 `compare` exits 1 on a no-op edit (and with `--strict` on regression warnings); `compare --expect-identical` proves a switched-off capture matches the baseline; `curve` exits 1 on a broken tone curve. Open every frame yourself; numbers rank, never approve.
 
 ## Rules
+- 2D pixel-art scenes: `pixel-scene-craft`.
 - Only the tech the game needs and can afford; subtract fake light before adding post.
 - Blender scene with `ba` (Baku) installed: load `blender-baku` for the session, snapshot and contact-sheet loop.
 - Every addition has a switch, a measured ms cost on the bench path and matched captures.

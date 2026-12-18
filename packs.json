@@ -86,7 +86,7 @@
       ]
     },
     "game-and-media": {
-      "description": "Real-medium audio/video QA and headless game-engine/render/physics smoke verification.",
+      "description": "Real-medium audio/video QA, headless engine checks, game terms, audits, lookdev, rigs, and engine-neutral pixel-art sprites, scenes and water.",
       "default": false,
       "hosts": null,
       "skills": [
@@ -97,7 +97,10 @@
         "game-lookdev",
         "turnaround-sheets",
         "bird-rig",
-        "blender-baku"
+        "blender-baku",
+        "pixel-character-craft",
+        "pixel-scene-craft",
+        "pixel-water-and-25d-layers"
       ]
     },
     "mobile-and-store": {
