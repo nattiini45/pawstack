@@ -3328,7 +3328,7 @@ class TestSessionStartLine(unittest.TestCase):
         "antigravity": "antigravity.py",
         "codex": "codex_session_start.py",
     }
-    RULES_HOSTS = ("capy", "devin", "hark", "qoder", "zcode")
+    RULES_HOSTS = ("capy", "devin", "hark", "qoder", "vibe-code", "zcode")
 
     @classmethod
     def setUpClass(cls) -> None:
