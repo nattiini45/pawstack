@@ -3372,6 +3372,7 @@ class TestMediaQaMotionReview(unittest.TestCase):
         self.assertIn("nearest", beat)
         self.assertIn("round((origin + index x 60 / BPM) x fps)", beat)
         self.assertIn("neighbouring cut", seam)
+        self.assertIn("fewer than two frames", seam)
 
     def test_skill_routes_to_references_and_template(self) -> None:
         skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
