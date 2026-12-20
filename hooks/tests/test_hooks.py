@@ -4779,16 +4779,16 @@ class TestBlenderAssetChecks(unittest.TestCase):
     # report contract -------------------------------------------------------------
     def test_report_contract_maps_pass_fail_and_error_to_exit_codes(self) -> None:
         core = self.core()
-        ok = core.build_report("mesh", [core.item("a", 0), core.item("b", 2, severity="warning")])
-        self.assertEqual((ok["schema"], ok["ok"], ok["pass"], ok["failed"], ok["warnings"]), (core.SCHEMA, True, True, [], ["b"]))
+        ok = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 2, severity="warning")])
+        self.assertEqual((ok["schema"], ok["ok"], ok["pass"], ok["failed"], ok["warnings"]), (core.SCHEMA, True, True, [], ["zero_length_edges"]))
         self.assertEqual(core.exit_code(ok), 0)
-        bad = core.build_report("mesh", [core.item("a", 1, detail="one bad face")])
-        self.assertEqual((bad["pass"], bad["failed"], bad["exit_code"]), (False, ["a"], 1))
+        bad = core.build_report("mesh", [core.item("uv_missing", 1, detail="one bad face")])
+        self.assertEqual((bad["pass"], bad["failed"], bad["exit_code"]), (False, ["uv_missing"], 1))
         self.assertEqual(core.exit_code(bad), 1)
         err = core.error_report("roundtrip", "no such file")
         self.assertEqual((err["ok"], err["pass"], err["exit_code"], err["error"]), (False, False, 2, "no such file"))
         self.assertEqual(core.exit_code(err), 2)
-        for garbage in (None, [], {}, {"schema": "other/1", "ok": True, "pass": True}, {**ok, "pass": True, "failed": ["a"]}):
+        for garbage in (None, [], {}, {"schema": "other/1", "ok": True, "pass": True}, {**ok, "pass": True, "failed": ["uv_missing"]}):
             self.assertEqual(core.exit_code(garbage), 2, garbage)
         skipped = core.build_report("mesh", [core.skipped("z_fighting", "over --max-tris")])
         self.assertEqual((skipped["pass"], skipped["exit_code"]), (False, 1))
@@ -5182,7 +5182,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
         core = self.core()
         notes = self.tmp / "notes.txt"
         notes.write_text("owner notes", encoding="utf-8")
-        report = core.build_report("mesh", [core.item("a", 0)])
+        report = core.build_report("mesh", [core.item("uv_missing", 0)])
         with self.assertRaises(core.UsageError):
             core.publish_report(report, str(notes))
         self.assertEqual(notes.read_text(encoding="utf-8"), "owner notes")
@@ -5269,7 +5269,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
 
     def test_reports_must_carry_every_contract_field(self) -> None:
         core = self.core()
-        good = core.build_report("mesh", [core.item("a", 0), core.item("b", 1, severity="warning")])
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 1, severity="warning")])
         self.assertEqual(core.exit_code(good), 0)
         for broken in ({k: v for k, v in good.items() if k != "exit_code"}, {**good, "exit_code": True},
                        {**good, "warnings": []}, {**good, "check": "paint"}, {k: v for k, v in good.items() if k != "warnings"}):
@@ -5285,7 +5285,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
     # review round 5 regressions ------------------------------------------------------
     def test_report_check_flags_must_match_their_counts(self) -> None:
         core = self.core()
-        good = core.build_report("mesh", [core.item("a", 0), core.item("b", 2, limit=3), core.skipped("c", "too big")])
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 2, limit=3), core.skipped("z_fighting", "too big")])
         self.assertEqual(core.exit_code(good), 1)
         a, b, c = good["checks"]
         for checks in ([{**a, "count": 4}, b, c], [a, {**b, "limit": None}, c], [a, {**b, "count": True}, c],
@@ -5308,19 +5308,19 @@ class TestBlenderAssetChecks(unittest.TestCase):
     # review round 6 regressions ------------------------------------------------------
     def test_reports_need_unique_checks_and_no_error_text(self) -> None:
         core = self.core()
-        good = core.build_report("mesh", [core.item("a", 0), core.item("b", 0)])
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 0)])
         self.assertEqual(core.exit_code(good), 0)
         a, b = good["checks"]
-        for broken in ({**good, "checks": [], "failed": []}, {**good, "checks": [a, {**b, "id": "a"}]},
+        for broken in ({**good, "checks": [], "failed": []}, {**good, "checks": [a, {**b, "id": "uv_missing"}]},
                        {**good, "error": "boom"}, {**good, "stats": []}, {**good, "checks": [a, {**b, "where": "x"}]},
                        {**good, "checks": [a, {**b, "detail": None}]}):
             self.assertEqual(core.exit_code(broken), 2, broken)
 
     def test_huge_integer_counts_get_a_verdict_not_a_traceback(self) -> None:
         core = self.core()
-        report = core.build_report("mesh", [core.item("a", 10 ** 400, limit=10 ** 401)])
+        report = core.build_report("mesh", [core.item("uv_missing", 10 ** 400, limit=10 ** 401)])
         self.assertEqual(core.exit_code(report), 0)
-        report = core.build_report("mesh", [core.item("a", 10 ** 401, limit=10 ** 400)])
+        report = core.build_report("mesh", [core.item("uv_missing", 10 ** 401, limit=10 ** 400)])
         self.assertEqual(core.exit_code(report), 1)
         self.assertEqual(core.exit_code({**report, "checks": [{**report["checks"][0], "pass": True}], "failed": [],
                                          "pass": True, "exit_code": 0}), 2)
@@ -5372,14 +5372,41 @@ class TestBlenderAssetChecks(unittest.TestCase):
 
     def test_reports_need_an_explicit_null_error_and_well_formed_skips(self) -> None:
         core = self.core()
-        good = core.build_report("mesh", [core.item("a", 0), core.skipped("b", "too big")])
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.skipped("z_fighting", "too big")])
         self.assertEqual(core.exit_code(good), 1)
         a, b = good["checks"]
         for broken in ({k: v for k, v in good.items() if k != "error"}, {**good, "checks": [a, {**b, "limit": 5}]},
-                       {**good, "checks": [a, {**b, "severity": "warning"}], "failed": [], "warnings": ["b"],
+                       {**good, "checks": [a, {**b, "severity": "warning"}], "failed": [], "warnings": ["z_fighting"],
                         "pass": True, "exit_code": 0},
                        {**good, "checks": [a, {**b, "detail": "fine"}]}):
             self.assertEqual(core.exit_code(broken), 2, broken)
+
+    # review round 8 regressions ------------------------------------------------------
+    def test_z_fighting_finds_partial_overlaps_between_sample_points(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [3.0, 0.5, 0.0], [5.0, -1.0, 0.0], [5.0, 2.0, 0.0]]
+        ob = {"name": "Wedge", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.9, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+        self.assertEqual(check["count"], 1)
+
+    def test_duplicate_faces_on_the_same_vertices_are_reported_both_ways(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        same = {"name": "Twin", "verts": verts, "faces": [[0, 1, 2], [0, 1, 2]], "uvs": uvs,
+                "scale": [1.0, 1.0, 1.0], "skinned": False}
+        self.assertEqual(self.by_id(self.mesh_report([same]))["z_fighting"]["count"], 1)
+        flipped = dict(same, faces=[[0, 1, 2], [0, 2, 1]])
+        self.assertEqual(self.by_id(self.mesh_report([flipped]))["back_to_back_faces"]["count"], 1)
+
+    def test_report_check_ids_must_belong_to_the_report_kind(self) -> None:
+        core = self.core()
+        mesh = core.build_report("mesh", [core.item("z_fighting", 0), core.item("positions", 0)])
+        self.assertEqual(core.exit_code(mesh), 2)
+        roundtrip = core.build_report("roundtrip", [core.item("positions", 0), core.item("uv_missing", 0)])
+        self.assertEqual(core.exit_code(roundtrip), 2)
+        self.assertEqual(core.exit_code(core.build_report("roundtrip", [core.item("positions", 0)])), 0)
 
     # launcher ----------------------------------------------------------------------
     FAKE = (
@@ -5391,7 +5418,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
         "check = 'roundtrip' if argv[5].endswith('roundtrip_check.py') else 'mesh'\n"
         "if mode == 'wrongcheck':\n"
         "    check = 'roundtrip' if check == 'mesh' else 'mesh'\n"
-        "bad = {'id': 'uv_missing', 'pass': False, 'severity': 'error', 'count': 1, 'limit': 0, 'detail': '', 'where': [], 'skipped': False}\n"
+        "bad = {'id': 'positions' if check == 'roundtrip' else 'uv_missing', 'pass': False, 'severity': 'error', 'count': 1, 'limit': 0, 'detail': '', 'where': [], 'skipped': False}\n"
         "base = {'schema': 'pawstack-blender-check/1', 'check': check, 'ok': True, 'warnings': [], 'stats': {}, 'error': None}\n"
         "if mode == 'crash':\n"
         "    sys.exit(1)\n"

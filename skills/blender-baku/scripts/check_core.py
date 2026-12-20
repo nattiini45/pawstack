@@ -62,6 +62,16 @@ def error_report(kind, message, meta=None):
     return report
 
 
+CHECK_IDS = {
+    "mesh": frozenset({"finite_geometry", "faces_present", "normals_inside_out", "normals_inconsistent", "non_manifold_edges",
+                       "loose_geometry", "open_boundary", "zero_area_faces", "zero_length_edges", "material_slots",
+                       "uv_missing", "uv_non_finite", "uv_zero_area", "uv_overlap", "unweighted_verts", "weight_influences",
+                       "negative_scale", "unapplied_scale", "z_fighting", "back_to_back_faces", "floating_parts",
+                       "enclosed_parts"}),
+    "roundtrip": frozenset({"objects", "positions", "motion", "bones", "extra_bones", "actions", "frame_range"}),
+}
+
+
 def _check_keeps_contract(c):
     if not (isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("pass"), bool)
             and c.get("severity") in ("error", "warning") and isinstance(c.get("skipped"), bool)
@@ -88,6 +98,8 @@ def exit_code(report):
     if "error" not in report or report["error"] is not None or not isinstance(report.get("stats"), dict):
         return EXIT_ERROR
     if not all(_check_keeps_contract(c) for c in checks) or len({c["id"] for c in checks}) != len(checks):
+        return EXIT_ERROR
+    if not {c["id"] for c in checks} <= CHECK_IDS[report["check"]]:
         return EXIT_ERROR
     if ([c["id"] for c in checks if not c["pass"] and c["severity"] == "error"] != failed
             or [c["id"] for c in checks if not c["pass"] and c["severity"] == "warning"] != warnings):
@@ -409,6 +421,55 @@ def mesh_options(eps=0.001, contact_tol=0.002, max_uv_overlap=5.0, max_influence
             "max_influences": max_influences, "max_tris": max_tris, "watertight": watertight}
 
 
+def _clip_convex(subject, clip):
+    """Sutherland-Hodgman: the part of polygon subject inside the counter-clockwise convex polygon clip."""
+    out = list(subject)
+    for i in range(len(clip)):
+        p, q = clip[i], clip[(i + 1) % len(clip)]
+        side = [(q[0] - p[0]) * (v[1] - p[1]) - (q[1] - p[1]) * (v[0] - p[0]) for v in out]
+        nxt = []
+        for k in range(len(out)):
+            u, v, su, sv = out[k], out[(k + 1) % len(out)], side[k], side[(k + 1) % len(out)]
+            if su >= 0:
+                nxt.append(u)
+            if (su >= 0) != (sv >= 0):
+                t = su / (su - sv)
+                nxt.append((u[0] + t * (v[0] - u[0]), u[1] + t * (v[1] - u[1])))
+        out = nxt
+        if len(out) < 3:
+            return []
+    return out
+
+
+def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
+    """True when two near-parallel triangles share a patch of positive area lying within eps of both planes: both
+    are projected on the dominant plane of n, clipped against each other, and the patch is lifted back onto
+    triangle a's plane to measure its distance from triangle b's plane. Touching along an edge or a corner has no
+    area and does not count."""
+    k = max(range(3), key=lambda i: abs(n[i]))
+    u, v = (k + 1) % 3, (k + 2) % 3
+    flat_a = [(p[u], p[v]) for p in tri_a]
+    flat_b = [(p[u], p[v]) for p in tri_b]
+    area_a, area_b = _polygon_area2(flat_a), _polygon_area2(flat_b)
+    if abs(area_a) < 1e-15 or abs(area_b) < 1e-15:
+        return False
+    if area_a < 0:
+        flat_a = flat_a[::-1]
+    if area_b < 0:
+        flat_b = flat_b[::-1]
+    patch = _clip_convex(flat_a, flat_b)
+    if len(patch) < 3 or abs(_polygon_area2(patch)) <= 1e-6 * min(abs(area_a), abs(area_b)):
+        return False
+    origin = tri_a[0]
+    for x, y in patch:
+        p = [0.0, 0.0, 0.0]
+        p[u], p[v] = x, y
+        p[k] = origin[k] - (n[u] * (x - origin[u]) + n[v] * (y - origin[v])) / n[k]
+        if abs(_dot(n_b, _sub(p, tri_b[0]))) > eps:
+            return False
+    return True
+
+
 def _polygon_area2(pts):
     return sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
 
@@ -581,36 +642,20 @@ def _contact_and_zfight(objs, opts):
         ln = _length(n)
         normals.append(tuple(x / ln for x in n) if ln > 1e-15 else None)
 
-    def inside(p, ti, slack=1e-12):
-        a, b, c = (pts[i] for i in tris[ti])
-        n = normals[ti]
-        return all(_dot(_cross(_sub(v, u), _sub(p, u)), n) >= -slack for u, v in ((a, b), (b, c), (c, a)))
-
     zf, back = Counter(), Counter()
-    seen = set()
     for ti, (a, b, c) in enumerate(tris):
         n = normals[ti]
         if n is None:
             continue
-        cen = tuple((pts[a][i] + pts[b][i] + pts[c][i]) / 3 for i in range(3))
-        mine = {a, b, c}
-        for p in (cen, _lerp(cen, pts[a], 0.6), _lerp(cen, pts[b], 0.6), _lerp(cen, pts[c], 0.6)):
-            for tj in grid.near(p):
-                if tj == ti or normals[tj] is None:
-                    continue
-                shared = len(mine & set(tris[tj]))
-                if shared == 3:
-                    continue
-                d = _dot(n, normals[tj])
-                if abs(d) < 0.999 or abs(_dot(normals[tj], _sub(p, pts[tris[tj][0]]))) > eps:
-                    continue
-                q = _sub(p, tuple(x * _dot(normals[tj], _sub(p, pts[tris[tj][0]])) for x in normals[tj]))
-                pair = (min(ti, tj), max(ti, tj))
-                if pair in seen or not inside(q, tj, -1e-12 if shared else 1e-12):
-                    continue
-                seen.add(pair)
-                where = "<->".join(sorted({objs[islands[tri_island[t]]["object"]]["name"] for t in pair}))
-                (zf if d > 0 else back)[where] += 1
+        tlo, thi = _bounds((pts[a], pts[b], pts[c]))
+        for tj in grid.near(tuple(x - pad for x in tlo), tuple(x + pad for x in thi)):
+            if tj <= ti or normals[tj] is None:
+                continue
+            d = _dot(n, normals[tj])
+            if abs(d) < 0.999 or not _coplanar_overlap(n, [pts[i] for i in tris[ti]], normals[tj], [pts[i] for i in tris[tj]], eps):
+                continue
+            where = "<->".join(sorted({objs[islands[tri_island[t]]["object"]]["name"] for t in (ti, tj)}))
+            (zf if d > 0 else back)[where] += 1
 
     touch = set()
     for gi, isl in enumerate(islands):
