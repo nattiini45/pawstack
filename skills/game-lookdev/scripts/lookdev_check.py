@@ -32,6 +32,7 @@ import struct
 import sys
 import zlib
 from array import array
+from fractions import Fraction
 from pathlib import Path
 
 LW = (0.2126, 0.7152, 0.0722)  # Rec.709 luminance weights
@@ -487,6 +488,7 @@ def cmd_curve(args) -> int:
 
 # ---------------------------------------------------------------- layer attribution and motion
 
+TOL_EPS = 1e-9  # a difference equal to a tolerance passes despite float accumulation
 EXACT_ONE = 65535 * 65535  # read_png_rgb(exact=...) stores channel x alpha on this scale, for 8-bit and 16-bit input
 
 
@@ -497,12 +499,12 @@ def srgb_to_linear(v: float) -> float:
 def parse_box(text: str, w: int, h: int, flag: str):
     """Normalised x0,y0,x1,y1 (0..1, top-left origin) -> pixel box [x0, y0, x1, y1) of at least one pixel."""
     try:
-        x0, y0, x1, y1 = (float(v) for v in text.split(","))
-    except ValueError:
+        x0, y0, x1, y1 = (Fraction(v.strip()) for v in text.split(","))
+    except (ValueError, ZeroDivisionError):
         raise InputError(f"{flag} needs four numbers x0,y0,x1,y1 between 0 and 1, got {text!r}") from None
-    if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
         raise InputError(f"{flag} {text!r}: need 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1")
-    bx0, by0 = min(int(x0 * w), w - 1), min(int(y0 * h), h - 1)
+    bx0, by0 = min(math.floor(x0 * w), w - 1), min(math.floor(y0 * h), h - 1)
     return [bx0, by0, max(bx0 + 1, math.ceil(x1 * w)), max(by0 + 1, math.ceil(y1 * h))]
 
 
@@ -552,14 +554,14 @@ def write_json(path, result: dict) -> None:
 def region_stats(w: int, rgb, lum, box) -> dict:
     """Luma percentiles, mean HSV saturation and median 8x8 local contrast (luma std) inside one box."""
     hist = [0] * 256
-    sat = 0.0
+    sats = []
     n = 0
     for i in box_indices(w, box):
         hist[lum[i]] += 1
         k = i * 3
         mx = max(rgb[k], rgb[k + 1], rgb[k + 2])
         if mx:
-            sat += (mx - min(rgb[k], rgb[k + 1], rgb[k + 2])) / mx
+            sats.append((mx - min(rgb[k], rgb[k + 1], rgb[k + 2])) / mx)
         n += 1
     x0, y0, x1, y1 = box
     step = 8 if min(x1 - x0, y1 - y0) >= 8 else max(1, min(x1 - x0, y1 - y0))
@@ -571,7 +573,7 @@ def region_stats(w: int, rgb, lum, box) -> dict:
             stds.append(math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)))
     p = {f"p{int(q * 100):02d}": percentile(hist, n, q) for q in (0.01, 0.05, 0.95, 0.99)}
     return {"mean_luma_255": sum(v * c for v, c in enumerate(hist)) / n, **p,
-            "range_p95_p05": p["p95"] - p["p05"], "saturation": sat / n,
+            "range_p95_p05": p["p95"] - p["p05"], "saturation": math.fsum(sats) / n,
             "local_contrast_8x8": statistics.median(stds) if stds else 0.0}
 
 
@@ -747,21 +749,31 @@ def cmd_ref(args) -> int:
     wn, hn, rren = read_png_rgb(Path(args.render))
     if abs(wr / hr - wn / hn) > 0.01 * (wr / hr):
         raise InputError(f"aspect mismatch: ref {wr}x{hr}, render {wn}x{hn}; frame both with the same aspect ratio")
-    cw, ch = min((wr, hr), (wn, hn))
+    # Texture is judged at the smaller capture's resolution (the larger one overlap-averaged onto it); tone, floors
+    # and saturation on a grid both captures tile exactly when one exists, so each cell averages the same scene area.
+    fw, fh = min((wr, hr), (wn, hn))
+    cw, ch = fw, fh
     gw, gh = math.gcd(wr, wn), math.gcd(hr, hn)
-    if (wr, hr) != (wn, hn) and 4 * gw >= cw and 4 * gh >= ch:
-        cw, ch = gw, gh  # both grids tile this one exactly, so each cell averages the same scene area in both captures
-    if (wr, hr) != (cw, ch):
-        rref = box_resample(wr, hr, rref, cw, ch)
-    if (wn, hn) != (cw, ch):
-        rren = box_resample(wn, hn, rren, cw, ch)
-    lref, lren = luma_plane(rref, cw * ch), luma_plane(rren, cw * ch)
+    if (wr, hr) != (wn, hn):
+        if 4 * gw >= fw and 4 * gh >= fh:
+            cw, ch = gw, gh
+        else:
+            cw, ch = max(1, fw // 2), max(1, fh // 2)  # no shared grid: average both, so neither keeps finer detail
+
+    def at(w, h, rgb, tw, th):
+        out = rgb if (w, h) == (tw, th) else box_resample(w, h, rgb, tw, th)
+        return out, luma_plane(out, tw * th)
+
+    fine = at(wr, hr, rref, fw, fh), at(wn, hn, rren, fw, fh)
+    coarse = fine if (cw, ch) == (fw, fh) else (at(wr, hr, rref, cw, ch), at(wn, hn, rren, cw, ch))
     cells = []
-    for name, box in grid_boxes(cw, ch, cols, rows):
-        a, b = region_stats(cw, rref, lref, box), region_stats(cw, rren, lren, box)
+    for (name, box), (_, fbox) in zip(grid_boxes(cw, ch, cols, rows), grid_boxes(fw, fh, cols, rows)):
+        a, b = (region_stats(cw, rgb, lum, box) for rgb, lum in coarse)
+        if coarse is not fine:
+            a["local_contrast_8x8"], b["local_contrast_8x8"] = (region_stats(fw, rgb, lum, fbox)["local_contrast_8x8"] for rgb, lum in fine)
         flags = []
         dl = b["mean_luma_255"] - a["mean_luma_255"]
-        if abs(dl) > args.luma_tol:
+        if abs(dl) > args.luma_tol + TOL_EPS:
             flags.append(f"{'brighter' if dl > 0 else 'darker'} by {abs(dl):.1f}/255 mean luma")
         if b["p01"] - a["p01"] > args.floor_tol:
             flags.append(f"black floor lifted {a['p01']} -> {b['p01']}: veil from fog, fill, flare or post")
@@ -770,20 +782,20 @@ def cmd_ref(args) -> int:
         if abs(b["p99"] - a["p99"]) > args.floor_tol:
             flags.append(f"highlights {'hotter' if b['p99'] > a['p99'] else 'dulled'} {a['p99']} -> {b['p99']}")
         ds = b["saturation"] - a["saturation"]
-        if abs(ds) > args.sat_tol:
+        if abs(ds) > args.sat_tol + TOL_EPS:
             flags.append(f"{'oversaturated' if ds > 0 else 'desaturated'} {a['saturation']:.3f} -> {b['saturation']:.3f} saturation")
         la, lb = a["local_contrast_8x8"], b["local_contrast_8x8"]
         if la > args.min_local and lb < args.flat_ratio * la:
             flags.append(f"flat: 8x8 local contrast {la:.2f} -> {lb:.2f}")
         elif lb > args.min_local and lb * args.flat_ratio > la:
             flags.append(f"busier: 8x8 local contrast {la:.2f} -> {lb:.2f} (noise, grain or over-sharpening)")
-        cells.append({"cell": name, "box_px": box, "ref": shown(a), "render": shown(b), "flags": flags})
+        cells.append({"cell": name, "box_px": box, "local_contrast_box_px": fbox, "ref": shown(a), "render": shown(b), "flags": flags})
     flagged = [c for c in cells if c["flags"]]
     result = {"note": "Per-cell gaps rank where to look; read both images side by side before acting.",
-              "ref": str(args.ref), "render": str(args.render), "compared_at": [cw, ch], "grid": [cols, rows], "cells": cells,
+              "ref": str(args.ref), "render": str(args.render), "compared_at": [cw, ch], "local_contrast_at": [fw, fh], "grid": [cols, rows], "cells": cells,
               "flagged": [c["cell"] for c in flagged]}
     write_json(args.json_out, result)
-    print(f"ref {wr}x{hr} vs render {wn}x{hn}, compared at {cw}x{ch}, grid {cols}x{rows}: {len(flagged)} of {len(cells)} cells differ beyond tolerance")
+    print(f"ref {wr}x{hr} vs render {wn}x{hn}, compared at {cw}x{ch} (local contrast at {fw}x{fh}), grid {cols}x{rows}: {len(flagged)} of {len(cells)} cells differ beyond tolerance")
     for c in flagged:
         print(f"WARN: {c['cell']}: " + "; ".join(c["flags"]))
     if args.strict and flagged:
@@ -873,7 +885,7 @@ def main(argv=None) -> int:
     f.add_argument("--grid", default="8x6", help="Regions for the worst-region report, COLSxROWS (default 8x6)")
     f.add_argument("--heatmap", help="Write a greyscale PNG of reversals per pixel, the busiest pixel white")
     f.add_argument("--json-out", help="Write the full diagnostics as JSON")
-    f.add_argument("--strict", action="store_true", help="Also exit 1 on frame-step pop warnings")
+    f.add_argument("--strict", action="store_true", help="Also exit 1 on frame-step pops (a step over 1/255 and over 4x the median step)")
     t = sub.add_parser("attribute", help="Rank which layer's switch-off moves a region most, or closes the gap to a reference")
     t.add_argument("--base", required=True, help="Final frame with every layer on")
     t.add_argument("--off", action="append", required=True, metavar="LAYER=PNG", help="Same shot with one layer switched off; repeat per layer")

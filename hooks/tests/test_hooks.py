@@ -3648,6 +3648,15 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         r = self.run_tool("ref", "--ref", big, "--render", ramp, "--strict")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_sunsky_boxes_scale_decimal_edges_exactly(self) -> None:
+        img = self.png("edge.png", lambda x, y: (200, 200, 184) if x < 29 else (81, 90, 103), w=100, h=10)
+        out = self.tmp / "edge.json"
+        r = self.run_tool("sunsky", img, "--lit", "0,0,0.1,1", "--shade", "0.29,0,0.30,1", "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(data["shade_box_px"], [29, 0, 30, 10])
+        self.assertAlmostEqual(data["lit_over_shade_ev"], 2.5, delta=0.1)
+
     def test_attribute_and_sunsky_read_16_bit_samples_exactly(self) -> None:
         base = self.png16("base16.png", lambda x, y: (32768, 32768, 32768), 16, 8)
         off = self.png16("off16.png", lambda x, y: (32769, 32769, 32769), 16, 8)
@@ -3685,16 +3694,33 @@ class TestLookdevLayerAttribution(unittest.TestCase):
             self.assertIn("compared at 32x24", r.stdout)
         import math
 
-        def wave(x, y, w, h):
-            v = int(round(128 + 90 * math.sin(2 * math.pi * (x + 0.5) * 64 / w / 12)))
+        def wave(x, y, w, h, period=12.0, samples=1):
+            """Sine stripes of a period in 64-px units, each pixel the mean of samples x samples points in its footprint."""
+            acc = 0.0
+            for j in range(samples):
+                for i in range(samples):
+                    acc += math.sin(2 * math.pi * (x + (i + 0.5) / samples) * 64 / w / period)
+            v = int(round(128 + 90 * acc / samples / samples))
             return (v, v, 120)
 
         odd = self.png("w97.png", lambda x, y: wave(x, y, 97, 73), w=97, h=73)
         even = self.png("w64.png", lambda x, y: wave(x, y, 64, 48))
-        for a, b in ((even, odd), (odd, even)):
+        fine97 = self.png("v97.png", lambda x, y: wave(x, y, 97, 73, 2.5, 4), w=97, h=73)
+        fine64 = self.png("v64.png", lambda x, y: wave(x, y, 64, 48, 2.5, 4))
+        for a, b in ((even, odd), (odd, even), (fine64, fine97), (fine97, fine64)):
             r = self.run_tool("ref", "--ref", a, "--render", b, "--strict")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("compared at 64x48", r.stdout)
+            self.assertIn("compared at 32x24 (local contrast at 64x48)", r.stdout)
+
+    def test_ref_flags_texture_the_shared_grid_would_average_away(self) -> None:
+        stripes64 = self.png("t64.png", lambda x, y: self.stripes(x, y, 64, 48))
+        stripes96 = self.png("t96.png", lambda x, y: self.stripes(x, y, 96, 72), w=96, h=72)
+        flat64 = self.png("f64.png", lambda x, y: (130, 130, 130))
+        flat96 = self.png("f96.png", lambda x, y: (130, 130, 130), w=96, h=72)
+        for ref, render in ((stripes64, flat96), (stripes96, flat64)):
+            r = self.run_tool("ref", "--ref", ref, "--render", render, "--strict")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("flat: 8x8 local contrast", r.stdout)
 
     def test_ref_tolerances_apply_before_rounding(self) -> None:
         ref = self.png("pink.png", lambda x, y: (255, 204, 204))
@@ -3702,15 +3728,20 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         r = self.run_tool("ref", "--ref", ref, "--render", render, "--grid", "1x1", "--luma-tol", "50", "--floor-tol", "50", "--strict")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("desaturated", r.stdout)
+        exact = self.png("tenth.png", lambda x, y: (250, 225, 225))  # saturation 0.1 against 0.2: exactly at --sat-tol
+        r = self.run_tool("ref", "--ref", ref, "--render", exact, "--grid", "1x1", "--luma-tol", "50", "--floor-tol", "50", "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_attribute_ranks_by_unrounded_exact_scores(self) -> None:
         base = self.png("b.png", lambda x, y: (100, 100, 100))
         ref = self.png("r.png", lambda x, y: (150, 150, 150))
-        near = self.png("near.png", lambda x, y: (149, 149, 149) if (x, y) == (5, 5) else (150, 150, 150))
+        near = self.png("near.png", lambda x, y: (149, 150, 150) if (x, y) == (5, 5) else (150, 150, 150))
         out = self.tmp / "tie.json"
         r = self.run_tool("attribute", "--base", base, "--off", f"almost={near}", "--off", f"exact={ref}", "--ref", ref, "--json-out", str(out))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual([row["layer"] for row in json.loads(out.read_text(encoding="utf-8"))["ranking"]], ["exact", "almost"])
+        ranking = json.loads(out.read_text(encoding="utf-8"))["ranking"]
+        self.assertEqual([row["layer"] for row in ranking], ["exact", "almost"])
+        self.assertEqual([row["gap_closed_pct"] for row in ranking], [100.0, 100.0])  # tied at display precision
         base16 = self.png16("b16.png", lambda x, y: (32768, 32768, 32768), 16, 8)
         ref16 = self.png16("r16.png", lambda x, y: (32800, 32800, 32800), 16, 8)
         part16 = self.png16("p16.png", lambda x, y: (32770, 32770, 32770), 16, 8)
