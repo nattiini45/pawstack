@@ -126,58 +126,52 @@ CLOCK = r"""
     v.__dead = true;
     return { src: v.currentSrc || v.getAttribute('src') || '', target: Math.round(t * 1000) / 1000, at: Math.round(native(v) * 1000) / 1000, why };
   };
-  const settle = (v, t, start) => new Promise(resolve => {
-    let timer = 0;
-    const finish = why => {
-      clearTimeout(timer);
-      v.removeEventListener('seeked', onSeeked);
-      v.removeEventListener('error', onError);
-      resolve(why ? stall(v, t, why) : null);
-    };
-    const onSeeked = () => v.seeking || finish(Math.abs(native(v) - t) > tolerance() ? 'landed' : null);
-    const onError = () => finish('error');
-    v.addEventListener('seeked', onSeeked);
-    v.addEventListener('error', onError);
-    timer = setTimeout(() => finish('timeout'), 5000);
-    if (start) { internal = true; v.currentTime = t; internal = false; }
-  });
-  const scrubbed = v => new Promise(resolve => {
+  const goal = v => v.__playing
+    ? Math.min(position(v) + FRAME_BIAS, v.duration - 0.001)
+    : (v.duration ? Math.min(Math.max(v.__target, 0), v.duration) : v.__target);
+  const settle = (v, deadline) => new Promise(resolve => {
     const events = ['seeked', 'loadeddata', 'canplay', 'error'];
+    const wait = deadline === null ? 5000 : Math.max(0, Math.min(5000, deadline - realNow()));
     let timer = 0;
     const finish = why => {
       clearTimeout(timer);
       for (const e of events) v.removeEventListener(e, check);
-      resolve(why ? stall(v, v.__target, why) : null);
+      resolve(why ? stall(v, goal(v), why) : null);
     };
     const check = () => {
       if (v.error) return finish('media error ' + v.error.code);
       if (v.seeking || v.readyState < 2) return;
-      const want = v.duration ? Math.min(Math.max(v.__target, 0), v.duration) : v.__target;
-      finish(Math.abs(native(v) - want) > tolerance() ? 'landed' : null);
+      finish(Math.abs(native(v) - goal(v)) > tolerance() ? 'landed' : null);
     };
     for (const e of events) v.addEventListener(e, check);
-    timer = setTimeout(() => finish(v.seeking ? 'timeout' : 'no frame data'), 5000);
-    check();
+    timer = setTimeout(() => finish(deadline !== null && wait < 5000 ? 'chain' : v.__playing || v.seeking ? 'timeout' : 'no frame data'), wait);
+    if (v.__playing) { internal = true; v.currentTime = goal(v); internal = false; } else check();
   });
-  const follow = v => {
+  const follow = (v, deadline) => {
     if (v.__dead) return null;
-    if (!v.__playing) return scrubbed(v);
-    if (!v.duration || v.readyState < 1) return null;
-    const t = Math.min(position(v) + FRAME_BIAS, v.duration - 0.001);
-    return v.seeking || Math.abs(native(v) - t) > 0.0002 ? settle(v, t, true) : null;
+    if (v.__playing && (!v.duration || v.readyState < 1)) return null;
+    if (v.__playing && !v.seeking && Math.abs(native(v) - goal(v)) <= 0.0002) return null;
+    return settle(v, deadline);
   };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const sync = async () => {
     for (const v of vids) if (v.__playing) touched.add(v);
     const out = [];
     const deadline = realNow() + 5000;
+    let chained = null;
+    const collect = () => { const p = [...touched].map(v => follow(v, chained)).filter(Boolean); touched.clear(); return p; };
     for (;;) {
-      const pending = [...touched].map(follow).filter(Boolean);
-      touched.clear();
-      if (!pending.length) return out;
+      let pending = collect();
+      if (!pending.length) {
+        await tick();
+        pending = collect();
+        if (!pending.length) return out;
+      }
       out.push(...(await Promise.all(pending)).filter(Boolean));
-      await new Promise(resolve => setTimeout(resolve, 0));
+      chained = deadline;
+      await tick();
       if (realNow() > deadline) {
-        for (const v of touched) if (!v.__dead) out.push(stall(v, v.__playing ? position(v) : v.__target, 'chain'));
+        for (const v of touched) if (!v.__dead) out.push(stall(v, goal(v), 'chain'));
         touched.clear();
         return out;
       }

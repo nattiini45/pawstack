@@ -6790,6 +6790,52 @@ class TestMediaQaWebCapture(unittest.TestCase):
         native_b = self.NATIVE.replace("getElementById('v')); }", "getElementById('b')); }")
         self.assertAlmostEqual(page.evaluate(native_b), 3.0, delta=0.002)
 
+    def test_a_retarget_of_a_playing_video_still_seeking_is_not_a_bad_landing(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=b src='v.mp4' muted></video><script>"
+                                     "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                     "a.addEventListener('seeked', () => { if (window.__chain) b.currentTime = 3; });"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.2) < 1e-9) requestAnimationFrame(() => {"
+                                     " window.__chain = true; a.currentTime = 1; b.currentTime = 4.5; }); };</script>")
+        page.wait_for_function("document.getElementById('b').readyState >= 2")
+        page.evaluate("() => document.getElementById('b').play()")
+        page.evaluate("() => window.__arm()")
+        stalls = []
+        for n in range(3):
+            stalls += page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"]
+        self.assertEqual(stalls, [])
+        native_b = self.NATIVE.replace("getElementById('v')); }", "getElementById('b')); }")
+        self.assertAlmostEqual(page.evaluate(native_b), 3.0, delta=0.002)
+
+    def test_a_microtask_scrub_from_the_final_animation_frame_is_waited_for(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.2) < 1e-9) requestAnimationFrame(() => {"
+                                     " queueMicrotask(() => { document.getElementById('v').currentTime = 2; }); }); };</script>")
+        page.evaluate("() => window.__arm()")
+        for n in range(3):
+            self.assertEqual(page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"], [])
+        state = page.evaluate("() => { const v = document.getElementById('v'); return [v.readyState, v.seeking, v.currentTime]; }")
+        self.assertGreaterEqual(state[0], 2, state)
+        self.assertFalse(state[1], state)
+        self.assertAlmostEqual(state[2], 2.0, delta=0.002)
+
+    def test_the_chain_deadline_caps_a_waiter_started_late_in_the_drain(self) -> None:
+        import time as _time
+
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=b src='v.mp4' muted></video><script>"
+                                     "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                     "let slow = false; Object.defineProperty(a, 'seeking', { configurable: true, get: () => slow });"
+                                     "Object.defineProperty(b, 'seeking', { configurable: true, get: () => true });"
+                                     "a.addEventListener('seeked', () => { if (window.__chain && !slow) b.currentTime = 1; });"
+                                     "window.__recordFrame = () => { window.__chain = true; slow = true; a.currentTime = 2;"
+                                     " setTimeout(() => { slow = false; a.dispatchEvent(new Event('seeked')); }, 3000); };</script>")
+        page.wait_for_function("document.getElementById('b').readyState >= 2")
+        page.evaluate("() => window.__arm()")
+        started = _time.monotonic()
+        stalls = page.evaluate(self.STEP, [0])["stalls"]
+        elapsed = _time.monotonic() - started
+        self.assertEqual([(s["src"].rsplit("/", 1)[-1], s["why"]) for s in stalls], [("v.mp4", "chain")], stalls)
+        self.assertLess(elapsed, 6.5)
+
     def test_a_scroll_with_no_native_frame_is_a_stall(self) -> None:
         wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video>",
                                      before="window.requestAnimationFrame = () => 0;")
