@@ -64,6 +64,7 @@ CLOCK = r"""
   window.requestAnimationFrame = cb => { const id = nextId++; queue.set(id, cb); return id; };
   window.cancelAnimationFrame = id => { queue.delete(id); };
 
+  let rec0 = null;
   const vids = new Set();
   const touched = new Set();
   const proto = HTMLMediaElement.prototype;
@@ -80,12 +81,12 @@ CLOCK = r"""
   const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
   Object.defineProperty(proto, 'currentTime', {
     configurable: true,
-    get() { return timeProp.get.call(this); },
+    get() { return this.__playing && !internal ? position(this) : timeProp.get.call(this); },
     set(t) {
       timeProp.set.call(this, t);
       if (internal) return;
-      touched.add(this);
       if (this.__playing) anchor(this, timeProp.get.call(this));
+      else { this.__target = t; touched.add(this); }
     },
   });
   Object.defineProperty(proto, 'playbackRate', {
@@ -105,17 +106,22 @@ CLOCK = r"""
     return Promise.resolve();
   };
   proto.pause = function () {
-    if (this.__playing) { const pos = position(this); internal = true; this.currentTime = pos; internal = false; }
-    this.__playing = false;
+    if (this.__playing) {
+      const pos = position(this);
+      this.__playing = false;
+      this.currentTime = pos;
+    }
     nativePause.call(this);
   };
   Object.defineProperty(proto, 'paused', { get() { return !this.__playing; }, configurable: true });
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
     if (!vids.has(v) && v.autoplay) { vids.add(v); anchor(v, v.currentTime); v.__playing = true; nativePause.call(v); }
   });
+  const native = v => { internal = true; try { return v.currentTime; } finally { internal = false; } };
+  const tolerance = () => Math.min(0.01, frameS / 4);
   const stall = (v, t, why) => {
     v.__dead = true;
-    return { src: v.currentSrc || v.getAttribute('src') || '', target: Math.round(t * 1000) / 1000, at: Math.round(v.currentTime * 1000) / 1000, why };
+    return { src: v.currentSrc || v.getAttribute('src') || '', target: Math.round(t * 1000) / 1000, at: Math.round(native(v) * 1000) / 1000, why };
   };
   const settle = (v, t, start) => new Promise(resolve => {
     let timer = 0;
@@ -125,22 +131,41 @@ CLOCK = r"""
       v.removeEventListener('error', onError);
       resolve(why ? stall(v, t, why) : null);
     };
-    const onSeeked = () => v.seeking || finish(Math.abs(v.currentTime - t) > Math.min(0.01, frameS / 4) ? 'landed' : null);
+    const onSeeked = () => v.seeking || finish(Math.abs(native(v) - t) > tolerance() ? 'landed' : null);
     const onError = () => finish('error');
     v.addEventListener('seeked', onSeeked);
     v.addEventListener('error', onError);
     timer = setTimeout(() => finish('timeout'), 5000);
     if (start) { internal = true; v.currentTime = t; internal = false; }
   });
+  const scrubbed = v => new Promise(resolve => {
+    const events = ['seeked', 'loadeddata', 'canplay', 'error'];
+    let timer = 0;
+    const finish = why => {
+      clearTimeout(timer);
+      for (const e of events) v.removeEventListener(e, check);
+      resolve(why ? stall(v, v.__target, why) : null);
+    };
+    const check = () => {
+      if (v.error) return finish('media error ' + v.error.code);
+      if (v.seeking || v.readyState < 2) return;
+      const want = v.duration ? Math.min(Math.max(v.__target, 0), v.duration) : v.__target;
+      finish(Math.abs(native(v) - want) > tolerance() ? 'landed' : null);
+    };
+    for (const e of events) v.addEventListener(e, check);
+    timer = setTimeout(() => finish(v.seeking ? 'timeout' : 'no frame data'), 5000);
+    check();
+  });
   const sync = async () => {
     const pending = [];
     for (const v of vids) {
       if (!v.__playing || v.__dead || !v.duration || v.readyState < 1) continue;
       const t = Math.min(position(v) + FRAME_BIAS, v.duration - 0.001);
-      if (Math.abs(v.currentTime - t) > 0.0002) pending.push(settle(v, t, true));
+      if (Math.abs(native(v) - t) > 0.0002) pending.push(settle(v, t, true));
     }
     for (const v of touched) {
-      if (!v.__dead && v.seeking) pending.push(settle(v, v.currentTime, false));
+      if (v.__playing || v.__dead) continue;
+      if (rec0 !== null || v.seeking) pending.push(scrubbed(v));
     }
     touched.clear();
     return (await Promise.all(pending)).filter(Boolean);
@@ -154,7 +179,6 @@ CLOCK = r"""
     return out;
   };
 
-  let rec0 = null;
   window.__arm = () => { rec0 = vt; };
   window.__step = async (dtMs, y) => {
     if (dtMs > 0) frameS = dtMs / 1000;
@@ -498,10 +522,10 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
         raise
     tag = f".partial-{os.getpid()}"
     staged = side.with_name(side.name + tag)
-    staged.write_text(json.dumps({**manifest, "clip": final.name}, indent=2) + "\n", encoding="utf-8")
     kept: list[tuple[Path, Path]] = []
     placed: list[Path] = []
     try:
+        staged.write_text(json.dumps({**manifest, "clip": final.name}, indent=2) + "\n", encoding="utf-8")
         for target in (final, side):
             if target.exists():
                 backup = target.with_name(target.name + f".prev-{os.getpid()}")

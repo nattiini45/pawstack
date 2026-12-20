@@ -6395,6 +6395,24 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("not a regular file", r.stderr)
 
+    def test_publish_cleans_up_when_the_manifest_write_fails(self) -> None:
+        wc = self.load()
+        out = self.tmp / "after.mp4"
+        out.write_bytes(b"good clip")
+        (self.tmp / "after.json").write_text("{}", encoding="utf-8")
+        tmp = wc.partial_path(out)
+        tmp.write_bytes(b"new clip")
+        real_write = Path.write_text
+
+        def disk_full(path, text, *args, **kwargs):
+            real_write(path, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(28, "No space left on device")
+
+        with mock.patch.object(Path, "write_text", disk_full), self.assertRaises(OSError):
+            wc.publish(tmp, out, {"verdict": "pass"}, passed=True)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["after.json", "after.mp4"])
+        self.assertEqual(out.read_bytes(), b"good clip")
+
     def test_every_step_reports_its_stalls_including_pre_roll(self) -> None:
         wc = self.load()
 
@@ -6568,6 +6586,8 @@ class TestMediaQaWebCapture(unittest.TestCase):
 
     STEP = "([dt]) => window.__step(dt, null)"
     NOW = "document.getElementById('v').currentTime"
+    NATIVE = ("() => { let f = document.getElementById('nat'); if (!f) { f = document.createElement('iframe'); f.id = 'nat'; document.body.append(f); }"
+              " return Object.getOwnPropertyDescriptor(f.contentWindow.HTMLMediaElement.prototype, 'currentTime').get.call(document.getElementById('v')); }")
 
     def test_clock_in_a_real_browser(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
@@ -6647,6 +6667,36 @@ class TestMediaQaWebCapture(unittest.TestCase):
             self.assertEqual((stepped["stalls"], stepped["seeking"]), ([], False), n)
             self.assertAlmostEqual(page.evaluate(self.NOW), 1 + n * 0.5, delta=0.001)
 
+    def test_pause_inside_record_frame_is_waited_for(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.5) < 1e-9) document.getElementById('v').pause(); };</script>")
+        page.evaluate("() => { const v = document.getElementById('v'); v.currentTime = 1.0; return v.play(); }")
+        page.evaluate("() => window.__arm()")
+        for n in range(6):
+            stepped = page.evaluate("([dt]) => window.__step(dt, null).then(r => ({ ...r, seeking: document.getElementById('v').seeking }))",
+                                    [wc.step_ms(n, 10)])
+            self.assertEqual((stepped["stalls"], stepped["seeking"]), ([], False), n)
+        self.assertAlmostEqual(page.evaluate(self.NATIVE), 1.5, delta=0.002)
+
+    def test_scrubbing_a_video_added_mid_capture_waits_for_its_frame_and_reports_a_broken_one_once(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.2) < 1e-9) {"
+                                     " for (const [id, src] of [['late', 'v.mp4'], ['bad', 'missing.mp4']]) {"
+                                     " const v = document.createElement('video'); v.id = id; v.muted = true; v.src = src;"
+                                     " document.body.append(v); v.currentTime = 2; } } };</script>")
+        page.evaluate("() => window.__arm()")
+        stalls = []
+        for n in range(3):
+            stalls += page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"]
+        state = page.evaluate("() => { const v = document.getElementById('late'); return [v.readyState, v.seeking, v.currentTime]; }")
+        self.assertGreaterEqual(state[0], 2, state)
+        self.assertFalse(state[1], state)
+        self.assertAlmostEqual(state[2], 2.0, delta=0.002)
+        for n in range(3, 6):
+            stalls += page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"]
+        self.assertEqual(len(stalls), 1, stalls)
+        self.assertTrue(stalls[0]["src"].endswith("missing.mp4"), stalls)
+
     def test_rate_change_keeps_the_time_already_played(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
                                      "window.__recordFrame = t => { if (Math.abs(t - 0.5) < 1e-9) document.getElementById('v').playbackRate = 2; };</script>")
@@ -6669,6 +6719,17 @@ class TestMediaQaWebCapture(unittest.TestCase):
         expected = [1.0, 1 + 1 / 120, 1 + 2 / 120, 1 + 3 / 120, 1 + 3 / 120, 1 + 4 / 120]
         for got, want in zip(seen, expected):
             self.assertAlmostEqual(got, want, delta=0.001, msg=seen)
+
+    def test_120_consecutive_page_corrections_hold_the_video_still(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "const hold = () => { const v = document.getElementById('v'); v.currentTime = v.currentTime - 1 / 120;"
+                                     " requestAnimationFrame(hold); }; window.__recordFrame = t => { if (t === 0) requestAnimationFrame(hold); };</script>")
+        page.evaluate("() => { const v = document.getElementById('v'); v.currentTime = 1.0; return v.play(); }")
+        page.evaluate("() => window.__arm()")
+        for n in range(121):
+            self.assertEqual(page.evaluate(self.STEP, [wc.step_ms(n, 120)])["stalls"], [])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 1 - 1 / 120, delta=0.001)
+        self.assertAlmostEqual(page.evaluate(self.NATIVE), 1 - 1 / 120, delta=0.001)
 
     def test_landing_tolerance_scales_with_the_frame_rate_and_dead_seeks_stop(self) -> None:
         import time as _time
