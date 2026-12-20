@@ -10,10 +10,10 @@ A screen recorder keeps what the GPU drew in real time, so a heavy scene stutter
 3. **Final at the real rate**, matching the owner's viewports (desktop and mobile, light and dark):
    `python3 scripts/web_capture.py record URL after.mp4 --seconds 8 --fps 60 --size 1280x720 --ready "window.__ready === true"`
    Output is H.264, CRF 16, yuv420p, BT.709 tags, faststart, no audio. `--size` is the CSS viewport; `--dpr` multiplies it.
-4. **Read `after.json`** (the capture manifest): browser, WebGL renderer (`software_renderer: true` means SwiftShader or llvmpipe: correct timing, but say so), fps, frames, real ms per frame, distinct frames, page errors, verdict.
+4. **Read `after.json`** (the capture manifest): browser, WebGL renderer (`software_renderer: true` means SwiftShader or llvmpipe: correct timing, but say so), fps, frames, real ms per frame, distinct frames, page errors, stalled video seeks, verdict. A failing capture lands as `after.failed.mp4` with `after.failed.json`; `after.mp4` keeps the last passing clip.
 5. **Open frames** at the moments that matter: `ffmpeg -ss 2.5 -i after.mp4 -frames:v 1 f.png` for the first frame, each scroll stop and the last frame.
 
-`verify CLIP --fps 60 --frames 480` checks any clip: MP4 container, never GIF, the exact rate and frame count. Exit 0 pass, 1 check failed, 2 usage or missing tool; `record` and `compare` run it on their own output.
+`verify CLIP --fps 60 --frames 480` checks any clip: MP4 brand (a QuickTime file renamed `.mp4` fails), never GIF, the exact rate (`29.97` means 30000/1001, so 30 and 29.97 differ) and frame count. Exit 0 pass, 1 check failed, 2 usage or missing tool; `record` and `compare` run it on their own output.
 
 ## Choreography
 - `--scroll` keys are `seconds:position`: pixels (`1200`), share of the scroll range (`40%`) or viewport heights (`2.5vh`). Segments ease; `~` after the time makes one linear (`9~:60%`). Repeat a position to hold on something the viewer must read.
@@ -26,7 +26,7 @@ A screen recorder keeps what the GPU drew in real time, so a heavy scene stutter
 - Expose a ready flag after the first real frame, fonts and textures, and pass it as `--ready`; recording earlier bakes a loading flash into frame 0.
 - Black or stale WebGL frames: create the renderer with `preserveDrawingBuffer: true` in record mode.
 - Hide hints, loaders and cookie bars in record mode. Only the main frame's clock is stepped; iframes keep real time.
-- A capture whose frames are all identical fails (`--allow-static` for a deliberate still), and so does one with page errors (`--allow-page-errors` keeps it, labelled).
+- A capture whose frames are all identical fails (`--allow-static` for a deliberate still), and so does one with page errors (`--allow-page-errors` keeps it, labelled) or a video seek that errors or stalls for 5 s. Videos follow the virtual clock from their own position, through pauses, page seeks and `playbackRate` changes.
 
 ## Before and after
 `python3 scripts/web_capture.py compare before.mp4 after.mp4 ab.mp4 --labels "Before" "After: fog 0.4"` stacks the two (`--layout side` for wide screens) with a label bar each. It refuses clips at different rates and before/after pairs that are identical frame for frame: an identical pair means the change never reached the build. Keep everything equal except the change: same URL flags, viewport, rate, seconds and `--scroll` keys. The shorter clip holds its last frame. Silent output; add sound afterwards from the frame numbers, never through the virtual clock.

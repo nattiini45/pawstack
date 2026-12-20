@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from open-3d-skills (MIT), github.com/Moh4696/open-3d-skills at abb53d2, skills/frame-capture/scripts/record.py and compare.py. Modified by pawstack: one CLI (record, verify, compare) with exit codes; new Date() follows the virtual clock; a capture manifest beside every clip; static captures, page errors and unseekable videos fail unless allowed; verify checks container, codec, frame rate and frame count; compare refuses identical or mixed-rate pairs and draws labels with ffmpeg instead of Pillow. Licence notice: NOTICE.md in this skill's folder.
+# Adapted from open-3d-skills (MIT), github.com/Moh4696/open-3d-skills at abb53d2, skills/frame-capture/scripts/record.py and compare.py. Modified by pawstack: one CLI (record, verify, compare) with exit codes; new Date() follows the virtual clock; a capture manifest beside every clip; videos resume from their own position; static captures, page errors, unseekable videos and stalled seeks fail, and a failed clip never replaces the last good one; verify checks MP4 brand, codec, exact frame rate and frame count; compare refuses identical or mixed-rate pairs and draws labels with ffmpeg instead of Pillow. Licence notice: NOTICE.md in this skill's folder.
 """web_capture.py - real-fps MP4 of a web or three.js build on a virtual clock, verified and compared.
 
   record URL OUT.mp4 [--seconds 6] [--fps 60] [--size 1280x720] [--dpr 1] [--scroll KEYS]
@@ -66,9 +66,10 @@ CLOCK = r"""
 
   const vids = new Set();
   const nativePause = HTMLMediaElement.prototype.pause;
+  const anchor = (v, at) => { v.__anchorVt = at; v.__pos0 = v.currentTime; v.__rate = v.playbackRate; v.__lastTarget = v.currentTime; };
   HTMLMediaElement.prototype.play = function () {
-    if (!vids.has(this)) { this.__t0 = vt; vids.add(this); }
-    this.__playing = true;
+    vids.add(this);
+    if (!this.__playing) { anchor(this, vt); this.__playing = true; }
     nativePause.call(this);
     this.dispatchEvent(new Event('playing'));
     return Promise.resolve();
@@ -76,30 +77,44 @@ CLOCK = r"""
   HTMLMediaElement.prototype.pause = function () { this.__playing = false; nativePause.call(this); };
   Object.defineProperty(HTMLMediaElement.prototype, 'paused', { get() { return !this.__playing; }, configurable: true });
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
-    if (!vids.has(v) && v.autoplay) { v.__t0 = vt; v.__playing = true; vids.add(v); nativePause.call(v); }
+    if (!vids.has(v) && v.autoplay) { vids.add(v); anchor(v, vt); v.__playing = true; nativePause.call(v); }
+  });
+  const seek = (v, t) => new Promise(resolve => {
+    let timer = 0;
+    const finish = why => {
+      clearTimeout(timer);
+      v.removeEventListener('seeked', onSeeked);
+      v.removeEventListener('error', onError);
+      resolve(why ? { src: v.currentSrc, target: Math.round(t * 1000) / 1000, at: Math.round(v.currentTime * 1000) / 1000, why } : null);
+    };
+    const onSeeked = () => finish(null);
+    const onError = () => finish('error');
+    v.addEventListener('seeked', onSeeked);
+    v.addEventListener('error', onError);
+    timer = setTimeout(() => finish('timeout'), 5000);
+    v.currentTime = t;
   });
 
   let rec0 = null;
   window.__arm = () => { rec0 = vt; };
   window.__step = async (dtMs, y) => {
+    const before = vt;
     vt += dtMs;
     adopt();
     if (y !== null) window.scrollTo(0, y);
     if (rec0 !== null && typeof window.__recordFrame === 'function') {
       try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
     }
-    const seeks = [];
+    const pending = [];
     for (const v of vids) {
       if (!v.__playing || !v.duration || v.readyState < 1) continue;
-      let t = (vt - v.__t0) / 1000;
-      t = v.loop ? t % v.duration : Math.min(t, v.duration);
-      t = Math.min(t, v.duration - 0.001);
-      if (Math.abs(v.currentTime - t) > 0.002) {
-        seeks.push(new Promise(res => { v.addEventListener('seeked', res, { once: true }); setTimeout(res, 1500); }));
-        v.currentTime = t;
-      }
+      if (Math.abs(v.currentTime - v.__lastTarget) > 0.01 || v.playbackRate !== v.__rate) anchor(v, before);
+      let t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
+      t = v.loop ? t % v.duration : Math.min(t, v.duration - 0.001);
+      v.__lastTarget = t;
+      if (Math.abs(v.currentTime - t) > 0.002) pending.push(seek(v, t));
     }
-    await Promise.all(seeks);
+    const stalls = (await Promise.all(pending)).filter(Boolean);
     const cbs = [...queue.values()];
     queue.clear();
     for (const cb of cbs) { try { cb(vt); } catch (e) { console.error(e); } }
@@ -109,7 +124,7 @@ CLOCK = r"""
       const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
       if (end !== Infinity && t >= end) a.finish(); else a.currentTime = t;
     }
-    return rec0 === null ? 0 : (vt - rec0) / 1000;
+    return { t: rec0 === null ? 0 : (vt - rec0) / 1000, stalls };
   };
 })();
 """
@@ -136,7 +151,9 @@ FONT_GUESSES = [
     "/Library/Fonts/Arial Bold.ttf",
     "C:/Windows/Fonts/arialbd.ttf",
 ]
-MP4_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}
+MP4_BRANDS = {"isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9", "mp41", "mp42", "avc1", "dash", "mp71"}
+RATE_ALIASES = {"23.976": Fraction(24000, 1001), "23.98": Fraction(24000, 1001), "29.97": Fraction(30000, 1001),
+                "47.952": Fraction(48000, 1001), "59.94": Fraction(60000, 1001), "119.88": Fraction(120000, 1001)}
 
 
 class UsageError(Exception):
@@ -145,8 +162,11 @@ class UsageError(Exception):
 
 # parsing -------------------------------------------------------------------
 def parse_rate(text: str) -> Fraction:
+    text = str(text).strip()
+    if text in RATE_ALIASES:
+        return RATE_ALIASES[text]
     try:
-        rate = Fraction(str(text).strip())
+        rate = Fraction(text)
     except (ValueError, ZeroDivisionError):
         raise ValueError(f"bad frame rate {text!r}; use 60, 29.97 or 30000/1001") from None
     if not 0 < rate <= MAX_FPS:
@@ -169,6 +189,11 @@ def frame_count(seconds: float, rate: Fraction) -> int:
     if not (math.isfinite(seconds) and seconds > 0):
         raise ValueError("--seconds must be a positive number")
     return max(1, round(seconds * rate))
+
+
+def step_ms(n: int, rate: Fraction) -> float:
+    """Clock advance before frame n: frame 0 is time zero, every later frame one period on."""
+    return 0.0 if n == 0 else 1000 / float(rate)
 
 
 def smooth(t: float) -> float:
@@ -240,8 +265,12 @@ def encode_args(rate: Fraction, crf: int, preset: str, out: str) -> list[str]:
 
 
 def capture_failures(*, distinct_frames: int, frames: int, page_errors: list[str], unseekable: list[str],
-                     allow_static: bool, allow_page_errors: bool) -> list[str]:
+                     allow_static: bool, allow_page_errors: bool, stalled_seeks: list[dict] | None = None) -> list[str]:
     failures = []
+    for s in (stalled_seeks or [])[:5]:
+        failures.append(f"video seek {s.get('why', 'failed')} at frame {s.get('frame')}: {s.get('src')} wanted {s.get('target')} s, showed {s.get('at')} s")
+    if stalled_seeks and len(stalled_seeks) > 5:
+        failures.append(f"{len(stalled_seeks) - 5} more video seek(s) failed")
     if frames > 1 and distinct_frames <= 1 and not allow_static:
         failures.append("static capture: every frame is identical, so the clock or the page did not move (--allow-static if intended)")
     if page_errors and not allow_page_errors:
@@ -264,7 +293,8 @@ def probe(path: Path) -> dict:
         raise UsageError(f"no such file: {path}")
     need_tool("ffprobe")
     cmd = ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-           "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt:format=format_name,duration",
+           "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt:format=format_name,duration"
+           ":format_tags=major_brand,compatible_brands",
            "-of", "json", str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -285,6 +315,7 @@ def probe(path: Path) -> dict:
     return {
         "path": str(path),
         "format": fmt.get("format_name", ""),
+        "brand": str((fmt.get("tags") or {}).get("major_brand", "")).strip(),
         "codec": s.get("codec_name", ""),
         "pix_fmt": s.get("pix_fmt", ""),
         "size": [int(s.get("width") or 0), int(s.get("height") or 0)],
@@ -301,10 +332,10 @@ def verify_clip(path: Path, rate: Fraction, frames: int | None) -> dict:
     formats = set(p["format"].split(","))
     if p["codec"] == "gif" or "gif" in formats:
         failures.append("GIF is never review media (E25): record an MP4")
-    elif not formats & MP4_FORMATS:
-        failures.append(f"container {p['format']!r} is not MP4")
+    elif "mp4" not in formats or p["brand"] not in MP4_BRANDS:
+        failures.append(f"container {p['format']!r} with brand {p['brand'] or 'none'!r} is not MP4")
     measured = p["avg_rate"] or p["r_rate"]
-    if not measured or abs(measured - rate) > rate / 1000:
+    if measured != rate:
         failures.append(f"frame rate {rate_text(measured) if measured else 'unknown'}, expected {rate_text(rate)}")
     if frames is not None and p["frames"] != frames:
         failures.append(f"{p['frames']} frames, expected {frames}")
@@ -312,7 +343,7 @@ def verify_clip(path: Path, rate: Fraction, frames: int | None) -> dict:
         failures.append("no decodable frames")
     return {
         "ok": not failures, "path": p["path"], "format": p["format"], "codec": p["codec"], "pix_fmt": p["pix_fmt"],
-        "size": p["size"], "fps": rate_text(measured) if measured else "", "frames": p["frames"],
+        "brand": p["brand"], "size": p["size"], "fps": rate_text(measured) if measured else "", "frames": p["frames"],
         "duration": round(p["duration"], 3), "failures": failures,
     }
 
@@ -343,7 +374,7 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
         raise UsageError("this ffmpeg has no drawtext filter (built without libfreetype); install a full ffmpeg build")
     pa, pb = probe(a), probe(b)
     ra, rb = pa["avg_rate"] or pa["r_rate"], pb["avg_rate"] or pb["r_rate"]
-    if not ra or not rb or abs(ra - rb) > ra / 1000:
+    if not ra or ra != rb:
         return {}, [f"frame rate differs ({rate_text(ra)} vs {rate_text(rb)}): record both sides at the same rate"]
     if frame_hashes(a) == frame_hashes(b):
         return {}, ["before and after are identical frame for frame: fix the cause, the change did not reach the build"]
@@ -385,6 +416,21 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
 
 
 # record --------------------------------------------------------------------
+def partial_path(out: Path) -> Path:
+    return out.with_name(f"{out.stem}.partial-{os.getpid()}{out.suffix}")
+
+
+def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
+    """Move a finished capture into place. A failed one goes beside OUT as NAME.failed.mp4, so OUT keeps the last good clip."""
+    final = out if passed else out.with_name(f"{out.stem}.failed{out.suffix}")
+    side = final.with_suffix(".json")
+    staged = side.with_name(f"{side.name}.partial-{os.getpid()}")
+    staged.write_text(json.dumps({**manifest, "clip": final.name}, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, final)
+    os.replace(staged, side)
+    return final
+
+
 def launch(pw, browser: str, browser_path: str):
     if browser == "webkit":
         return pw.webkit.launch(executable_path=browser_path or None)
@@ -423,6 +469,9 @@ def record(args: argparse.Namespace) -> int:
     errors: list[str] = []
     real_ms: list[float] = []
     hashes: set[str] = set()
+    stalls: list[dict] = []
+    drift: list[str] = []
+    tmp = partial_path(out)
     ffmpeg_version = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.splitlines()[:1]
     out.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -451,14 +500,17 @@ def record(args: argparse.Namespace) -> int:
                 unseekable = page.evaluate(UNSEEKABLE)
                 renderer = page.evaluate(RENDERER)
                 browser_version = f"{args.browser} {browser.version}"
-                ff = subprocess.Popen(encode_args(rate, args.crf, args.preset, str(out)), stdin=subprocess.PIPE)
+                ff = subprocess.Popen(encode_args(rate, args.crf, args.preset, str(tmp)), stdin=subprocess.PIPE)
                 for n in range(total):
                     t = n / float(rate)
                     tick = time.monotonic()
                     pt = pointer_at(args.pointer, t, w, h)
                     if pt:
                         page.mouse.move(*pt)
-                    page.evaluate("([dt, y]) => window.__step(dt, y)", [dt, scroll_at(keys, t)])
+                    stepped = page.evaluate("([dt, y]) => window.__step(dt, y)", [step_ms(n, rate), scroll_at(keys, t)])
+                    if abs(stepped["t"] - t) > 1e-6 and len(drift) < 3:
+                        drift.append(f"frame {n} rendered at {stepped['t']:.6f} s, expected {t:.6f} s")
+                    stalls += [{**s, "frame": n} for s in stepped["stalls"]]
                     png = page.screenshot(type="png", timeout=60000)
                     real_ms.append((time.monotonic() - tick) * 1000)
                     hashes.add(hashlib.sha256(png).hexdigest())
@@ -471,7 +523,7 @@ def record(args: argparse.Namespace) -> int:
         if ff is not None:
             ff.kill()
             ff.wait()
-            out.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
         if isinstance(exc, PlaywrightError):
             raise UsageError(f"browser step failed: {str(exc).splitlines()[0]}") from None
         if isinstance(exc, BrokenPipeError):
@@ -486,13 +538,13 @@ def record(args: argparse.Namespace) -> int:
                     ff.kill()
             ff.wait()
     if ff is None or ff.returncode != 0:
-        out.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
         raise UsageError("ffmpeg failed to encode the clip")
 
-    check = verify_clip(out, rate, total)
-    failures = check["failures"] + capture_failures(
+    check = verify_clip(tmp, rate, total)
+    failures = check["failures"] + [f"virtual clock drift: {d}" for d in drift] + capture_failures(
         distinct_frames=len(hashes), frames=total, page_errors=errors, unseekable=unseekable,
-        allow_static=args.allow_static, allow_page_errors=args.allow_page_errors)
+        allow_static=args.allow_static, allow_page_errors=args.allow_page_errors, stalled_seeks=stalls)
     manifest = {
         "tool": "web_capture.py record (virtual clock)",
         "url": args.url, "browser": browser_version, "renderer": renderer,
@@ -506,10 +558,11 @@ def record(args: argparse.Namespace) -> int:
                               "max": round(max(real_ms), 1)} if real_ms else {},
         "wall_seconds": round(time.monotonic() - started, 1),
         "distinct_frames": len(hashes), "page_errors": sorted(set(errors)), "unseekable_videos": unseekable,
+        "stalled_seeks": stalls[:20],
         "verdict": "fail" if failures else "pass", "failures": failures,
     }
-    out.with_suffix(".json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({k: manifest[k] for k in ("fps", "frames", "output_size", "renderer", "real_ms_per_frame", "distinct_frames", "verdict")}))
+    final = publish(tmp, out, manifest, passed=not failures)
+    print(json.dumps({"clip": str(final), **{k: manifest[k] for k in ("fps", "frames", "output_size", "renderer", "real_ms_per_frame", "distinct_frames", "verdict")}}))
     for f in failures:
         print(f"FAIL {f}")
     return 1 if failures else 0

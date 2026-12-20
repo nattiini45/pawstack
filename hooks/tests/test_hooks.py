@@ -6296,7 +6296,10 @@ class TestMediaQaWebCapture(unittest.TestCase):
 
         self.assertEqual(wc.parse_rate("60"), Fraction(60))
         self.assertEqual(wc.parse_rate("30000/1001"), Fraction(30000, 1001))
-        self.assertEqual(wc.parse_rate("29.97"), Fraction(2997, 100))
+        self.assertEqual(wc.parse_rate("29.97"), Fraction(30000, 1001))
+        self.assertEqual(wc.parse_rate("59.94"), Fraction(60000, 1001))
+        self.assertEqual(wc.parse_rate("23.976"), Fraction(24000, 1001))
+        self.assertEqual(wc.parse_rate("12.5"), Fraction(25, 2))
         for bad in ("0", "-30", "abc", "1/0", "1000"):
             with self.assertRaises(ValueError, msg=bad):
                 wc.parse_rate(bad)
@@ -6315,6 +6318,38 @@ class TestMediaQaWebCapture(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 wc.pointer_at(bad, 0.0, 100, 100)
 
+    def test_first_recorded_frame_is_time_zero(self) -> None:
+        wc = self.load()
+        from fractions import Fraction
+
+        rate = Fraction(10)
+        steps = [wc.step_ms(n, rate) for n in range(4)]
+        self.assertEqual(steps, [0.0, 100.0, 100.0, 100.0])
+        self.assertEqual([sum(steps[: n + 1]) / 1000 for n in range(4)], [n / 10 for n in range(4)])
+
+    def test_publish_keeps_the_previous_clip_when_a_capture_fails(self) -> None:
+        wc = self.load()
+        out = self.tmp / "after.mp4"
+        out.write_bytes(b"good clip")
+        (self.tmp / "after.json").write_text('{"verdict": "pass"}', encoding="utf-8")
+        tmp = wc.partial_path(out)
+        self.assertEqual(tmp.parent, out.parent)
+        self.assertNotEqual(tmp, out)
+        tmp.write_bytes(b"new clip")
+        kept = wc.publish(tmp, out, {"verdict": "fail"}, passed=False)
+        self.assertEqual(out.read_bytes(), b"good clip")
+        self.assertEqual(json.loads((self.tmp / "after.json").read_text(encoding="utf-8"))["verdict"], "pass")
+        self.assertEqual(kept, self.tmp / "after.failed.mp4")
+        self.assertEqual(kept.read_bytes(), b"new clip")
+        self.assertEqual(json.loads((self.tmp / "after.failed.json").read_text(encoding="utf-8"))["verdict"], "fail")
+        self.assertFalse(tmp.exists())
+        tmp = wc.partial_path(out)
+        tmp.write_bytes(b"newer clip")
+        self.assertEqual(wc.publish(tmp, out, {"verdict": "pass"}, passed=True), out)
+        self.assertEqual(out.read_bytes(), b"newer clip")
+        self.assertEqual(json.loads((self.tmp / "after.json").read_text(encoding="utf-8"))["verdict"], "pass")
+        self.assertFalse(tmp.exists())
+
     def test_encoder_args_pin_rate_codec_and_bt709(self) -> None:
         wc = self.load()
         from fractions import Fraction
@@ -6331,6 +6366,9 @@ class TestMediaQaWebCapture(unittest.TestCase):
         wc = self.load()
         ok = wc.capture_failures(distinct_frames=40, frames=40, page_errors=[], unseekable=[], allow_static=False, allow_page_errors=False)
         self.assertEqual(ok, [])
+        stalled = wc.capture_failures(distinct_frames=40, frames=40, page_errors=[], unseekable=[], allow_static=False, allow_page_errors=False,
+                                      stalled_seeks=[{"frame": 3, "src": "clip.mp4", "target": 0.05, "at": 0.0, "why": "timeout"}])
+        self.assertTrue(any("seek" in f and "clip.mp4" in f for f in stalled), stalled)
         static = wc.capture_failures(distinct_frames=1, frames=40, page_errors=[], unseekable=[], allow_static=False, allow_page_errors=False)
         self.assertTrue(any("static" in f for f in static), static)
         self.assertEqual(wc.capture_failures(distinct_frames=1, frames=40, page_errors=[], unseekable=[], allow_static=True, allow_page_errors=False), [])
@@ -6370,6 +6408,17 @@ class TestMediaQaWebCapture(unittest.TestCase):
         r = self.run_tool("verify", str(mp4), "--fps", "30", "--frames", "12")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("frames", r.stdout)
+        ntsc = self.clip("ntsc.mp4", rate="30000/1001")
+        self.assertEqual(self.run_tool("verify", str(ntsc), "--fps", "30").returncode, 1)
+        r = self.run_tool("verify", str(ntsc), "--fps", "29.97", "--frames", "10")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ntsc60 = self.clip("ntsc60.mp4", rate="60000/1001")
+        self.assertEqual(self.run_tool("verify", str(ntsc60), "--fps", "60").returncode, 1)
+        mov = self.tmp / "quicktime.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4), "-c", "copy", "-f", "mov", str(mov)], check=True, capture_output=True, timeout=60)
+        r = self.run_tool("verify", str(mov), "--fps", "30")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("not MP4", r.stdout)
         gif = self.clip("a.gif", fmt="gif")
         r = self.run_tool("verify", str(gif), "--fps", "30")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -6403,6 +6452,10 @@ class TestMediaQaWebCapture(unittest.TestCase):
         r = self.run_tool("compare", str(before), str(after), str(before))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("overwrite", r.stderr)
+        ntsc = self.clip("ntsc.mp4", "testsrc2", rate="30000/1001", frames=10)
+        r = self.run_tool("compare", str(before), str(ntsc), str(self.tmp / "ntsc-ab.mp4"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("frame rate", r.stdout)
         fast = self.clip("fast.mp4", "testsrc2", rate="60", frames=10)
         r = self.run_tool("compare", str(before), str(fast), str(self.tmp / "unfair.mp4"))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -6411,6 +6464,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
     def test_record_without_playwright_or_ffmpeg_exits_2(self) -> None:
         import importlib.util
 
+        self.need_ffmpeg()
         if importlib.util.find_spec("playwright") is not None:
             self.skipTest("playwright installed; this checks the missing-dependency path")
         r = self.run_tool("record", "http://127.0.0.1:9/", str(self.tmp / "o.mp4"))
@@ -6419,10 +6473,67 @@ class TestMediaQaWebCapture(unittest.TestCase):
         r = self.run_tool("record", "http://127.0.0.1:9/", str(self.tmp / "o.mp4"), "--scroll", "bad")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
+    def test_record_without_ffmpeg_on_path_exits_2(self) -> None:
+        empty = self.tmp / "empty-bin"
+        empty.mkdir()
+        r = self.run_tool("record", "http://127.0.0.1:9/", str(self.tmp / "o.mp4"), env={"PATH": str(empty)})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ffmpeg", r.stderr)
+
+    def test_clock_in_a_real_browser(self) -> None:
+        import importlib.util
+
+        if importlib.util.find_spec("playwright") is None or not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("needs playwright and ffmpeg")
+        from playwright.sync_api import Error as PlaywrightError, sync_playwright
+
+        wc = self.load()
+        video = self.clip("v.mp4", frames=150)
+        page_file = self.tmp / "page.html"
+        page_file.write_text(
+            "<!doctype html><video id=v src='v.mp4' muted></video><script>"
+            "window.__seen = []; window.__recordFrame = t => window.__seen.push(t);"
+            "</script>", encoding="utf-8")
+        try:
+            with sync_playwright() as pw:
+                browser = wc.launch(pw, "chromium", os.environ.get("CHROME_PATH", ""))
+                try:
+                    page = browser.new_page()
+                    page.add_init_script(wc.CLOCK)
+                    page.goto(page_file.as_uri())
+                    page.wait_for_function("document.getElementById('v').readyState >= 1")
+                    step = "([dt]) => window.__step(dt, null)"
+                    self.assertEqual(page.evaluate("() => (new Date()).getTime() === Date.now()"), True)
+                    page.evaluate("() => window.__arm()")
+                    times = [page.evaluate(step, [wc.step_ms(n, 10)])["t"] for n in range(3)]
+                    self.assertEqual(times, [0.0, 0.1, 0.2])
+                    self.assertEqual(page.evaluate("window.__seen"), [0.0, 0.1, 0.2])
+                    page.evaluate("() => { const v = document.getElementById('v'); v.currentTime = 1.0; return v.play(); }")
+                    for _ in range(5):
+                        page.evaluate(step, [100])
+                    self.assertAlmostEqual(page.evaluate("document.getElementById('v').currentTime"), 1.5, delta=0.05)
+                    page.evaluate("() => document.getElementById('v').pause()")
+                    for _ in range(30):
+                        page.evaluate(step, [100])
+                    page.evaluate("() => document.getElementById('v').play()")
+                    stalls = []
+                    for _ in range(5):
+                        stalls += page.evaluate(step, [100])["stalls"]
+                    self.assertEqual(stalls, [])
+                    self.assertAlmostEqual(page.evaluate("document.getElementById('v').currentTime"), 2.0, delta=0.05)
+                    page.evaluate("() => { const v = document.getElementById('v'), t = v.currentTime;"
+                                  " Object.defineProperty(v, 'currentTime', { get: () => t, set: () => {}, configurable: true }); }")
+                    stalled = page.evaluate(step, [100])["stalls"]
+                    self.assertEqual([s["why"] for s in stalled], ["timeout"], stalled)
+                finally:
+                    browser.close()
+        except PlaywrightError as exc:
+            self.skipTest(f"no usable browser: {str(exc).splitlines()[0]}")
+
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
         self.assertIn("window.top !== window", clock.split("window.__captureClock = true")[0])
-        for hook in ("performance.now =", "requestAnimationFrame =", "cancelAnimationFrame =", "new Proxy(RealDate", "getAnimations()", "HTMLMediaElement.prototype.play", "__recordFrame", "__arm", "__step"):
+        for hook in ("performance.now =", "requestAnimationFrame =", "cancelAnimationFrame =", "new Proxy(RealDate", "getAnimations()", "HTMLMediaElement.prototype.play", "__recordFrame", "__arm", "__step", "playbackRate", "clearTimeout", "'error'", "stalls"):
             self.assertIn(hook, clock)
 
 
