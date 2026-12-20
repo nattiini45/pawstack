@@ -73,7 +73,7 @@ python3 scripts/lookdev_check.py flicker push/*.png --heatmap r3/push-heat.png -
 `flicker` counts pixels whose brightness steps over `--threshold` and reverses on the next frame, and exits 1 when any grid region reverses more than `--max-pct` of its pixel-steps; it names the worst region and warns on a frame step over four times the median (exposure pop, cascade or LOD switch; `--strict` fails on it). A still camera with fixed seeds should read near 0. The slow push must move in one direction only: a back-and-forth path reverses every moving edge. Shell globs sort by name, so number frames with leading zeros. On a fail, rerun the same clip with one pass off at a time; the pass whose removal clears the region owns the fault. Watch the MP4 at real speed too: `flicker` cannot see smear or stepped updates that never reverse.
 
 ## 7. Reference against render
-Read the reference before measuring: where the light comes from (cast shadows), what is lit and what is in shade, how dark the darkest area is, where the eye lands. Then compare cell by cell at the same aspect ratio:
+Read the reference before measuring: where the light comes from (cast shadows), what is lit and what is in shade, how dark the darkest area is, where the eye lands. Then compare cell by cell at the same aspect ratio (the larger capture is area-averaged down to the smaller one's size first, so resolution alone never reads as lost texture):
 ```
 python3 scripts/lookdev_check.py ref --ref ref/target.png --render r2/wide.png --grid 4x3 --json-out r2/ref.json
 ```

@@ -3587,6 +3587,80 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         self.assertEqual(self.run_tool("sunsky", self.split(200, 90), "--lit", "0,0,0.5,1", "--shade", "1,0,2,1").returncode, 2)
         self.assertEqual(self.run_tool("sunsky", self.split(200, 90), *args, "--min-ev", "3", "--max-ev", "1").returncode, 2)
 
+    def png16(self, name: str, pixel, w: int, h: int) -> str:
+        """16-bit RGB fixture; pixel(x, y) -> (r, g, b) in 0..65535."""
+        import struct
+        import zlib
+
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+        rows = b"".join(b"\x00" + b"".join(struct.pack(">3H", *pixel(x, y)) for x in range(w)) for y in range(h))
+        path = self.tmp / name
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 16, 2, 0, 0, 0))
+                         + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        return str(path)
+
+    def test_flicker_compares_the_unrounded_rate_and_reports_hits(self) -> None:
+        frames = []
+        for k, v in enumerate((40, 200, 40)):
+            frames.append(self.png(f"one{k}.png", lambda x, y, v=v: (v, v, v) if (x, y) == (300, 300) else (90, 90, 90), w=480, h=480))
+        out = self.tmp / "one.json"
+        r = self.run_tool("flicker", *frames, "--grid", "1x1", "--max-pct", "0", "--json-out", str(out))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        worst = json.loads(out.read_text(encoding="utf-8"))["worst_region"]
+        self.assertEqual(worst["hits"], 1)
+        self.assertGreater(worst["flicker_pct"], 0.0)
+
+    def test_flicker_pop_warning_uses_the_true_median_of_an_even_step_count(self) -> None:
+        frames = [self.png(f"pop{k}.png", lambda x, y, v=v: (v, v, v)) for k, v in enumerate((0, 1, 2, 4, 11))]
+        r = self.run_tool("flicker", *frames, "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("step 3 -> 4", r.stderr)
+
+    def test_flicker_keeps_a_rolling_window_not_every_frame(self) -> None:
+        import importlib.util
+        import io
+        import tracemalloc
+        from contextlib import redirect_stdout
+
+        spec = importlib.util.spec_from_file_location("lookdev_check_under_test", self.SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        frames = [self.png(f"roll{k}.png", lambda x, y, k=k: (k * 9 % 256, x % 256, y % 256), w=160, h=160) for k in range(12)]
+
+        def peak(paths) -> int:
+            tracemalloc.start()
+            with redirect_stdout(io.StringIO()):
+                mod.main(["flicker", *paths])
+            used = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            return used
+
+        short, long = peak(frames[:3]), peak(frames)
+        self.assertLess(long, 1.5 * short, f"3 frames peak {short} B, 12 frames peak {long} B")
+
+    def test_ref_judges_local_contrast_at_one_scale_across_resolutions(self) -> None:
+        ramp = self.png("ramp.png", lambda x, y: ((x % 16) * 12, (x % 16) * 12, 60 + (y % 8) * 4))
+        big = self.png("ramp2x.png", lambda x, y: (((x // 2) % 16) * 12, ((x // 2) % 16) * 12, 60 + ((y // 2) % 8) * 4), w=128, h=96)
+        r = self.run_tool("ref", "--ref", ramp, "--render", big, "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_tool("ref", "--ref", big, "--render", ramp, "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_attribute_and_sunsky_read_16_bit_samples_exactly(self) -> None:
+        base = self.png16("base16.png", lambda x, y: (32768, 32768, 32768), 16, 8)
+        off = self.png16("off16.png", lambda x, y: (32769, 32769, 32769), 16, 8)
+        r = self.run_tool("attribute", "--base", base, "--off", f"fog={off}")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        dead = self.run_tool("attribute", "--base", base, "--off", f"fog={base}")
+        self.assertEqual(dead.returncode, 1, dead.stdout + dead.stderr)
+        split = self.png16("split16.png", lambda x, y: (2044, 2044, 2044) if x < 8 else (511, 511, 511), 16, 8)
+        out = self.tmp / "sunsky16.json"
+        r = self.run_tool("sunsky", split, "--lit", "0,0,0.5,1", "--shade", "0.5,0,1,1", "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertAlmostEqual(json.loads(out.read_text(encoding="utf-8"))["lit_over_shade_ev"], 2.0, delta=0.01)
+
 
 class TestZStackNotice(unittest.TestCase):
     """Every skill adapted from z-stack carries the complete MIT notice in every package, Hark's text export included."""

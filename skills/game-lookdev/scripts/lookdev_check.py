@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import statistics
 import struct
 import sys
 import zlib
@@ -486,7 +487,11 @@ def cmd_curve(args) -> int:
 
 # ---------------------------------------------------------------- layer attribution and motion
 
-SRGB_TO_LINEAR = [((v / 255.0) / 12.92) if v <= 10 else (((v / 255.0) + 0.055) / 1.055) ** 2.4 for v in range(256)]
+EXACT_ONE = 65535 * 65535  # read_png_rgb(exact=...) stores channel x alpha on this scale, for 8-bit and 16-bit input
+
+
+def srgb_to_linear(v: float) -> float:
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
 
 
 def parse_box(text: str, w: int, h: int, flag: str):
@@ -561,11 +566,30 @@ def region_stats(w: int, rgb, lum, box) -> dict:
             vals = [lum[y * w + x] for y in range(by, by + step) for x in range(bx, bx + step)]
             m = sum(vals) / len(vals)
             stds.append(math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)))
-    stds.sort()
     p = {f"p{int(q * 100):02d}": percentile(hist, n, q) for q in (0.01, 0.05, 0.95, 0.99)}
     return {"mean_luma_255": round(sum(v * c for v, c in enumerate(hist)) / n, 2), **p,
             "range_p95_p05": p["p95"] - p["p05"], "saturation": round(sat / n, 3),
-            "local_contrast_8x8": round(stds[len(stds) // 2], 2) if stds else 0.0}
+            "local_contrast_8x8": round(statistics.median(stds), 2) if stds else 0.0}
+
+
+def box_resample(w: int, h: int, rgb, tw: int, th: int) -> bytearray:
+    """Area-average RGB8 down to tw x th so two captures are judged at one spatial scale."""
+    out = bytearray(tw * th * 3)
+    for ty in range(th):
+        y0, y1 = ty * h // th, max(ty * h // th + 1, (ty + 1) * h // th)
+        for tx in range(tw):
+            x0, x1 = tx * w // tw, max(tx * w // tw + 1, (tx + 1) * w // tw)
+            acc = [0, 0, 0]
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    k = (y * w + x) * 3
+                    acc[0] += rgb[k]
+                    acc[1] += rgb[k + 1]
+                    acc[2] += rgb[k + 2]
+            area = (y1 - y0) * (x1 - x0)
+            o = (ty * tw + tx) * 3
+            out[o:o + 3] = bytes((c + area // 2) // area for c in acc)
+    return out
 
 
 def mean_abs_rgb(a, b, w: int, box) -> float:
@@ -585,45 +609,57 @@ def cmd_flicker(args) -> int:
     if not 0 <= args.max_pct <= 100:
         raise InputError("--max-pct must be a percentage between 0 and 100")
     cols, rows = parse_grid(args.grid)
-    w, h, frames = load_frames(args.frames)
-    n, t = w * h, args.threshold
-    lums = [luma_plane(rgb, n) for rgb in frames]
-    steps = [round(sum(abs(a[i] - b[i]) for i in range(n)) / n, 3) for a, b in zip(lums, lums[1:])]
-    counts = array("I", bytes(4 * n))
-    for a, b, c in zip(lums, lums[1:], lums[2:]):
-        for i in range(n):
-            d1, d2 = b[i] - a[i], c[i] - b[i]
-            if (d1 > t and d2 < -t) or (d1 < -t and d2 > t):
-                counts[i] += 1
-    triples = len(lums) - 2
+    t, size, window, steps, counts = args.threshold, None, [], [], None
+    for path in args.frames:
+        fw, fh, rgb = read_png_rgb(Path(path))
+        if size is None:
+            size, n = (fw, fh), fw * fh
+            counts = array("I", bytes(4 * n))
+        elif (fw, fh) != size:
+            raise InputError(f"size mismatch: {args.frames[0]} is {size[0]}x{size[1]}, {path} is {fw}x{fh}; capture every frame at one resolution")
+        lum = luma_plane(rgb, n)
+        del rgb
+        if window:
+            prev = window[-1]
+            steps.append(sum(abs(lum[i] - prev[i]) for i in range(n)) / n)
+        window.append(lum)
+        if len(window) == 3:
+            a, b, c = window
+            for i in range(n):
+                d1, d2 = b[i] - a[i], c[i] - b[i]
+                if (d1 > t and d2 < -t) or (d1 < -t and d2 > t):
+                    counts[i] += 1
+            window.pop(0)
+    w, h = size
+    triples = len(args.frames) - 2
     regions = []
     for name, box in grid_boxes(w, h, cols, rows):
         area = (box[2] - box[0]) * (box[3] - box[1])
         hits = sum(counts[i] for i in box_indices(w, box))
         regions.append({"cell": name, "box_px": box, "box_norm": [round(box[0] / w, 4), round(box[1] / h, 4),
-                        round(box[2] / w, 4), round(box[3] / h, 4)], "flicker_pct": round(100.0 * hits / (area * triples), 3)})
+                        round(box[2] / w, 4), round(box[3] / h, 4)], "hits": hits, "flicker_pct": 100.0 * hits / (area * triples)})
     worst = max(regions, key=lambda r: r["flicker_pct"])
-    overall = round(100.0 * sum(counts) / (n * triples), 3)
-    med = sorted(steps)[len(steps) // 2]
-    warnings = [f"step {k} -> {k + 1}: mean change {s}/255 is over 4x the median step ({med}): exposure pop, cascade or LOD switch?"
+    overall = 100.0 * sum(counts) / (n * triples)
+    med = statistics.median(steps)
+    warnings = [f"step {k} -> {k + 1}: mean change {s:.3f}/255 is over 4x the median step ({med:.3f}): exposure pop, cascade or LOD switch?"
                 for k, s in enumerate(steps) if s > max(1.0, 4 * med)]
     failures = []
     if worst["flicker_pct"] > args.max_pct:
-        failures.append(f"{worst['cell']} {worst['box_px']} reverses {worst['flicker_pct']}% of pixel-steps (max {args.max_pct}%): "
-                        "shimmer, aliasing, z-fighting or unseeded noise; toggle passes off one at a time on this clip")
+        failures.append(f"{worst['cell']} {worst['box_px']} reverses {worst['flicker_pct']:.4g}% of pixel-steps ({worst['hits']} reversals, "
+                        f"max {args.max_pct}%): shimmer, aliasing, z-fighting or unseeded noise; toggle passes off one at a time on this clip")
     if args.strict:
         failures.extend(warnings)
     if args.heatmap:
         peak = max(max(counts), 1)
         write_png_grey(Path(args.heatmap), w, h, bytes(v * 255 // peak for v in counts))
     result = {"note": "Reversals are luma steps over the threshold that change sign on the next frame. Watch the clip at real fps too.",
-              "frames": len(lums), "size": [w, h], "threshold_255": t, "overall_flicker_pct": overall,
+              "frames": len(args.frames), "size": [w, h], "threshold_255": t, "overall_flicker_pct": overall,
               "worst_region": worst, "top_regions": sorted(regions, key=lambda r: -r["flicker_pct"])[:5],
-              "mean_abs_step_255": steps, "warnings": warnings, "failures": failures}
+              "mean_abs_step_255": [round(v, 3) for v in steps], "warnings": warnings, "failures": failures}
     write_json(args.json_out, result)
-    print(f"flicker {len(lums)} frames {w}x{h}, threshold {t}/255: {overall:.3f}% reversals overall, "
-          f"worst {worst['cell']} {worst['box_px']} {worst['flicker_pct']:.3f}%")
-    print(f"mean |step| per frame /255: {steps}")
+    print(f"flicker {len(args.frames)} frames {w}x{h}, threshold {t}/255: {overall:.3f}% reversals overall, "
+          f"worst {worst['cell']} {worst['box_px']} {worst['flicker_pct']:.3f}% ({worst['hits']} reversals)")
+    print(f"mean |step| per frame /255: {result['mean_abs_step_255']}")
     for m in warnings:
         print(f"WARN: {m}")
     for m in failures:
@@ -649,8 +685,18 @@ def cmd_attribute(args) -> int:
     base_stats = region_stats(w, base, base_lum, box)
     gap = mean_abs_rgb(base, ref, w, box) if ref is not None else None
     rows, failures = [], []
+    exact_base = None
     for (name, path), off in zip(layers, offs):
         if changed_pixels(base, off, 0) == 0:
+            if exact_base is None:
+                exact_base = array("I")
+                read_png_rgb(Path(args.base), exact_base)
+            exact_off = array("I")
+            read_png_rgb(Path(path), exact_off)
+            dead = exact_off == exact_base
+        else:
+            dead = False
+        if dead:
             failures.append(f"{name}: dead switch, {path} is identical to the base frame; a switch that changes nothing proves nothing")
         off_stats = region_stats(w, off, luma_plane(off, n), box)
         row = {"layer": name, "frame": path, "contribution_255": round(mean_abs_rgb(base, off, w, box), 3),
@@ -686,10 +732,15 @@ def cmd_ref(args) -> int:
     wn, hn, rren = read_png_rgb(Path(args.render))
     if abs(wr / hr - wn / hn) > 0.01 * (wr / hr):
         raise InputError(f"aspect mismatch: ref {wr}x{hr}, render {wn}x{hn}; frame both with the same aspect ratio")
-    lref, lren = luma_plane(rref, wr * hr), luma_plane(rren, wn * hn)
+    cw, ch = min((wr, hr), (wn, hn))
+    if (wr, hr) != (cw, ch):
+        rref = box_resample(wr, hr, rref, cw, ch)
+    if (wn, hn) != (cw, ch):
+        rren = box_resample(wn, hn, rren, cw, ch)
+    lref, lren = luma_plane(rref, cw * ch), luma_plane(rren, cw * ch)
     cells = []
-    for (name, bref), (_, bren) in zip(grid_boxes(wr, hr, cols, rows), grid_boxes(wn, hn, cols, rows)):
-        a, b = region_stats(wr, rref, lref, bref), region_stats(wn, rren, lren, bren)
+    for name, box in grid_boxes(cw, ch, cols, rows):
+        a, b = region_stats(cw, rref, lref, box), region_stats(cw, rren, lren, box)
         flags = []
         dl = b["mean_luma_255"] - a["mean_luma_255"]
         if abs(dl) > args.luma_tol:
@@ -708,13 +759,13 @@ def cmd_ref(args) -> int:
             flags.append(f"flat: 8x8 local contrast {la} -> {lb}")
         elif lb > args.min_local and lb * args.flat_ratio > la:
             flags.append(f"busier: 8x8 local contrast {la} -> {lb} (noise, grain or over-sharpening)")
-        cells.append({"cell": name, "ref_box_px": bref, "render_box_px": bren, "ref": a, "render": b, "flags": flags})
+        cells.append({"cell": name, "box_px": box, "ref": a, "render": b, "flags": flags})
     flagged = [c for c in cells if c["flags"]]
     result = {"note": "Per-cell gaps rank where to look; read both images side by side before acting.",
-              "ref": str(args.ref), "render": str(args.render), "grid": [cols, rows], "cells": cells,
+              "ref": str(args.ref), "render": str(args.render), "compared_at": [cw, ch], "grid": [cols, rows], "cells": cells,
               "flagged": [c["cell"] for c in flagged]}
     write_json(args.json_out, result)
-    print(f"ref {wr}x{hr} vs render {wn}x{hn}, grid {cols}x{rows}: {len(flagged)} of {len(cells)} cells differ beyond tolerance")
+    print(f"ref {wr}x{hr} vs render {wn}x{hn}, compared at {cw}x{ch}, grid {cols}x{rows}: {len(flagged)} of {len(cells)} cells differ beyond tolerance")
     for c in flagged:
         print(f"WARN: {c['cell']}: " + "; ".join(c["flags"]))
     if args.strict and flagged:
@@ -726,7 +777,8 @@ def cmd_ref(args) -> int:
 def cmd_sunsky(args) -> int:
     if not args.min_ev < args.max_ev:
         raise InputError("--min-ev must be below --max-ev")
-    w, h, rgb = read_png_rgb(Path(args.image))
+    exact = array("I")
+    w, h, _ = read_png_rgb(Path(args.image), exact)
 
     def mean_linear(box):
         s = [0.0, 0.0, 0.0]
@@ -734,7 +786,7 @@ def cmd_sunsky(args) -> int:
         for i in box_indices(w, box):
             k = i * 3
             for c in range(3):
-                s[c] += SRGB_TO_LINEAR[rgb[k + c]]
+                s[c] += srgb_to_linear(exact[k + c] / EXACT_ONE)
             n += 1
         return [v / n for v in s]
 
