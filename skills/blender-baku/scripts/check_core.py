@@ -64,12 +64,13 @@ def error_report(kind, message, meta=None):
 
 def _check_keeps_contract(c):
     if not (isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("pass"), bool)
-            and c.get("severity") in ("error", "warning") and isinstance(c.get("skipped"), bool)):
+            and c.get("severity") in ("error", "warning") and isinstance(c.get("skipped"), bool)
+            and isinstance(c.get("detail"), str) and isinstance(c.get("where"), list)):
         return False
     if c["skipped"]:
         return c["pass"] is False and c.get("count") is None
     count, limit = c.get("count"), c.get("limit")
-    if not all(type(v) in (int, float) and math.isfinite(v) for v in (count, limit)):
+    if not all(type(v) is int or (type(v) is float and math.isfinite(v)) for v in (count, limit)):
         return False
     return c["pass"] == (count <= limit)
 
@@ -81,9 +82,11 @@ def exit_code(report):
     passed, failed, warnings, checks = report.get("pass"), report.get("failed"), report.get("warnings"), report.get("checks")
     if report.get("check") not in ("mesh", "roundtrip") or not isinstance(passed, bool) or passed == bool(failed):
         return EXIT_ERROR
-    if not all(isinstance(x, list) for x in (failed, warnings, checks)):
+    if not all(isinstance(x, list) for x in (failed, warnings, checks)) or not checks:
         return EXIT_ERROR
-    if not all(_check_keeps_contract(c) for c in checks):
+    if report.get("error") is not None or not isinstance(report.get("stats"), dict):
+        return EXIT_ERROR
+    if not all(_check_keeps_contract(c) for c in checks) or len({c["id"] for c in checks}) != len(checks):
         return EXIT_ERROR
     if ([c["id"] for c in checks if not c["pass"] and c["severity"] == "error"] != failed
             or [c["id"] for c in checks if not c["pass"] and c["severity"] == "warning"] != warnings):
@@ -536,7 +539,9 @@ def _object_faults(ob, opts):
         overlap, unmeasured = _uv_overlap_pct(uvs) if opts["max_uv_overlap"] < 100 else (0.0, 0)
         out["uv"] = {"zero_area": sum(1 for pts in uvs if abs(_polygon_area2(pts)) < 1e-12),
                      "overlap_pct": overlap, "unmeasured": unmeasured, "non_finite": non_finite}
-        stats["uv_overlap_pct"] = round(out["uv"]["overlap_pct"], 6)
+        measured = opts["max_uv_overlap"] < 100 and not unmeasured
+        stats["uv_overlap_pct"] = round(overlap, 6) if measured else None
+        stats["uv_unmeasured_faces"] = unmeasured
     stats["uv_maps"] = int(ob.get("uv_maps", 1 if ob.get("uvs") else 0))
     if "materials" in ob:
         stats["materials"] = int(ob["materials"])
@@ -684,14 +689,16 @@ def mesh_report(objects, opts, meta=None):
     """Judge plain-data meshes (see module doc) and return the mesh report."""
     if not objects:
         raise ValueError("no mesh objects to check")
-    broken = []
+    broken, finite = [], []
     for ob in objects:
         bad = sum(1 for v in ob["verts"] for x in v if not math.isfinite(float(x)))
         bad += sum(1 for x in ob.get("transform") or [] if not math.isfinite(float(x)))
         if bad:
             broken.append(f"{ob['name']}: {bad} non-finite values")
+        else:
+            finite.append(ob)
     gate = item("finite_geometry", len(broken), detail="objects with non-finite vertices or transforms (not analysed further)", where=broken)
-    objects = [ob for ob in objects if not any(b.startswith(ob["name"] + ":") for b in broken)]
+    objects = finite
     data = [_object_faults(ob, opts) for ob in objects]
     names = [ob["name"] for ob in objects]
     items = [gate]

@@ -5305,6 +5305,51 @@ class TestBlenderAssetChecks(unittest.TestCase):
         self.assertIn("65536 sample cells", check["detail"])
         self.assertIn("Strip: 1", check["detail"])
 
+    # review round 6 regressions ------------------------------------------------------
+    def test_reports_need_unique_checks_and_no_error_text(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("a", 0), core.item("b", 0)])
+        self.assertEqual(core.exit_code(good), 0)
+        a, b = good["checks"]
+        for broken in ({**good, "checks": [], "failed": []}, {**good, "checks": [a, {**b, "id": "a"}]},
+                       {**good, "error": "boom"}, {**good, "stats": []}, {**good, "checks": [a, {**b, "where": "x"}]},
+                       {**good, "checks": [a, {**b, "detail": None}]}):
+            self.assertEqual(core.exit_code(broken), 2, broken)
+
+    def test_huge_integer_counts_get_a_verdict_not_a_traceback(self) -> None:
+        core = self.core()
+        report = core.build_report("mesh", [core.item("a", 10 ** 400, limit=10 ** 401)])
+        self.assertEqual(core.exit_code(report), 0)
+        report = core.build_report("mesh", [core.item("a", 10 ** 401, limit=10 ** 400)])
+        self.assertEqual(core.exit_code(report), 1)
+        self.assertEqual(core.exit_code({**report, "checks": [{**report["checks"][0], "pass": True}], "failed": [],
+                                         "pass": True, "exit_code": 0}), 2)
+
+    def test_uv_overlap_stat_is_null_when_not_measured(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]
+        stacked = [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]], [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]]]
+        ob = {"name": "Stack", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": stacked,
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        off = self.mesh_report([ob], max_uv_overlap=100.0)["stats"]["objects"]["Stack"]
+        self.assertIsNone(off["uv_overlap_pct"], off)
+        huge = dict(ob, uvs=[stacked[0], [[0.0, 0.0], [3.0, 0.0], [0.0, 3.0]]])
+        stats = self.mesh_report([huge])["stats"]["objects"]["Stack"]
+        self.assertIsNone(stats["uv_overlap_pct"], stats)
+        self.assertEqual(stats["uv_unmeasured_faces"], 1)
+        measured = self.mesh_report([ob])["stats"]["objects"]["Stack"]
+        self.assertEqual((measured["uv_overlap_pct"], measured["uv_unmeasured_faces"]), (100.0, 0))
+
+    def test_a_broken_object_does_not_hide_one_sharing_its_name_prefix(self) -> None:
+        tri = {"verts": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "faces": [[0, 1, 2]],
+               "scale": [1.0, 1.0, 1.0], "skinned": False}
+        body = dict(tri, name="Body")
+        lod = dict(tri, name="Body:LOD", verts=[[float("nan"), 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                   uvs=[[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]])
+        report = self.mesh_report([body, lod])
+        self.assertIn("Body", report["stats"]["objects"])
+        self.assertNotIn("Body:LOD", report["stats"]["objects"])
+        self.assertIn("uv_missing", report["failed"])
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"
@@ -5326,7 +5371,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
         "    open(report, 'w').write(json.dumps(dict(base, check='roundtrip', ok=False, error='boom', exit_code=2)))\n"
         "    sys.exit(2)\n"
         "failing = mode in ('fail', 'liar')\n"
-        "body = dict(base, **{'pass': not failing, 'checks': [bad] if failing else [], 'failed': ['uv_missing'] if mode == 'fail' else [],\n"
+        "body = dict(base, **{'pass': not failing, 'checks': [bad] if failing else [dict(bad, count=0, **{'pass': True})], 'failed': ['uv_missing'] if mode == 'fail' else [],\n"
         "                     'exit_code': 1 if mode == 'fail' else 0})\n"
         "if mode == 'badcode':\n"
         "    body['exit_code'] = 1\n"

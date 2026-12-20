@@ -24,7 +24,7 @@ Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>`
 |---|---|
 | 0 | every error-severity check passed (warnings may be listed) |
 | 1 | at least one check failed or was skipped |
-| 2 | no verdict: bad arguments, Blender missing, crash, timeout, exporter missing, or a report that is absent, is for the other check, or breaks the schema (its `failed` list, `pass` and `exit_code` must agree with `checks` and with Blender's exit code) |
+| 2 | no verdict: bad arguments, Blender missing, crash, timeout, exporter missing, or a report that is absent, is for the other check, or breaks the schema (it needs at least one check, unique check ids, `error` null, and each check's `pass` must follow from its `count` and `limit`; `failed`, `warnings`, `pass` and `exit_code` must agree with `checks` and with Blender's exit code) |
 
 The report is JSON with `"schema": "pawstack-blender-check/1"`: `check` (`mesh` or `roundtrip`), `ok` (false only with exit 2, then `error` says why and `log_tail` holds Blender's last lines), `pass`, `exit_code`, `failed` and `warnings` (check ids), `checks` (one entry per check: `id`, `pass`, `severity`, `count`, `limit`, `detail`, `where`, `skipped`), `stats`, `blender` (version) and `command`. `run_check.py` exits 2 when Blender's own exit code disagrees with the report. Quote `failed`, `warnings` and the exit code; never summarise a report you did not read.
 
@@ -54,7 +54,7 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 
 Triangle checks (`zero_area_faces`, `z_fighting`, `floating_parts`, enclosure) use Blender's own triangulation of each face (`loop_triangles`), so a concave n-gon keeps its notch. `uv_overlap` compares the unrounded percentage against the limit; only `stats` and `where` round it.
 
-`stats` holds per-object and total verts, edges, faces, tris, n-gons, islands, UV maps, UV overlap, materials and dimensions. Above `--max-tris` (100000) `z_fighting` and `floating_parts` are skipped and fail; raise it or pass fewer `--objects`.
+`stats` holds per-object and total verts, edges, faces, tris, n-gons, islands, UV maps, UV overlap (null when `--max-uv-overlap 100` turns it off or `uv_unmeasured_faces` is above 0), materials and dimensions. Above `--max-tris` (100000) `z_fighting` and `floating_parts` are skipped and fail; raise it or pass fewer `--objects`.
 
 ## Round trip (`roundtrip_check.py`)
 
