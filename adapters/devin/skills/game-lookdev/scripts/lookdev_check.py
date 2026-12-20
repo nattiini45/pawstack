@@ -518,11 +518,19 @@ def parse_grid(text: str):
     return cols, rows
 
 
-def grid_boxes(w: int, h: int, cols: int, rows: int):
-    for r in range(rows):
-        for c in range(cols):
-            yield f"r{r}c{c}", [c * w // cols, r * h // rows, max(c * w // cols + 1, (c + 1) * w // cols),
-                                max(r * h // rows + 1, (r + 1) * h // rows)]
+def grid_boxes(w: int, h: int, cols: int, rows: int) -> list:
+    if cols > w or rows > h:
+        raise InputError(f"--grid {cols}x{rows} needs at least one pixel per cell; this {w}x{h} image allows at most {min(cols, w)}x{min(rows, h)}")
+    return [(f"r{r}c{c}", [c * w // cols, r * h // rows, (c + 1) * w // cols, (r + 1) * h // rows])
+            for r in range(rows) for c in range(cols)]
+
+
+def window_starts(lo: int, hi: int, step: int) -> list:
+    """Window starts tiling [lo, hi) with one extra edge-aligned window when a remainder is left."""
+    starts = list(range(lo, hi - step + 1, step))
+    if starts and starts[-1] + step < hi:
+        starts.append(hi - step)
+    return starts
 
 
 def box_indices(w: int, box):
@@ -566,8 +574,8 @@ def region_stats(w: int, rgb, lum, box) -> dict:
     x0, y0, x1, y1 = box
     step = 8 if min(x1 - x0, y1 - y0) >= 8 else max(1, min(x1 - x0, y1 - y0))
     stds = []
-    for by in range(y0, y1 - step + 1, step):
-        for bx in range(x0, x1 - step + 1, step):
+    for by in window_starts(y0, y1, step):
+        for bx in window_starts(x0, x1, step):
             vals = [lum[y * w + x] for y in range(by, by + step) for x in range(bx, bx + step)]
             m = sum(vals) / len(vals)
             stds.append(math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)))
@@ -696,10 +704,17 @@ def cmd_attribute(args) -> int:
         rows.sort(key=lambda r: -r["gap_closed_pct"])
     else:
         rows.sort(key=lambda r: r["gap_to_ref_when_off_255"])
+    notes = []
+    if gap is None:
+        notes.append("without --ref the order only says what to inspect first, not which layer is wrong")
+    elif gap == 0:
+        notes.append("nothing to fix in this region; stop here")
+    elif all(r["gap_closed_pct"] <= 0 for r in rows):
+        notes.append("no switch-off closes any of the gap: the fault is in a layer not switched here or in how layers interact")
     rows = [shown(r) for r in rows]
     result = {"note": "Ranks layers by what switching each one off does to this region; confirm by opening the frames.",
               "base": str(args.base), "ref": str(args.ref) if args.ref else None, "size": [w, h], "region_px": box,
-              "gap_to_ref_255": round(gap, 3) if gap is not None else None, "ranking": rows, "failures": failures}
+              "gap_to_ref_255": round(gap, 3) if gap is not None else None, "ranking": rows, "notes": notes, "failures": failures}
     write_json(args.json_out, result)
     if gap is None:
         head = ", no --ref: ranked by contribution"
@@ -715,6 +730,8 @@ def cmd_attribute(args) -> int:
             closed = f"closes {r['gap_closed_pct']:6.1f}% of the gap, " if gap else f"off gap {r['gap_to_ref_when_off_255']:.2f}/255, "
         print(f"{k:2d}. {r['layer']:<14} {closed}contribution {r['contribution_255']:.2f}/255, "
               f"adds luma {r['luma_added_255']:+.1f}, black floor {r['black_floor_added_255']:+d}, saturation {r['saturation_added']:+.3f}")
+    for m in notes:
+        print(f"NOTE: {m}")
     for m in failures:
         print(f"FAIL: {m}", file=sys.stderr)
     return 1 if failures else 0

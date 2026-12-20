@@ -3677,13 +3677,38 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         r = self.run_tool("ref", "--ref", stripes, "--render", flat, "--strict")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("flat: 8x8 local contrast", r.stdout)
-        complementary = self.png("mg.png", lambda x, y: (230, 90, 230) if x % 2 else (90, 150, 90))
+        complementary = self.png("mg.png", lambda x, y: (201, 103, 201) if x % 2 else (61, 159, 61))  # averages to the grey
         grey = self.png("grey.png", lambda x, y: (131, 131, 131))
         out = self.tmp / "mg.json"
         r = self.run_tool("ref", "--ref", complementary, "--render", grey, "--strict", "--json-out", str(out))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         flags = {f for c in json.loads(out.read_text(encoding="utf-8"))["cells"] for f in c["flags"]}
         self.assertTrue(flags and all("desaturated" in f for f in flags), flags)
+
+    def test_ref_samples_local_contrast_up_to_the_cell_edges(self) -> None:
+        ref = self.png("edge15.png", lambda x, y: (130, 130, 130) if x < 8 and y < 8 else ((122,) * 3 if (x + y) % 2 else (138,) * 3), w=15, h=15)
+        flat = self.png("flat15.png", lambda x, y: (130, 130, 130), w=15, h=15)
+        r = self.run_tool("ref", "--ref", ref, "--render", flat, "--grid", "1x1", "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("flat: 8x8 local contrast", r.stdout)
+
+    def test_grids_larger_than_the_image_are_refused(self) -> None:
+        tiny = self.png("tiny.png", lambda x, y: (10, 20, 30), w=2, h=2)
+        r = self.run_tool("ref", "--ref", tiny, "--render", tiny)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--grid 4x3", r.stderr)
+        r = self.run_tool("flicker", tiny, tiny, tiny)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--grid 8x6", r.stderr)
+        self.assertEqual(self.run_tool("ref", "--ref", tiny, "--render", tiny, "--grid", "2x2").returncode, 0)
+
+    def test_attribute_says_when_no_switch_closes_the_gap(self) -> None:
+        base = self.png("b.png", lambda x, y: (100, 100, 100))
+        ref = self.png("r.png", lambda x, y: (120, 120, 120))
+        worse = self.png("w.png", lambda x, y: (80, 80, 80))
+        r = self.run_tool("attribute", "--base", base, "--off", f"ao={worse}", "--ref", ref)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no switch-off closes any of the gap", r.stdout)
 
     def test_attribute_reports_a_region_that_already_matches(self) -> None:
         base = self.png("same.png", lambda x, y: (90, 90, 90))

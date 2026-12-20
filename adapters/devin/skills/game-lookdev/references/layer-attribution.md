@@ -39,7 +39,7 @@ Capture every view from the same build, camera bookmark, seed, time and resoluti
 python3 scripts/lookdev_check.py attribute --base shots/final.png --off fog=shots/no-fog.png \
   --off ao=shots/no-ao.png --off post=shots/no-post.png --ref ref/target.png --region 0.1,0.5,0.4,0.9 --json-out r3/attr.json
 ```
-   With `--ref` the ranking is how much of the gap to the reference each switch-off closes (negative means that layer helps). Without it, the ranking is how much each layer changes the region. Exit 1 names a dead switch: a switch-off frame identical to the base proves nothing.
+   With `--ref` the ranking is how much of the gap to the reference each switch-off closes (negative means that layer helps); tune a layer only when switching it off closes a positive share. If the region already matches, stop. If no switch closes any of the gap, the fault sits in a layer you did not switch or in how layers interact: switch more. Without `--ref`, the ranking is how much each layer changes the region and only orders what to inspect first. Exit 1 names a dead switch: a switch-off frame identical to the base proves nothing.
 4. Open the top-ranked pair, fix that layer, re-capture, rerun. Two tuning passes that do not narrow the gap mean a missing mechanism, not wrong numbers.
 5. Prove the switch restores the baseline: `compare --expect-identical`.
 
