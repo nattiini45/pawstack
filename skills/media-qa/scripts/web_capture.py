@@ -165,12 +165,19 @@ CLOCK = r"""
       const t = Math.min(position(v) + FRAME_BIAS, v.duration - 0.001);
       if (Math.abs(native(v) - t) > 0.0002) pending.push(settle(v, t, true));
     }
-    for (const v of touched) {
-      if (v.__playing || v.__dead) continue;
-      pending.push(scrubbed(v));
+    const out = [];
+    const deadline = realNow() + 5000;
+    for (;;) {
+      for (const v of touched) if (!v.__playing && !v.__dead) pending.push(scrubbed(v));
+      touched.clear();
+      if (!pending.length) return out;
+      out.push(...(await Promise.all(pending.splice(0))).filter(Boolean));
+      if (realNow() > deadline) {
+        for (const v of touched) if (!v.__playing && !v.__dead) out.push(stall(v, v.__target, 'chain'));
+        touched.clear();
+        return out;
+      }
     }
-    touched.clear();
-    return (await Promise.all(pending)).filter(Boolean);
   };
   const broken = () => {
     const out = [];
@@ -189,7 +196,7 @@ CLOCK = r"""
     adopt();
     if (y !== null) {
       const before = window.scrollY;
-      window.scrollTo(0, y);
+      window.scrollTo({ top: y, left: 0, behavior: 'instant' });
       if (window.scrollY !== before) await new Promise(resolve => { nativeFrame(resolve); setTimeout(resolve, 500); });
     }
     if (rec0 !== null && typeof window.__recordFrame === 'function') {

@@ -6718,13 +6718,60 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertAlmostEqual(page.evaluate(self.NATIVE), 2.0, delta=0.002)
 
     def test_a_scroll_listener_frame_lands_on_the_same_step(self) -> None:
-        wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video><script>"
-                                     "window.__drawn = -1; addEventListener('scroll', () => requestAnimationFrame(() => { window.__drawn = scrollY; }));</script>")
+        self.scroll_listener_case("")
+
+    def test_a_scroll_listener_frame_lands_on_the_same_step_with_css_smooth_scrolling(self) -> None:
+        self.scroll_listener_case("html{scroll-behavior:smooth}")
+
+    def scroll_listener_case(self, smooth: str) -> None:
+        if True:
+            wc, page = self.browser_page(f"<style>{smooth}</style><body style='height:5000px'><video id=v src='v.mp4' muted></video><script>"
+                                         "window.__drawn = -1; addEventListener('scroll', () => requestAnimationFrame(() => { window.__drawn = scrollY; }));</script>")
+            page.evaluate("() => window.__arm()")
+            for n, y in enumerate((0, 400, 900)):
+                page.evaluate("([dt, y]) => window.__step(dt, y)", [wc.step_ms(n, 10), y])
+                if y:
+                    self.assertEqual(page.evaluate("window.__drawn"), y, (smooth, n))
+
+    def test_a_scrub_chained_from_another_videos_seeked_is_waited_for(self) -> None:
+        self.chained_scrub_case("v.mp4", broken=False)
+
+    def test_a_broken_scrub_chained_on_the_last_frame_is_reported(self) -> None:
+        self.chained_scrub_case("missing.mp4", broken=True)
+
+    def chained_scrub_case(self, src: str, broken: bool) -> None:
+        if True:
+            wc, page = self.browser_page(f"<video id=v src='v.mp4' muted></video><video id=b src='{src}' muted></video><script>"
+                                         "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                         "a.addEventListener('seeked', () => { if (window.__chain) b.currentTime = 3; });"
+                                         "window.__recordFrame = t => { if (Math.abs(t - 0.2) < 1e-9) requestAnimationFrame(() => { window.__chain = true; a.currentTime = 1; }); };</script>")
+            page.evaluate("() => window.__arm()")
+            stalls = []
+            for n in range(3):
+                stalls += page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"]
+            if broken:
+                self.assertEqual([s["src"].rsplit("/", 1)[-1] for s in stalls], ["missing.mp4"], stalls)
+                return
+            self.assertEqual(stalls, [])
+            state = page.evaluate("() => { const b = document.getElementById('b'); return [b.readyState, b.seeking, b.currentTime]; }")
+            self.assertGreaterEqual(state[0], 2, state)
+            self.assertFalse(state[1], state)
+            self.assertAlmostEqual(state[2], 3.0, delta=0.002)
+
+    def test_an_endless_scrub_chain_stops_with_a_stall(self) -> None:
+        import time as _time
+
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=b src='v.mp4' muted></video><script>"
+                                     "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                     "a.addEventListener('seeked', () => { b.currentTime = 1 + Math.random(); });"
+                                     "b.addEventListener('seeked', () => { a.currentTime = 1 + Math.random(); });"
+                                     "window.__recordFrame = () => { a.currentTime = 2; };</script>")
+        page.wait_for_function("document.getElementById('b').readyState >= 2")
         page.evaluate("() => window.__arm()")
-        for n, y in enumerate((0, 400, 900)):
-            page.evaluate("([dt, y]) => window.__step(dt, y)", [wc.step_ms(n, 10), y])
-            if y:
-                self.assertEqual(page.evaluate("window.__drawn"), y, n)
+        started = _time.monotonic()
+        stalls = page.evaluate(self.STEP, [0])["stalls"]
+        self.assertIn("chain", [s["why"] for s in stalls], stalls)
+        self.assertLess(_time.monotonic() - started, 15)
 
     def test_rate_change_keeps_the_time_already_played(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
