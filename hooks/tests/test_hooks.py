@@ -6697,6 +6697,35 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(len(stalls), 1, stalls)
         self.assertTrue(stalls[0]["src"].endswith("missing.mp4"), stalls)
 
+    def test_a_paused_scrub_in_pre_roll_is_still_validated(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        page.evaluate("() => { const v = document.createElement('video'); v.id = 'gone'; v.src = 'missing.mp4';"
+                      " document.body.append(v); v.currentTime = 1; }")
+        stalls = page.evaluate(self.STEP, [10])["stalls"]
+        page.evaluate("() => window.__arm()")
+        for n in range(3):
+            stalls += page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"]
+        self.assertEqual([s["src"].rsplit("/", 1)[-1] for s in stalls], ["missing.mp4"], stalls)
+
+    def test_an_explicit_pause_holds_an_autoplay_video(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted autoplay></video>")
+        page.evaluate("() => { const v = document.getElementById('v'); v.pause(); v.currentTime = 2; }")
+        page.evaluate("() => window.__arm()")
+        for n in range(5):
+            self.assertEqual(page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"], [])
+        self.assertEqual(page.evaluate("document.getElementById('v').paused"), True)
+        self.assertAlmostEqual(page.evaluate(self.NOW), 2.0, delta=0.002)
+        self.assertAlmostEqual(page.evaluate(self.NATIVE), 2.0, delta=0.002)
+
+    def test_a_scroll_listener_frame_lands_on_the_same_step(self) -> None:
+        wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video><script>"
+                                     "window.__drawn = -1; addEventListener('scroll', () => requestAnimationFrame(() => { window.__drawn = scrollY; }));</script>")
+        page.evaluate("() => window.__arm()")
+        for n, y in enumerate((0, 400, 900)):
+            page.evaluate("([dt, y]) => window.__step(dt, y)", [wc.step_ms(n, 10), y])
+            if y:
+                self.assertEqual(page.evaluate("window.__drawn"), y, n)
+
     def test_rate_change_keeps_the_time_already_played(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
                                      "window.__recordFrame = t => { if (Math.abs(t - 0.5) < 1e-9) document.getElementById('v').playbackRate = 2; };</script>")

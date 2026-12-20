@@ -61,6 +61,7 @@ CLOCK = r"""
 
   const queue = new Map();
   let nextId = 1;
+  const nativeFrame = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = cb => { const id = nextId++; queue.set(id, cb); return id; };
   window.cancelAnimationFrame = id => { queue.delete(id); };
 
@@ -106,6 +107,7 @@ CLOCK = r"""
     return Promise.resolve();
   };
   proto.pause = function () {
+    vids.add(this);
     if (this.__playing) {
       const pos = position(this);
       this.__playing = false;
@@ -165,7 +167,7 @@ CLOCK = r"""
     }
     for (const v of touched) {
       if (v.__playing || v.__dead) continue;
-      if (rec0 !== null || v.seeking) pending.push(scrubbed(v));
+      pending.push(scrubbed(v));
     }
     touched.clear();
     return (await Promise.all(pending)).filter(Boolean);
@@ -185,7 +187,11 @@ CLOCK = r"""
     const stalls = await sync();
     vt += dtMs;
     adopt();
-    if (y !== null) window.scrollTo(0, y);
+    if (y !== null) {
+      const before = window.scrollY;
+      window.scrollTo(0, y);
+      if (window.scrollY !== before) await new Promise(resolve => { nativeFrame(resolve); setTimeout(resolve, 500); });
+    }
     if (rec0 !== null && typeof window.__recordFrame === 'function') {
       try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
     }
