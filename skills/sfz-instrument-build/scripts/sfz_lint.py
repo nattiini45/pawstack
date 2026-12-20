@@ -178,6 +178,8 @@ def lint(sfz: Path, keys: tuple[int, int] | None) -> dict:
             except ValueError:
                 errors.append(f"{where}: loop points must be integers")
                 s, e = 0, None
+            if s < 0 or (e is not None and e < 0):
+                errors.append(f"{where}: loop point before the sample start (negative)")
             if e is not None and e <= s:
                 errors.append(f"{where}: loop_end {e} is not after loop_start {s}")
             if frames is not None and ((e is not None and e >= frames) or s >= frames):

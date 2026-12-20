@@ -4808,6 +4808,7 @@ class TestAudioDevSkills(unittest.TestCase):
             "range": ("<region> sample=samples/c4_rr2.wav lokey=70 hikey=60\n", "outside 0-127 or reversed"),
             "rr-gap": ("<region> sample=samples/c4_rr2.wav key=60 seq_length=3 seq_position=1\n", "lacks seq_position"),
             "loop": ("<region> sample=samples/c4_rr2.wav key=60 loop_mode=loop_continuous loop_start=10 loop_end=9000\n", "beyond the sample"),
+            "loop-negative": ("<region> sample=samples/c4_rr2.wav key=60 loop_mode=loop_continuous loop_start=-5 loop_end=100\n", "before the sample start"),
             "overlap": ("<region> sample=samples/c4_rr2.wav key=60 lovel=1 hivel=100\n<region> sample=samples/c4 soft.wav key=60 lovel=90 hivel=127\n",
                         "nothing to tell them apart"),
         }
@@ -4849,6 +4850,8 @@ class TestAudioDevSkills(unittest.TestCase):
         r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(skel))
         self.assertEqual(r.returncode, 1)
         self.assertIn("run.seed is empty", r.stdout)
+        row = [l for l in r.stdout.splitlines() if l.startswith("| TODO")][0]
+        self.assertEqual(row.replace("\\|", "").count("|"), 11, row)
         good = self._manifest()
         r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(good))
         self.assertEqual(r.returncode, 0, r.stdout)
@@ -4942,3 +4945,51 @@ class TestAudioDevSkills(unittest.TestCase):
         r = self.run_tool(*h, "measure", "blocksize", str(stim), str(bad))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("RESULT: FAIL", r.stdout)
+
+    def _harness_or_numpy_note(self) -> bool:
+        if __import__("importlib").util.find_spec("numpy") is None:
+            print("NOTE: NumPy not installed; dsp_harness.py mismatch gates were not exercised", file=sys.stderr)
+            return False
+        return True
+
+    def test_dsp_harness_fails_every_mismatch_dimension(self) -> None:
+        if not self._harness_or_numpy_note():
+            return
+        import math
+        import random
+
+        h = ("dsp-verify", "dsp_harness.py")
+        rnd = random.Random(1)
+        x = [0.5 * rnd.uniform(-1, 1) for _ in range(9600)]
+        ref = self.tmp / "ref.wav"
+        _write_wav(ref, [x])
+        cases = {
+            "truncated": (["measure", "blocksize"], [x[:-480]], 48000),
+            "rate": (["measure", "blocksize"], [x], 44100),
+            "null-channels": (["measure", "null"], [x, x], 48000),
+            "blocksize-channels": (["measure", "blocksize"], [x, x], 48000),
+        }
+        for name, (cmd, chans, rate) in cases.items():
+            f = self.tmp / f"{name}.wav"
+            _write_wav(f, chans, rate=rate)
+            with self.subTest(name):
+                r = self.run_tool(*h, *cmd, str(ref), str(f))
+                self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}{r.stderr}")
+                self.assertIn("RESULT: FAIL", r.stdout, name)
+        stim = self.tmp / "noise.wav"
+        self.assertEqual(self.run_tool(*h, "gen", "noise", str(stim), "--seconds", "1").returncode, 0)
+        silent = self.tmp / "silent.wav"
+        _write_wav(silent, [[0.0] * 48000])
+        r = self.run_tool(*h, "measure", "response", str(stim), str(stim), "--flat", "0.5")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with self.subTest("silent-flat"):
+            r = self.run_tool(*h, "measure", "response", str(stim), str(silent), "--flat", "0.5")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("RESULT: FAIL", r.stdout)
+        with self.subTest("max-block-0"):
+            try:
+                r = subprocess.run([sys.executable, "-B", str(self.SKILLS / "dsp-verify" / "scripts" / "dsp_harness.py"), "gen", "blocks",
+                                    "--frames", "100", "--max-block", "0"], capture_output=True, text=True, timeout=20, cwd=str(self.tmp))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            except subprocess.TimeoutExpired:
+                self.fail("gen blocks --max-block 0 hung")

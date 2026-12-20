@@ -1,6 +1,6 @@
 # Licence notice
 
-Parts of this skill (marked "Adapted from audio-dsp-skills" in each file) are adapted from audio-dsp-skills, github.com/cwalo/audio-dsp-skills at commit f9adc736a3ccdcec386bb64256bd081f1bbc2c95, folder skills/audio-dsp, used under the MIT License below.
+Parts of this skill (marked "Adapted from audio-dsp-skills" in each file) are adapted from audio-dsp-skills, github.com/cwalo/audio-dsp-skills at commit f9adc736a3ccdcec386bb64256bd081f1bbc2c95, folder skills/audio-dsp, used under the MIT License below. `scripts/dsp_harness.py` is modified: explicit UTF-8 encodings on four `open()` calls; `null` and `blocksize` fail on channel-count, length and sample-rate mismatches; `--flat` fails on silent or incoherent output; `gen blocks` rejects `--max-block` below 1.
 
 ```
 MIT License

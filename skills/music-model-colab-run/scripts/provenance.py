@@ -141,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         for m in a.manifests:
             errors, row = check(Path(m))
             failed += bool(errors)
-            print("| " + " | ".join(str(row[k]) for k in row) + f" | {'FAIL' if errors else 'ok'} |")
+            print("| " + " | ".join(str(row[k]).replace("|", "\\|") for k in row) + f" | {'FAIL' if errors else 'ok'} |")
             problems += [f"{m}: {e}" for e in errors]
         for line in problems:
             print(f"ERROR: {line}")

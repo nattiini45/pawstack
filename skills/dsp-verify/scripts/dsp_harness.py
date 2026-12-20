@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py (unchanged apart from this line and explicit UTF-8 encodings on its four text-mode open() calls). Licence notice: NOTICE.md in this skill's folder.
+# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
 """dsp_harness.py - adversarial stimuli and black-box measurements for audio DSP.
 
   1. gen <kind> stim.wav [...]      write a stimulus (float32 WAV, raw .f32 or .npy) plus stim.wav.json (its params)
@@ -406,6 +406,8 @@ PRIMES = [1, 2, 3, 5, 7, 11, 13, 17, 23, 31, 37, 61, 113, 127, 257, 509]
 
 def cmd_gen_blocks(a) -> int:
     rng = np.random.default_rng(a.seed)
+    if a.max_block < 1 or a.frames < 0:
+        raise ValueError("--max-block must be >= 1 and --frames >= 0")
     choices = sorted(set([p for p in PRIMES if p <= a.max_block] + [a.max_block]))
     sizes, total = [], 0
     while total < a.frames:
@@ -786,7 +788,7 @@ def xcorr_lag(a: np.ndarray, b: np.ndarray, max_lag: int):
 def null_core(ref, b, sr, expect_lag, max_lag, thr, rep: Report, blocks=None):
     nch = min(ref.shape[1], b.shape[1])
     if ref.shape[1] != b.shape[1]:
-        rep.warn(f"channel count differs ({ref.shape[1]} vs {b.shape[1]}); comparing first {nch}")
+        rep.fail(f"channel count differs ({ref.shape[1]} vs {b.shape[1]}); a missing or extra channel is not a null")
     for c in range(nch):
         ra, rb = ref[:, c], b[:, c]
         lag, frac, sign = xcorr_lag(ra, rb, max_lag)
@@ -837,14 +839,17 @@ def measure_null(a) -> int:
 
 def measure_blocksize(a) -> int:
     ref, sr, _ = load_for_measure(a.ref, a, {})
-    b, _, _ = load_for_measure(a.file, a, {})
+    b, sr2, _ = load_for_measure(a.file, a, {})
     rep = Report()
+    if sr != sr2:
+        rep.fail(f"sample rates differ: {sr} vs {sr2}")
+        return rep.finish()
     blocks = None
     if a.blocks:
         with open(a.blocks, encoding="utf-8") as f:
             blocks = json.load(f)
     if len(ref) != len(b):
-        rep.warn(f"lengths differ ({len(ref)} vs {len(b)}); comparing the overlap")
+        rep.fail(f"lengths differ ({len(ref)} vs {len(b)} frames); both renders must cover the same frames")
     if check_finite(ref, rep) and check_finite(b, rep):
         print(f"gate: one-block render vs chunked render identical within {a.threshold:.1f} dBFS at lag 0")
         null_core(ref, b, sr, 0, 64, a.threshold, rep, blocks)
@@ -909,6 +914,12 @@ def measure_response(a) -> int:
         lag, _, _ = xcorr_lag(ref[:, 0], y[:, 0], a.max_lag)
         r0, y0 = (ref[:len(ref) - lag, 0], y[lag:, 0]) if lag >= 0 else (ref[-lag:, 0], y[:len(y) + lag, 0])
         db, coh = transfer_db(r0, y0, n)
+        band = (freqs >= 50) & (freqs <= min(20000, 0.45 * sr))
+        silent = not np.any(np.abs(y0) > 10 ** (-120 / 20))
+        if a.flat is not None and (silent or not np.all(np.isfinite(coh[band])) or coh[band].min() < 0.5):
+            rep.fail(f"{name}: no measurable response ({'silent output' if silent else 'coherence below 0.5'}); "
+                     f"a flat curve from it would be meaningless")
+            continue
         if a.norm:
             db = db - np.interp(a.norm, freqs, db)
         curves.append((name, db))
