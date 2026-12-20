@@ -207,6 +207,26 @@ class ExternalPackSourceTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(paw_budgets.main(["--sources", str(sources_file), "--sources-cache", str(self.cache)]), 0)
 
+    def test_nested_frontmatter_mapping_after_comment_lines(self) -> None:
+        for lead in ("  # host settings\n", "\n  # host settings\n\n", "# column-zero note\n"):
+            raw = f"---\nname: x\nmetadata:\n{lead}  host:\n    tags: [a]\nlicense: MIT\n---\nbody\n"
+            with self.subTest(lead=lead):
+                fields, order, _ = paw_build.parse_frontmatter(raw, "t")
+                self.assertEqual(order, ["name", "metadata", "license"])
+                self.assertIsInstance(fields["metadata"], paw_build.NestedMapping)
+                self.assertEqual(fields["license"], "MIT")
+        sources_file = self.path_sources(["fixture-entry"])
+        (self.tmp / "kit" / "skills" / "fixture-entry" / "SKILL.md").write_text(
+            "---\nname: fixture-entry\ndescription: Load before fixture work. Example external skill for tests.\n"
+            "metadata:\n  # fixture-comment\n  fixture-host:\n    tags: [alpha]\nversion: 1.0.0\n---\n# fixture-entry\n",
+            encoding="utf-8",
+        )
+        front = paw_build.build_host_bundle(ROOT, "claude-code", "fixture:main", toolkits=self.toolkits(sources_file))[
+            "skills/fixture-entry/SKILL.md"].decode("utf-8").split("\n---\n", 1)[0]
+        self.assertIn("\nversion: 1.0.0", front)
+        for dropped in ("metadata", "fixture-comment", "fixture-host", "tags"):
+            self.assertNotIn(dropped, front)
+
     def test_nested_frontmatter_parse_rules(self) -> None:
         fields, order, body = paw_build.parse_frontmatter(
             "---\nname: x\nmetadata:\n  host:\n    tags: [a]\nlicense: MIT\n---\nbody\n", "t"

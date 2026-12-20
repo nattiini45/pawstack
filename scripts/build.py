@@ -105,8 +105,8 @@ class NestedMapping(tuple):
 def parse_frontmatter(text: str, source_label: str) -> tuple[dict[str, Any], list[str], str]:
     """Parse YAML frontmatter without PyYAML. Returns (fields, key_order, body).
 
-    A key with no value followed by an indented `child:` line is a nested mapping; its indented
-    block is kept as NestedMapping and dropped by every adapter.
+    A key with no value whose first non-blank, non-comment line is an indented `child:` is a nested
+    mapping; its indented block (comments included) is kept as NestedMapping and dropped by every adapter.
     """
     text = normalize_lf(text)
     if not text.startswith("---\n"):
@@ -148,9 +148,12 @@ def parse_frontmatter(text: str, source_label: str) -> tuple[dict[str, Any], lis
         if val_str == "":
             items: list[str] = []
             i += 1
-            if i < len(lines) and re.match(r"^[ \t]+[A-Za-z0-9_-]+:(?:[ \t]|$)", lines[i]):
+            j = i
+            while j < len(lines) and (not lines[j].strip() or lines[j].lstrip().startswith("#")):
+                j += 1
+            if j < len(lines) and re.match(r"^[ \t]+[A-Za-z0-9_-]+:(?:[ \t]|$)", lines[j]):
                 nested: list[str] = []
-                while i < len(lines) and (lines[i][:1] in (" ", "\t") or not lines[i].strip()):
+                while i < len(lines) and (lines[i][:1] in (" ", "\t") or not lines[i].strip() or lines[i].startswith("#")):
                     nested.append(lines[i])
                     i += 1
                 fields[key] = NestedMapping(nested)
