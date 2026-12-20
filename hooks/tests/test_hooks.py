@@ -5291,6 +5291,9 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
         body = (self.ROOT / "skills" / "feature-flow" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("`ui-route`", body)
         self.assertIn("`verify-app`", body)
+        overlaps = next(l for l in body.splitlines() if l.startswith("**Overlaps.**"))
+        self.assertIn("`ui-route` and `verify-app` ship in opt-in packs", overlaps)
+        self.assertIn("drive the real user path yourself", overlaps)
 
     def test_fix7_hark_export_lists_helper_files_and_docs_cover_skill_create(self) -> None:
         bundle = self.build().build_host_bundle(self.ROOT, "hark", "all")
