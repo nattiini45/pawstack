@@ -464,3 +464,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 9. Threejs-Awesome-Graphics-Agent-Skills (ideas credited, nothing copied)
+
+`skills/game-lookdev/references/layer-attribution.md`, the motion round in `skills/game-lookdev/references/workflow.md` and the `flicker`, `attribute`, `ref` and `sunsky` subcommands of `skills/game-lookdev/scripts/lookdev_check.py` are pawstack's own wording and code. Their ideas come from `github.com/scottstts/Threejs-Awesome-Graphics-Agent-Skills` at `9384ecd3073733427b21748eb07d10b288142392` (skills `threejs-visual-validation`, `threejs-temporal-stability`, `threejs-reference-reading` and `threejs-lighting-and-gi`): per-layer isolation views, a symptom-to-layer table, single-sided clay sign-off, sub-pixel flicker sweeps, a camera-move suite, the sun-to-shade ratio and reading a reference before measuring. Ideas are not covered by copyright, so this is a courtesy credit, repeated in the skill's `NOTICE.md`. No sentence, table, threshold set, code, shader, script, example or asset is copied; the upstream `measure.py` (Pillow and NumPy) was neither copied nor run, and the subcommands are written from scratch on the skill's existing stdlib PNG reader.
+
+Why nothing is copied: the repository's `LICENSE` says MIT, but its `package.json` declares `MIT AND GPL-3.0-only`, three bundled examples adapt GPL-3.0 projects (`wet-puddle-rain`, `deformable-sand`, `simulated-tearable-denim`), and its `source_materials/THIRD_PARTY_NOTICES.md` lists `rocksdanister/rain` (used by its window-rain shader) as "no license observed; treated as MIT", while that project's own `License.txt` grants CC BY-NC-SA 3.0, which forbids commercial use. Read on 2026-12-20. With licences that cannot be trusted file by file, pawstack takes no expression from it.

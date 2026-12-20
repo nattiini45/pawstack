@@ -7,12 +7,17 @@
   compare  --before A.png --after B.png  matched-capture deltas and regression warnings
   squint   <png> --out thumb.png         ~160 px greyscale thumbnail for the value-hierarchy squint test
   curve    [--toe-power ...]             checks a piecewise toe/linear/shoulder tone curve and AgX path to white
+  flicker  f0.png f1.png f2.png ...      motion-only flicker: luma reversals per region over a frame sequence
+  attribute --base A.png --off L=B.png   ranks which layer's switch-off moves a region (or closes the gap to --ref)
+  ref      --ref R.png --render A.png    reference-vs-render luma, floors, saturation and local contrast per grid cell
+  sunsky   <png> --lit BOX --shade BOX   sunlit-over-shade luminance ratio in EV
 
 Numbers here rank and catch regressions; they never approve a look. Only someone opening the
 matched frames (and the owner, for taste) does that.
 
 Exit codes: 0 ok, 1 a check failed (identical before/after, --strict warning, curve invariant,
---expect-identical drift), 2 unusable input (missing file, unsupported PNG, size mismatch).
+--expect-identical drift, flicker over --max-pct, a dead layer switch, sun/shade ratio outside its band),
+2 unusable input (missing file, unsupported PNG, size mismatch).
 PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced; alpha (and any tRNS
 transparency) is composited over black, so a transparent pixel counts as black. Convert anything else first,
 e.g. `ffmpeg -i in.exr -pix_fmt rgb24 out.png`.
@@ -479,6 +484,296 @@ def cmd_curve(args) -> int:
     return 1 if fails else 0
 
 
+# ---------------------------------------------------------------- layer attribution and motion
+
+SRGB_TO_LINEAR = [((v / 255.0) / 12.92) if v <= 10 else (((v / 255.0) + 0.055) / 1.055) ** 2.4 for v in range(256)]
+
+
+def parse_box(text: str, w: int, h: int, flag: str):
+    """Normalised x0,y0,x1,y1 (0..1, top-left origin) -> pixel box [x0, y0, x1, y1) of at least one pixel."""
+    try:
+        x0, y0, x1, y1 = (float(v) for v in text.split(","))
+    except ValueError:
+        raise InputError(f"{flag} needs four numbers x0,y0,x1,y1 between 0 and 1, got {text!r}") from None
+    if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+        raise InputError(f"{flag} {text!r}: need 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1")
+    bx0, by0 = min(int(x0 * w), w - 1), min(int(y0 * h), h - 1)
+    return [bx0, by0, max(bx0 + 1, math.ceil(x1 * w)), max(by0 + 1, math.ceil(y1 * h))]
+
+
+def parse_grid(text: str):
+    try:
+        cols, rows = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise InputError(f"--grid needs COLSxROWS such as 4x3, got {text!r}") from None
+    if cols < 1 or rows < 1:
+        raise InputError(f"--grid {text!r}: columns and rows must be at least 1")
+    return cols, rows
+
+
+def grid_boxes(w: int, h: int, cols: int, rows: int):
+    for r in range(rows):
+        for c in range(cols):
+            yield f"r{r}c{c}", [c * w // cols, r * h // rows, max(c * w // cols + 1, (c + 1) * w // cols),
+                                max(r * h // rows + 1, (r + 1) * h // rows)]
+
+
+def box_indices(w: int, box):
+    x0, y0, x1, y1 = box
+    for y in range(y0, y1):
+        yield from range(y * w + x0, y * w + x1)
+
+
+def load_frames(paths):
+    size, frames = None, []
+    for p in paths:
+        w, h, rgb = read_png_rgb(Path(p))
+        if size and (w, h) != size:
+            raise InputError(f"size mismatch: {paths[0]} is {size[0]}x{size[1]}, {p} is {w}x{h}; capture every frame at one resolution")
+        size = (w, h)
+        frames.append(rgb)
+    return size[0], size[1], frames
+
+
+def write_json(path, result: dict) -> None:
+    if path:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+
+def region_stats(w: int, rgb, lum, box) -> dict:
+    """Luma percentiles, mean HSV saturation and median 8x8 local contrast (luma std) inside one box."""
+    hist = [0] * 256
+    sat = 0.0
+    n = 0
+    for i in box_indices(w, box):
+        hist[lum[i]] += 1
+        k = i * 3
+        mx = max(rgb[k], rgb[k + 1], rgb[k + 2])
+        if mx:
+            sat += (mx - min(rgb[k], rgb[k + 1], rgb[k + 2])) / mx
+        n += 1
+    x0, y0, x1, y1 = box
+    step = 8 if min(x1 - x0, y1 - y0) >= 8 else max(1, min(x1 - x0, y1 - y0))
+    stds = []
+    for by in range(y0, y1 - step + 1, step):
+        for bx in range(x0, x1 - step + 1, step):
+            vals = [lum[y * w + x] for y in range(by, by + step) for x in range(bx, bx + step)]
+            m = sum(vals) / len(vals)
+            stds.append(math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)))
+    stds.sort()
+    p = {f"p{int(q * 100):02d}": percentile(hist, n, q) for q in (0.01, 0.05, 0.95, 0.99)}
+    return {"mean_luma_255": round(sum(v * c for v, c in enumerate(hist)) / n, 2), **p,
+            "range_p95_p05": p["p95"] - p["p05"], "saturation": round(sat / n, 3),
+            "local_contrast_8x8": round(stds[len(stds) // 2], 2) if stds else 0.0}
+
+
+def mean_abs_rgb(a, b, w: int, box) -> float:
+    s = n = 0
+    for i in box_indices(w, box):
+        k = i * 3
+        s += abs(a[k] - b[k]) + abs(a[k + 1] - b[k + 1]) + abs(a[k + 2] - b[k + 2])
+        n += 3
+    return s / n
+
+
+def cmd_flicker(args) -> int:
+    if len(args.frames) < 3:
+        raise InputError("flicker needs at least 3 frames: a reversal is a step up then down (or down then up)")
+    if not 1 <= args.threshold <= 255:
+        raise InputError("--threshold must be between 1 and 255")
+    if not 0 <= args.max_pct <= 100:
+        raise InputError("--max-pct must be a percentage between 0 and 100")
+    cols, rows = parse_grid(args.grid)
+    w, h, frames = load_frames(args.frames)
+    n, t = w * h, args.threshold
+    lums = [luma_plane(rgb, n) for rgb in frames]
+    steps = [round(sum(abs(a[i] - b[i]) for i in range(n)) / n, 3) for a, b in zip(lums, lums[1:])]
+    counts = array("I", bytes(4 * n))
+    for a, b, c in zip(lums, lums[1:], lums[2:]):
+        for i in range(n):
+            d1, d2 = b[i] - a[i], c[i] - b[i]
+            if (d1 > t and d2 < -t) or (d1 < -t and d2 > t):
+                counts[i] += 1
+    triples = len(lums) - 2
+    regions = []
+    for name, box in grid_boxes(w, h, cols, rows):
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        hits = sum(counts[i] for i in box_indices(w, box))
+        regions.append({"cell": name, "box_px": box, "box_norm": [round(box[0] / w, 4), round(box[1] / h, 4),
+                        round(box[2] / w, 4), round(box[3] / h, 4)], "flicker_pct": round(100.0 * hits / (area * triples), 3)})
+    worst = max(regions, key=lambda r: r["flicker_pct"])
+    overall = round(100.0 * sum(counts) / (n * triples), 3)
+    med = sorted(steps)[len(steps) // 2]
+    warnings = [f"step {k} -> {k + 1}: mean change {s}/255 is over 4x the median step ({med}): exposure pop, cascade or LOD switch?"
+                for k, s in enumerate(steps) if s > max(1.0, 4 * med)]
+    failures = []
+    if worst["flicker_pct"] > args.max_pct:
+        failures.append(f"{worst['cell']} {worst['box_px']} reverses {worst['flicker_pct']}% of pixel-steps (max {args.max_pct}%): "
+                        "shimmer, aliasing, z-fighting or unseeded noise; toggle passes off one at a time on this clip")
+    if args.strict:
+        failures.extend(warnings)
+    if args.heatmap:
+        peak = max(max(counts), 1)
+        write_png_grey(Path(args.heatmap), w, h, bytes(v * 255 // peak for v in counts))
+    result = {"note": "Reversals are luma steps over the threshold that change sign on the next frame. Watch the clip at real fps too.",
+              "frames": len(lums), "size": [w, h], "threshold_255": t, "overall_flicker_pct": overall,
+              "worst_region": worst, "top_regions": sorted(regions, key=lambda r: -r["flicker_pct"])[:5],
+              "mean_abs_step_255": steps, "warnings": warnings, "failures": failures}
+    write_json(args.json_out, result)
+    print(f"flicker {len(lums)} frames {w}x{h}, threshold {t}/255: {overall:.3f}% reversals overall, "
+          f"worst {worst['cell']} {worst['box_px']} {worst['flicker_pct']:.3f}%")
+    print(f"mean |step| per frame /255: {steps}")
+    for m in warnings:
+        print(f"WARN: {m}")
+    for m in failures:
+        print(f"FAIL: {m}", file=sys.stderr)
+    return 1 if failures else 0
+
+
+def cmd_attribute(args) -> int:
+    layers = []
+    for spec in args.off:
+        name, sep, path = spec.partition("=")
+        if not sep or not name or not path:
+            raise InputError(f"--off needs LAYER=frame.png, got {spec!r}")
+        if name in (n for n, _ in layers):
+            raise InputError(f"--off {name} given twice")
+        layers.append((name, path))
+    paths = [args.base] + [p for _, p in layers] + ([args.ref] if args.ref else [])
+    w, h, frames = load_frames(paths)
+    base, offs, ref = frames[0], frames[1:1 + len(layers)], frames[-1] if args.ref else None
+    box = parse_box(args.region, w, h, "--region") if args.region else [0, 0, w, h]
+    n = w * h
+    base_lum = luma_plane(base, n)
+    base_stats = region_stats(w, base, base_lum, box)
+    gap = mean_abs_rgb(base, ref, w, box) if ref is not None else None
+    rows, failures = [], []
+    for (name, path), off in zip(layers, offs):
+        if changed_pixels(base, off, 0) == 0:
+            failures.append(f"{name}: dead switch, {path} is identical to the base frame; a switch that changes nothing proves nothing")
+        off_stats = region_stats(w, off, luma_plane(off, n), box)
+        row = {"layer": name, "frame": path, "contribution_255": round(mean_abs_rgb(base, off, w, box), 3),
+               "luma_added_255": round(base_stats["mean_luma_255"] - off_stats["mean_luma_255"], 2),
+               "black_floor_added_255": base_stats["p01"] - off_stats["p01"],
+               "saturation_added": round(base_stats["saturation"] - off_stats["saturation"], 3)}
+        if ref is not None:
+            gap_off = mean_abs_rgb(off, ref, w, box)
+            row["gap_to_ref_when_off_255"] = round(gap_off, 3)
+            row["gap_closed_pct"] = round(100.0 * (gap - gap_off) / gap, 1) if gap else 0.0
+        rows.append(row)
+    rows.sort(key=lambda r: -(r["gap_closed_pct"] if ref is not None else r["contribution_255"]))
+    result = {"note": "Ranks layers by what switching each one off does to this region; confirm by opening the frames.",
+              "base": str(args.base), "ref": str(args.ref) if args.ref else None, "size": [w, h], "region_px": box,
+              "gap_to_ref_255": round(gap, 3) if gap is not None else None, "ranking": rows, "failures": failures}
+    write_json(args.json_out, result)
+    head = f"attribute {w}x{h} region {box}" + (f", gap to ref {gap:.2f}/255 (mean |RGB|)" if gap is not None else ", no --ref: ranked by contribution")
+    print(head)
+    for k, r in enumerate(rows, 1):
+        closed = f"closes {r['gap_closed_pct']:6.1f}% of the gap, " if ref is not None else ""
+        print(f"{k:2d}. {r['layer']:<14} {closed}contribution {r['contribution_255']:.2f}/255, "
+              f"adds luma {r['luma_added_255']:+.1f}, black floor {r['black_floor_added_255']:+d}, saturation {r['saturation_added']:+.3f}")
+    for m in failures:
+        print(f"FAIL: {m}", file=sys.stderr)
+    return 1 if failures else 0
+
+
+def cmd_ref(args) -> int:
+    cols, rows = parse_grid(args.grid)
+    if not (args.luma_tol > 0 and args.floor_tol > 0 and args.sat_tol > 0 and args.min_local >= 0 and 0 < args.flat_ratio < 1):
+        raise InputError("--luma-tol, --floor-tol and --sat-tol must be positive, --min-local not negative and --flat-ratio between 0 and 1")
+    wr, hr, rref = read_png_rgb(Path(args.ref))
+    wn, hn, rren = read_png_rgb(Path(args.render))
+    if abs(wr / hr - wn / hn) > 0.01 * (wr / hr):
+        raise InputError(f"aspect mismatch: ref {wr}x{hr}, render {wn}x{hn}; frame both with the same aspect ratio")
+    lref, lren = luma_plane(rref, wr * hr), luma_plane(rren, wn * hn)
+    cells = []
+    for (name, bref), (_, bren) in zip(grid_boxes(wr, hr, cols, rows), grid_boxes(wn, hn, cols, rows)):
+        a, b = region_stats(wr, rref, lref, bref), region_stats(wn, rren, lren, bren)
+        flags = []
+        dl = b["mean_luma_255"] - a["mean_luma_255"]
+        if abs(dl) > args.luma_tol:
+            flags.append(f"{'brighter' if dl > 0 else 'darker'} by {abs(dl):.1f}/255 mean luma")
+        if b["p01"] - a["p01"] > args.floor_tol:
+            flags.append(f"black floor lifted {a['p01']} -> {b['p01']}: veil from fog, fill, flare or post")
+        elif a["p01"] - b["p01"] > args.floor_tol:
+            flags.append(f"black floor crushed {a['p01']} -> {b['p01']}")
+        if abs(b["p99"] - a["p99"]) > args.floor_tol:
+            flags.append(f"highlights {'hotter' if b['p99'] > a['p99'] else 'dulled'} {a['p99']} -> {b['p99']}")
+        ds = b["saturation"] - a["saturation"]
+        if abs(ds) > args.sat_tol:
+            flags.append(f"{'oversaturated' if ds > 0 else 'desaturated'} {a['saturation']} -> {b['saturation']} saturation")
+        la, lb = a["local_contrast_8x8"], b["local_contrast_8x8"]
+        if la > args.min_local and lb < args.flat_ratio * la:
+            flags.append(f"flat: 8x8 local contrast {la} -> {lb}")
+        elif lb > args.min_local and lb * args.flat_ratio > la:
+            flags.append(f"busier: 8x8 local contrast {la} -> {lb} (noise, grain or over-sharpening)")
+        cells.append({"cell": name, "ref_box_px": bref, "render_box_px": bren, "ref": a, "render": b, "flags": flags})
+    flagged = [c for c in cells if c["flags"]]
+    result = {"note": "Per-cell gaps rank where to look; read both images side by side before acting.",
+              "ref": str(args.ref), "render": str(args.render), "grid": [cols, rows], "cells": cells,
+              "flagged": [c["cell"] for c in flagged]}
+    write_json(args.json_out, result)
+    print(f"ref {wr}x{hr} vs render {wn}x{hn}, grid {cols}x{rows}: {len(flagged)} of {len(cells)} cells differ beyond tolerance")
+    for c in flagged:
+        print(f"WARN: {c['cell']}: " + "; ".join(c["flags"]))
+    if args.strict and flagged:
+        print(f"FAIL: cells off the reference: {', '.join(c['cell'] for c in flagged)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_sunsky(args) -> int:
+    if not args.min_ev < args.max_ev:
+        raise InputError("--min-ev must be below --max-ev")
+    w, h, rgb = read_png_rgb(Path(args.image))
+
+    def mean_linear(box):
+        s = [0.0, 0.0, 0.0]
+        n = 0
+        for i in box_indices(w, box):
+            k = i * 3
+            for c in range(3):
+                s[c] += SRGB_TO_LINEAR[rgb[k + c]]
+            n += 1
+        return [v / n for v in s]
+
+    lit_box, shade_box = parse_box(args.lit, w, h, "--lit"), parse_box(args.shade, w, h, "--shade")
+    lit, shade = mean_linear(lit_box), mean_linear(shade_box)
+    y_lit, y_shade = (sum(LW[c] * v[c] for c in range(3)) for v in (lit, shade))
+    ev = math.log2(y_lit / y_shade) if y_lit > 0 and y_shade > 0 else None
+    failures = []
+    if y_lit <= 0:
+        failures.append("lit region is black: wrong box, or the sun does not reach it")
+    elif ev is None:
+        failures.append("shade crushed to pure black: the shade gets no sky or bounce light")
+    elif ev < args.min_ev:
+        failures.append(f"flat: sunlit reads only {ev:.2f} EV over shade (min {args.min_ev}); the shade fill is too strong "
+                        "or the sky light skips occlusion")
+    elif ev > args.max_ev:
+        failures.append(f"shade crushed: sunlit reads {ev:.2f} EV over shade (max {args.max_ev}); the shade lacks sky or bounce light")
+
+    def blue_red(v):
+        return v[2] / v[0] if v[0] > 0 else None
+
+    cooler = None
+    if blue_red(lit) is not None and blue_red(shade) is not None:
+        cooler = blue_red(shade) > blue_red(lit)
+    result = {"note": "Display-linear ratio of this PNG. For the scene ratio, capture one clay material with tone mapping off.",
+              "image": str(args.image), "lit_box_px": lit_box, "shade_box_px": shade_box,
+              "lit_linear_rgb": [round(v, 5) for v in lit], "shade_linear_rgb": [round(v, 5) for v in shade],
+              "lit_over_shade": round(y_lit / y_shade, 3) if ev is not None else None,
+              "lit_over_shade_ev": round(ev, 3) if ev is not None else None,
+              "shade_cooler_than_lit": cooler, "failures": failures}
+    write_json(args.json_out, result)
+    shown = f"{ev:.2f} EV ({y_lit / y_shade:.2f}:1)" if ev is not None else "undefined"
+    print(f"sunsky {w}x{h}: lit {lit_box} over shade {shade_box} = {shown}, band {args.min_ev}..{args.max_ev} EV; "
+          f"shade cooler than lit: {cooler}")
+    for m in failures:
+        print(f"FAIL: {m}", file=sys.stderr)
+    return 1 if failures else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Look-development regression signals (stdlib only).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -501,9 +796,42 @@ def main(argv=None) -> int:
     k.add_argument("--grey-display", type=float, default=0.20, help="Display-linear value for scene grey 0.18")
     k.add_argument("--contrast", type=float, default=1.35, help="Mid-tone slope multiplier")
     k.add_argument("--white-x", type=float, default=2.16, help="Scene-linear value that must reach display white")
+    f = sub.add_parser("flicker", help="Motion-only flicker: luma reversals over a frame sequence, worst grid region")
+    f.add_argument("frames", nargs="+", help="Three or more frames in order, same size (static camera or a monotonic sub-pixel push)")
+    f.add_argument("--threshold", type=int, default=10, help="Luma step 1..255 that counts as a move (default 10)")
+    f.add_argument("--max-pct", type=float, default=1.0, help="Exit 1 when any grid region reverses more than this %% of pixel-steps")
+    f.add_argument("--grid", default="8x6", help="Regions for the worst-region report, COLSxROWS (default 8x6)")
+    f.add_argument("--heatmap", help="Write a greyscale PNG of reversals per pixel, the busiest pixel white")
+    f.add_argument("--json-out", help="Write the full diagnostics as JSON")
+    f.add_argument("--strict", action="store_true", help="Also exit 1 on frame-step pop warnings")
+    t = sub.add_parser("attribute", help="Rank which layer's switch-off moves a region most, or closes the gap to a reference")
+    t.add_argument("--base", required=True, help="Final frame with every layer on")
+    t.add_argument("--off", action="append", required=True, metavar="LAYER=PNG", help="Same shot with one layer switched off; repeat per layer")
+    t.add_argument("--ref", help="Reference frame: rank layers by how much of the gap switching them off closes")
+    t.add_argument("--region", help="Normalised x0,y0,x1,y1 box to judge (default whole frame)")
+    t.add_argument("--json-out", help="Write the full diagnostics as JSON")
+    g = sub.add_parser("ref", help="Reference-vs-render metrics per grid cell: luma, black/white floor, saturation, local contrast")
+    g.add_argument("--ref", required=True)
+    g.add_argument("--render", required=True)
+    g.add_argument("--grid", default="4x3", help="COLSxROWS (default 4x3)")
+    g.add_argument("--luma-tol", type=float, default=12.0, help="Mean luma difference /255 that flags a cell (default 12)")
+    g.add_argument("--floor-tol", type=float, default=10.0, help="p01/p99 shift /255 that flags a cell (default 10)")
+    g.add_argument("--sat-tol", type=float, default=0.10, help="Mean saturation difference that flags a cell (default 0.10)")
+    g.add_argument("--flat-ratio", type=float, default=0.6, help="Local-contrast ratio below which a cell reads flat (default 0.6)")
+    g.add_argument("--min-local", type=float, default=4.0, help="Local contrast /255 a cell needs before it can read flat or busier (default 4)")
+    g.add_argument("--json-out", help="Write the full diagnostics as JSON")
+    g.add_argument("--strict", action="store_true", help="Exit 1 when any cell is flagged")
+    y = sub.add_parser("sunsky", help="Sunlit-over-shade luminance ratio in EV from two boxes on one material")
+    y.add_argument("image")
+    y.add_argument("--lit", required=True, help="Normalised x0,y0,x1,y1 box in direct sun")
+    y.add_argument("--shade", required=True, help="Normalised box on the same material in shade")
+    y.add_argument("--min-ev", type=float, default=1.0, help="Below this the frame reads overcast or over-filled (default 1)")
+    y.add_argument("--max-ev", type=float, default=5.0, help="Above this the shade crushes (default 5)")
+    y.add_argument("--json-out", help="Write the full diagnostics as JSON")
     args = ap.parse_args(argv)
     try:
-        return {"stats": cmd_stats, "compare": cmd_compare, "squint": cmd_squint, "curve": cmd_curve}[args.cmd](args)
+        return {"stats": cmd_stats, "compare": cmd_compare, "squint": cmd_squint, "curve": cmd_curve, "flicker": cmd_flicker,
+                "attribute": cmd_attribute, "ref": cmd_ref, "sunsky": cmd_sunsky}[args.cmd](args)
     except InputError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
