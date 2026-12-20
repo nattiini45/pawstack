@@ -3359,6 +3359,12 @@ class TestMediaQaMotionReview(unittest.TestCase):
                 self.assertNotIn(banned, body, f"{ref}: {banned}")
         film = (self.SKILL / "references" / "motion-film.md").read_text(encoding="utf-8")
         self.assertIn("owner", film.split("\n## ")[0])
+        template = (self.SKILL / "templates" / "cut-review.md").read_text(encoding="utf-8")
+        first, _, body = template.partition("\n")
+        self.assertTrue(first.startswith("<!-- Adapted from MengTo/Skills (MIT)"), first)
+        self.assertIn("NOTICE.md in this skill's folder", first)
+        self.assertNotIn("Meng", body)
+        self.assertRegex(film, r"ffmpeg -ss [^`]*-fps_mode passthrough [^`]*%03d\.png")
 
     def test_skill_routes_to_references_and_template(self) -> None:
         skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")

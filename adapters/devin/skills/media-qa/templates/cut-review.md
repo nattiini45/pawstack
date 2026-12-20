@@ -1,3 +1,4 @@
+<!-- Adapted from MengTo/Skills (MIT), github.com/MengTo/Skills at b94a46d, review-video-scenes/SKILL.md; rewritten by pawstack. Licence notice: NOTICE.md in this skill's folder. -->
 # Cut review: <film> <version>
 
 Source cut: <file, frame rate, duration> · Protected: <ranges> · Bar: <approved passage>
