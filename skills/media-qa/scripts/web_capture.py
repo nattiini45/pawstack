@@ -87,7 +87,8 @@ CLOCK = r"""
       timeProp.set.call(this, t);
       if (internal) return;
       if (this.__playing) anchor(this, timeProp.get.call(this));
-      else { this.__target = t; touched.add(this); }
+      else this.__target = t;
+      touched.add(this);
     },
   });
   Object.defineProperty(proto, 'playbackRate', {
@@ -158,22 +159,25 @@ CLOCK = r"""
     timer = setTimeout(() => finish(v.seeking ? 'timeout' : 'no frame data'), 5000);
     check();
   });
+  const follow = v => {
+    if (v.__dead) return null;
+    if (!v.__playing) return scrubbed(v);
+    if (!v.duration || v.readyState < 1) return null;
+    const t = Math.min(position(v) + FRAME_BIAS, v.duration - 0.001);
+    return v.seeking || Math.abs(native(v) - t) > 0.0002 ? settle(v, t, true) : null;
+  };
   const sync = async () => {
-    const pending = [];
-    for (const v of vids) {
-      if (!v.__playing || v.__dead || !v.duration || v.readyState < 1) continue;
-      const t = Math.min(position(v) + FRAME_BIAS, v.duration - 0.001);
-      if (Math.abs(native(v) - t) > 0.0002) pending.push(settle(v, t, true));
-    }
+    for (const v of vids) if (v.__playing) touched.add(v);
     const out = [];
     const deadline = realNow() + 5000;
     for (;;) {
-      for (const v of touched) if (!v.__playing && !v.__dead) pending.push(scrubbed(v));
+      const pending = [...touched].map(follow).filter(Boolean);
       touched.clear();
       if (!pending.length) return out;
-      out.push(...(await Promise.all(pending.splice(0))).filter(Boolean));
+      out.push(...(await Promise.all(pending)).filter(Boolean));
+      await new Promise(resolve => setTimeout(resolve, 0));
       if (realNow() > deadline) {
-        for (const v of touched) if (!v.__playing && !v.__dead) out.push(stall(v, v.__target, 'chain'));
+        for (const v of touched) if (!v.__dead) out.push(stall(v, v.__playing ? position(v) : v.__target, 'chain'));
         touched.clear();
         return out;
       }
@@ -197,7 +201,9 @@ CLOCK = r"""
     if (y !== null) {
       const before = window.scrollY;
       window.scrollTo({ top: y, left: 0, behavior: 'instant' });
-      if (window.scrollY !== before) await new Promise(resolve => { nativeFrame(resolve); setTimeout(resolve, 500); });
+      const framed = window.scrollY === before ||
+        await new Promise(resolve => { nativeFrame(() => resolve(true)); setTimeout(() => resolve(false), 5000); });
+      if (!framed) stalls.push({ src: 'scroll', target: y, at: Math.round(window.scrollY), why: 'no frame after scroll' });
     }
     if (rec0 !== null && typeof window.__recordFrame === 'function') {
       try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
@@ -358,6 +364,9 @@ def capture_failures(*, distinct_frames: int, frames: int, page_errors: list[str
                      allow_static: bool, allow_page_errors: bool, stalled_seeks: list[dict] | None = None) -> list[str]:
     failures = []
     for s in (stalled_seeks or [])[:5]:
+        if s.get("src") == "scroll":
+            failures.append(f"{s.get('why')} to {s.get('target')} px at frame {s.get('frame')}")
+            continue
         failures.append(f"video seek {s.get('why', 'failed')} at frame {s.get('frame')}: {s.get('src')} wanted {s.get('target')} s, showed {s.get('at')} s")
     if stalled_seeks and len(stalled_seeks) > 5:
         failures.append(f"{len(stalled_seeks) - 5} more video seek(s) failed")

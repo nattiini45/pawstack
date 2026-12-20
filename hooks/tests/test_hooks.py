@@ -6557,7 +6557,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("ffmpeg", r.stderr)
 
-    def browser_page(self, body: str, frames: int = 150):
+    def browser_page(self, body: str, frames: int = 150, before: str = ""):
         """A real Chromium page with the clock installed; skips only when no browser can start."""
         import contextlib
         import importlib.util
@@ -6579,6 +6579,8 @@ class TestMediaQaWebCapture(unittest.TestCase):
             self.skipTest(f"no usable browser: {str(exc).splitlines()[0]}")
         stack.callback(browser.close)
         page = browser.new_page()
+        if before:
+            page.add_init_script(before)
         page.add_init_script(wc.CLOCK)
         page.goto(page_file.as_uri())
         page.wait_for_function("document.getElementById('v').readyState >= 1")
@@ -6757,6 +6759,46 @@ class TestMediaQaWebCapture(unittest.TestCase):
             self.assertGreaterEqual(state[0], 2, state)
             self.assertFalse(state[1], state)
             self.assertAlmostEqual(state[2], 3.0, delta=0.002)
+
+    def test_a_scrub_chained_from_a_listener_added_after_the_recorders_is_waited_for(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=b src='v.mp4' muted></video><script>"
+                                     "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.2) < 1e-9) requestAnimationFrame(() => { a.currentTime = 1;"
+                                     " queueMicrotask(() => a.addEventListener('seeked', () => { b.currentTime = 3; }, { once: true })); }); };</script>")
+        page.wait_for_function("document.getElementById('b').readyState >= 2")
+        page.evaluate("() => window.__arm()")
+        for n in range(3):
+            self.assertEqual(page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"], [])
+        state = page.evaluate("() => { const b = document.getElementById('b'); return [b.readyState, b.seeking, b.currentTime]; }")
+        self.assertGreaterEqual(state[0], 2, state)
+        self.assertFalse(state[1], state)
+        self.assertAlmostEqual(state[2], 3.0, delta=0.002)
+
+    def test_a_chained_seek_on_a_playing_video_is_waited_for(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=b src='v.mp4' muted></video><script>"
+                                     "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                     "a.addEventListener('seeked', () => { if (window.__chain) b.currentTime = 3; });"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.2) < 1e-9) requestAnimationFrame(() => { window.__chain = true; a.currentTime = 1; }); };</script>")
+        page.wait_for_function("document.getElementById('b').readyState >= 2")
+        page.evaluate("() => document.getElementById('b').play()")
+        page.evaluate("() => window.__arm()")
+        for n in range(3):
+            self.assertEqual(page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"], [])
+        state = page.evaluate("() => { const b = document.getElementById('b'); return [b.seeking, b.currentTime]; }")
+        self.assertFalse(state[0], state)
+        self.assertAlmostEqual(state[1], 3.0, delta=0.002)
+        native_b = self.NATIVE.replace("getElementById('v')); }", "getElementById('b')); }")
+        self.assertAlmostEqual(page.evaluate(native_b), 3.0, delta=0.002)
+
+    def test_a_scroll_with_no_native_frame_is_a_stall(self) -> None:
+        wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video>",
+                                     before="window.requestAnimationFrame = () => 0;")
+        page.evaluate("() => window.__arm()")
+        stalls = page.evaluate("([dt, y]) => window.__step(dt, y)", [10, 400])["stalls"]
+        self.assertEqual([s["why"] for s in stalls], ["no frame after scroll"], stalls)
+        failures = wc.capture_failures(distinct_frames=2, frames=2, page_errors=[], unseekable=[], allow_static=False,
+                                       allow_page_errors=False, stalled_seeks=[{**stalls[0], "frame": 0}])
+        self.assertEqual(failures, ["no frame after scroll to 400 px at frame 0"])
 
     def test_an_endless_scrub_chain_stops_with_a_stall(self) -> None:
         import time as _time
