@@ -93,15 +93,157 @@ class ExternalPackSourceTests(unittest.TestCase):
                     export = json.loads(bundle[manifest["skill_export"]["file"]])
                     self.assertIn("fixture-entry", [s["name"] for s in export["custom_skills"]])
 
-    def test_toolkit_support_files_are_never_read_or_shipped(self) -> None:
+    def add_support_files(self) -> Path:
+        skill = self.tmp / "kit" / "skills" / "fixture-entry"
+        for rel, text in (
+            ("references/notes.md", "toolkit reference\n"),
+            ("templates/take.json", '{"take": "example"}\n'),
+            ("templates/card.md", "# card\n"),
+            ("scripts/check.py", "print('fixture helper')\n"),
+            ("NOTICE.md", "Fixture notice.\n"),
+            ("run.py", "print('root helper')\n"),
+            ("templates/raw.wav", "not shipped\n"),
+            ("docs/extra.md", "not shipped\n"),
+            ("references/.draft.md", "not shipped\n"),
+        ):
+            (skill / rel).parent.mkdir(parents=True, exist_ok=True)
+            (skill / rel).write_text(text, encoding="utf-8")
+        return skill
+
+    def test_toolkit_support_files_ship_like_repo_skills(self) -> None:
         sources_file = self.path_sources(["fixture-entry"])
-        refs = self.tmp / "kit" / "skills" / "fixture-entry" / "references"
-        refs.mkdir()
-        (refs / "notes.md").write_text("toolkit text\n", encoding="utf-8")
-        (self.tmp / "kit" / "skills" / "fixture-entry" / "run.py").write_text("print('x')\n", encoding="utf-8")
-        bundle = paw_build.build_host_bundle(ROOT, "claude-code", "fixture:main", toolkits=self.toolkits(sources_file))
-        shipped = sorted(k for k in bundle if k.startswith("skills/fixture-entry/"))
-        self.assertEqual(shipped, ["skills/fixture-entry/SKILL.md"])
+        self.add_support_files()
+        kits = self.toolkits(sources_file)
+        expected = ["NOTICE.md", "SKILL.md", "references/notes.md", "scripts/check.py", "templates/card.md", "templates/take.json"]
+        for host in paw_build.discover_harness_ids(ROOT):
+            with self.subTest(host=host):
+                manifest, _ = paw_build.load_adapter(ROOT, host)
+                prefix = manifest["paths"]["skills_subdir"].strip("/") + "/fixture-entry/"
+                bundle = paw_build.build_host_bundle(ROOT, host, "fixture:main", toolkits=kits)
+                shipped = sorted(k[len(prefix):] for k in bundle if k.startswith(prefix))
+                self.assertEqual(shipped, expected)
+                self.assertEqual(bundle[prefix + "templates/take.json"], b'{"take": "example"}\n')
+                if manifest.get("skill_export"):
+                    export = json.loads(bundle[manifest["skill_export"]["file"]])
+                    entry = next(s for s in export["custom_skills"] if s["name"] == "fixture-entry")
+                    self.assertEqual(entry["files"], ["references/notes.md", "scripts/check.py", "templates/card.md", "templates/take.json"])
+                    self.assertIn("`templates/`", entry["content"])
+
+    def test_toolkit_support_files_are_never_read_or_shipped(self) -> None:
+        """Files outside the shipped kinds, and folders of skills no pack lists, are neither read nor shipped."""
+        sources_file = self.path_sources(["fixture-entry"])
+        skill = self.add_support_files()
+        (skill / "templates" / "raw.wav").write_bytes(b"RIFF\xff\xfe\x00binary")
+        unlisted = self.tmp / "kit" / "skills" / "fixture-unlisted"
+        (unlisted / "references").mkdir(parents=True)
+        (unlisted / "SKILL.md").write_text(SKILL.format(name="fixture-unlisted"), encoding="utf-8")
+        (unlisted / "references" / "bad.md").write_bytes(b"\xff\xfe not utf-8 {{UNKNOWN}}")
+        (unlisted / "references" / "loop.md").symlink_to(self.tmp / "outside.md")
+        bundle = paw_build.build_host_bundle(ROOT, "capy", "fixture:main", toolkits=self.toolkits(sources_file))
+        shipped = sorted(k for k in bundle if k.startswith("skills/fixture-"))
+        self.assertNotIn("skills/fixture-entry/run.py", shipped)
+        self.assertNotIn("skills/fixture-entry/docs/extra.md", shipped)
+        self.assertNotIn("skills/fixture-entry/templates/raw.wav", shipped)
+        self.assertNotIn("skills/fixture-entry/references/.draft.md", shipped)
+        self.assertEqual([k for k in shipped if "fixture-unlisted" in k], [])
+
+    def test_toolkit_support_symlink_refused(self) -> None:
+        sources_file = self.path_sources(["fixture-entry"])
+        refs = self.add_support_files() / "references"
+        outside = self.tmp / "outside.md"
+        outside.write_text("outside\n", encoding="utf-8")
+        (refs / "link.md").symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "symlinks are not shipped"):
+            paw_build.build_host_bundle(ROOT, "capy", "fixture:main", toolkits=self.toolkits(sources_file))
+
+    def test_toolkit_scripts_never_run_at_build_or_install(self) -> None:
+        sentinel = self.tmp / "ran.txt"
+        repo = write_toolkit(self.tmp / "repo", ["fixture-entry"])
+        payload = f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('ran')\n"
+        skill = repo / "skills" / "fixture-entry"
+        (skill / "scripts").mkdir()
+        (skill / "scripts" / "check.py").write_text(payload, encoding="utf-8")
+        (skill / "scripts" / "__init__.py").write_text(payload, encoding="utf-8")
+        (repo / "setup.py").write_text(payload, encoding="utf-8")
+        (repo / "sources.py").write_text(payload, encoding="utf-8")
+        git("init", "-q", cwd=repo)
+        rev = commit_all(repo, "kit")
+        f = write_sources(self.tmp / "s.json", {"fixture": {"git": repo.as_uri(), "rev": rev}})
+        common = ["--sources", str(f), "--sources-cache", str(self.cache)]
+        for script, args in (
+            ("build.py", ["--host", "capy", "--pack", "fixture:main", "--out", str(self.tmp / "dist")]),
+            ("check_budgets.py", []),
+            ("install.py", ["--host", "capy", "--pack", "core,fixture:main", "--target-dir", str(self.tmp / "target")]),
+            ("install.py", ["--status", "--target-dir", str(self.tmp / "target")]),
+        ):
+            with self.subTest(script=script, args=args[:1]):
+                res = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / script), *args, *([] if "--status" in args else common)],
+                                     cwd=str(repo), capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(sentinel.exists(), "a toolkit file ran during build, budgets or install")
+        installed = self.tmp / "target" / "skills" / "fixture-entry" / "scripts" / "check.py"
+        self.assertEqual(installed.read_text(encoding="utf-8"), payload)
+
+    def test_nested_frontmatter_mapping_dropped_on_every_host(self) -> None:
+        sources_file = self.path_sources(["fixture-entry"])
+        (self.tmp / "kit" / "skills" / "fixture-entry" / "SKILL.md").write_text(
+            "---\nname: fixture-entry\ndescription: Load before fixture work. Example external skill for tests.\n"
+            "version: 1.0.0\nmetadata:\n  fixture-host:\n    tags: [alpha, beta]\n    related_skills:\n      - other-skill\n"
+            "\n  owner: fixture\nlicense: MIT\n---\n# fixture-entry\n1. Do the fixture step.\n",
+            encoding="utf-8",
+        )
+        kits = self.toolkits(sources_file)
+        for host in paw_build.discover_harness_ids(ROOT):
+            with self.subTest(host=host):
+                manifest, _ = paw_build.load_adapter(ROOT, host)
+                sub = manifest["paths"]["skills_subdir"].strip("/")
+                text = paw_build.build_host_bundle(ROOT, host, "fixture:main", toolkits=kits)[f"{sub}/fixture-entry/SKILL.md"].decode("utf-8")
+                front = text.split("\n---\n", 1)[0]
+                for dropped in ("metadata", "fixture-host", "tags", "related_skills", "other-skill", "owner"):
+                    self.assertNotIn(dropped, front)
+                if manifest["frontmatter"]["mode"] == "denylist":
+                    self.assertIn("\nversion: 1.0.0", front)
+                    self.assertIn("\nlicense: MIT", front)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(paw_budgets.main(["--sources", str(sources_file), "--sources-cache", str(self.cache)]), 0)
+
+    def test_nested_frontmatter_mapping_after_comment_lines(self) -> None:
+        for lead in ("  # host settings\n", "\n  # host settings\n\n", "# column-zero note\n"):
+            raw = f"---\nname: x\nmetadata:\n{lead}  host:\n    tags: [a]\nlicense: MIT\n---\nbody\n"
+            with self.subTest(lead=lead):
+                fields, order, _ = paw_build.parse_frontmatter(raw, "t")
+                self.assertEqual(order, ["name", "metadata", "license"])
+                self.assertIsInstance(fields["metadata"], paw_build.NestedMapping)
+                self.assertEqual(fields["license"], "MIT")
+        sources_file = self.path_sources(["fixture-entry"])
+        (self.tmp / "kit" / "skills" / "fixture-entry" / "SKILL.md").write_text(
+            "---\nname: fixture-entry\ndescription: Load before fixture work. Example external skill for tests.\n"
+            "metadata:\n  # fixture-comment\n  fixture-host:\n    tags: [alpha]\nversion: 1.0.0\n---\n# fixture-entry\n",
+            encoding="utf-8",
+        )
+        front = paw_build.build_host_bundle(ROOT, "claude-code", "fixture:main", toolkits=self.toolkits(sources_file))[
+            "skills/fixture-entry/SKILL.md"].decode("utf-8").split("\n---\n", 1)[0]
+        self.assertIn("\nversion: 1.0.0", front)
+        for dropped in ("metadata", "fixture-comment", "fixture-host", "tags"):
+            self.assertNotIn(dropped, front)
+
+    def test_nested_frontmatter_parse_rules(self) -> None:
+        fields, order, body = paw_build.parse_frontmatter(
+            "---\nname: x\nmetadata:\n  host:\n    tags: [a]\nlicense: MIT\n---\nbody\n", "t"
+        )
+        self.assertEqual(order, ["name", "metadata", "license"])
+        self.assertEqual((fields["name"], fields["license"], body), ("x", "MIT", "body\n"))
+        self.assertIsInstance(fields["metadata"], paw_build.NestedMapping)
+        self.assertEqual(paw_build.parse_frontmatter("---\nitems:\n  - a\n  - b\n---\n", "t")[0]["items"], ["a", "b"])
+        for bad in ("---\nname: x\n  stray: y\n---\n", "---\nversion:\n  1.0\n---\n", "---\nmeta:\n  - a\n  b: c\n---\n"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "unsupported frontmatter line"):
+                paw_build.parse_frontmatter(bad, "t")
+        manifest, _ = paw_build.load_adapter(ROOT, "claude-code")
+        for key in ("name", "description", "manual_only"):
+            raw = "---\nname: x\ndescription: Load before x. Fixture.\n---\n".replace(f"{key}: ", f"{key}-old: ") if key != "manual_only" else "---\nname: x\ndescription: Load before x. Fixture.\n---\n"
+            fields, order, _ = paw_build.parse_frontmatter(raw.replace("---\n", f"---\n{key}:\n  host: v\n", 1), "t")
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, f"'{key}' must be a plain value"):
+                paw_build.transform_skill_frontmatter(fields, order, "x", manifest, set(), "t")
 
     def test_all_pack_includes_external_packs(self) -> None:
         kits = self.toolkits(self.path_sources(["fixture-entry"]))

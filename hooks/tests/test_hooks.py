@@ -3506,6 +3506,19 @@ class TestSkillSupportFiles(unittest.TestCase):
             self.assertIn("skills/game-terms/NOTICE.md", bundle)
             self.assertEqual([key for key, body in bundle.items() if b"fixture-private-marker" in body], [])
 
+    def test_repo_skill_templates_ship_as_json_and_markdown_only(self) -> None:
+        paw_build = _paw_build()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            shutil.copytree(_HOOKS_ROOT.parent, root, ignore=shutil.ignore_patterns(".git", "dist", "__pycache__"))
+            folder = root / "skills" / "game-terms" / "templates"
+            folder.mkdir()
+            for rel in ("take.json", "card.md", "notes.txt", "clip.wav"):
+                (folder / rel).write_text(f"fixture {rel}\n", encoding="utf-8")
+            bundle = paw_build.build_host_bundle(root, "capy", "game-and-media")
+            shipped = sorted(k for k in bundle if k.startswith("skills/game-terms/templates/"))
+            self.assertEqual(shipped, ["skills/game-terms/templates/card.md", "skills/game-terms/templates/take.json"])
+
     def test_game_pack_names_the_pack_of_every_skill_it_does_not_ship(self) -> None:
         import re
 
