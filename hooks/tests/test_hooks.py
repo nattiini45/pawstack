@@ -1451,7 +1451,7 @@ class DevinRepoPluginTests(unittest.TestCase):
             manifest = json.loads((root / ".devin-plugin" / "plugin.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["skills"], "adapters/devin/skills")
             skills = sorted(p.parent.name for p in (root / "adapters" / "devin" / "skills").glob("*/SKILL.md"))
-            self.assertEqual(len(skills), 12)
+            self.assertEqual(len(skills), 55)
             rule = (root / "rules" / "pawstack-core.md").read_text(encoding="utf-8")
             self.assertTrue(rule.startswith("---\ntrigger: always_on\n---\n<!-- PAWSTACK:START -->\n"
                                             "Don't settle for functional when exceptional is an option.\n"), rule[:200])
@@ -5184,3 +5184,204 @@ class TestAudioDevSkills(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             except subprocess.TimeoutExpired:
                 self.fail("gen blocks --max-block 0 hung")
+
+class TestSkillDiscoveryFixes(unittest.TestCase):
+    """Skill discovery review: packs reach the agent, cross-links land, explicit-only metadata matches each host."""
+
+    ROOT = _HOOKS_ROOT.parent
+    NO_NATIVE_MANUAL_ONLY = ("capy", "antigravity", "hermes", "zcode", "mcode", "hark")
+
+    @classmethod
+    def build(cls):
+        sys.path.insert(0, str(cls.ROOT / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        return paw_build
+
+    def _skill(self, host: str, skill: str, pack: str = "all") -> str:
+        paw_build = self.build()
+        manifest, _ = paw_build.load_adapter(self.ROOT, host)
+        sub = manifest["paths"]["skills_subdir"].strip("/")
+        return paw_build.build_host_bundle(self.ROOT, host, pack)[f"{sub}/{skill}/SKILL.md"].decode("utf-8")
+
+    def _fields(self, text: str) -> dict:
+        return self.build().parse_frontmatter(text, "t")[0]
+
+    def test_fix1_pack_recommends_are_valid_and_warned_on_install(self) -> None:
+        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["packs"]
+        for name, info in packs.items():
+            for rec in info.get("recommends", []):
+                self.assertIn(rec, packs, f"{name} recommends unknown pack {rec}")
+        audio = packs["audio-dev"]
+        self.assertEqual(set(audio["recommends"]), {"core", "game-and-media", "ops-and-platform"})
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("--pack core,audio-dev,game-and-media,ops-and-platform", readme)
+        with tempfile.TemporaryDirectory() as tmp:
+            r = _run_py(self.ROOT / "scripts" / "install.py",
+                        ["--host", "claude-code", "--pack", "audio-dev", "--target-dir", str(Path(tmp) / "t"), "--dry-run"],
+                        cwd=str(self.ROOT))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("WARNING: pack audio-dev recommends", r.stderr)
+            for missing in ("media-qa", "paid-spend", "look-change"):
+                self.assertIn(missing, r.stderr)
+            full = _run_py(self.ROOT / "scripts" / "install.py",
+                           ["--host", "claude-code", "--pack", "core,audio-dev,game-and-media,ops-and-platform",
+                            "--target-dir", str(Path(tmp) / "t2"), "--dry-run"], cwd=str(self.ROOT))
+            self.assertEqual(full.returncode, 0, full.stderr)
+            self.assertNotIn("recommends", full.stderr)
+            allp = _run_py(self.ROOT / "scripts" / "build.py", ["--host", "devin", "--pack", "all", "--out", str(Path(tmp) / "d")],
+                           cwd=str(self.ROOT))
+            self.assertNotIn("recommends", allp.stderr)
+
+    def test_fix2_paid_spend_is_model_invocable_and_still_asks_with_numbers(self) -> None:
+        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))
+        self.assertNotIn("paid-spend", packs["manual_only"])
+        for host in ("claude-code", "workbuddy", "devin", "qoder"):
+            fm = self._skill(host, "paid-spend").split("---")[1]
+            self.assertNotIn("disable-model-invocation", fm, host)
+            self.assertNotIn("triggers", fm, host)
+        self.assertNotIn("skills/paid-spend/agents/openai.yaml", self.build().build_host_bundle(self.ROOT, "codex", "all"))
+        for host in self.NO_NATIVE_MANUAL_ONLY:
+            self.assertNotIn("Manual-only", self._fields(self._skill(host, "paid-spend"))["description"], host)
+        body = (self.ROOT / "skills" / "paid-spend" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Ask once with {{TOOL:ask}} and the numbers", body)
+
+    def test_fix3_mastering_reaches_look_change(self) -> None:
+        paw_build = self.build()
+        self.assertIn("`look-change`", (self.ROOT / "skills" / "media-qa" / "SKILL.md").read_text(encoding="utf-8"))
+        desc = self._fields((self.ROOT / "skills" / "look-change" / "SKILL.md").read_text(encoding="utf-8"))["description"]
+        self.assertIn("mix/master included", desc.lower())
+        self.assertLessEqual(len(desc), 160)
+        self.assertLessEqual(len(paw_build.description_lead(desc)), 57)
+        self.assertIn("mix/master included", self._fields(self._skill("hermes", "look-change"))["description"].lower())
+
+    def test_fix4_devin_repo_plugin_carries_every_host_pack(self) -> None:
+        paw_build = self.build()
+        manifest = json.loads((self.ROOT / "adapters" / "devin" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["repo_files"]["pack"], "all")
+        expected = paw_build.resolve_pack_skills(paw_build.load_packs(self.ROOT), "all", host="devin")
+        committed = sorted(p.parent.name for p in (self.ROOT / "adapters" / "devin" / "skills").glob("*/SKILL.md"))
+        self.assertEqual(committed, sorted(expected))
+        self.assertTrue((self.ROOT / "adapters" / "devin" / "skills" / "game-terms" / "scripts").is_dir())
+
+    def _context(self, root: Path, source: str, plat: str) -> str:
+        with tempfile.TemporaryDirectory() as st:
+            v = build_session_context({"source": source}, repo_info={"repo": False}, cwd=st, state_dir=st,
+                                      home_dir=st, platform=plat, install_root=root)
+            return v.reason or ""
+
+    def test_fix5_hook_names_pickup_and_windows_host_only_when_installed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "build-manifest.json").write_text(json.dumps({"skills": ["media-qa"]}), encoding="utf-8")
+            text = self._context(root, "compact", "win32")
+            self.assertIn("Context was just compacted", text)
+            self.assertNotIn("`pickup`", text)
+            self.assertNotIn("`windows-host`", text)
+            self.assertIn("core.autocrlf=", text)
+            (root / "build-manifest.json").write_text(json.dumps({"skills": ["pickup", "windows-host"]}), encoding="utf-8")
+            text = self._context(root, "compact", "win32")
+            self.assertIn("load `pickup`", text)
+            self.assertIn("load `windows-host`", text)
+        self.assertIn("load `pickup`", self._context(self.ROOT, "compact", "posix"))
+
+    def test_fix6_feature_flow_points_to_ui_and_verification(self) -> None:
+        body = (self.ROOT / "skills" / "feature-flow" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("`ui-route`", body)
+        self.assertIn("`verify-app`", body)
+
+    def test_fix7_hark_export_lists_helper_files_and_docs_cover_skill_create(self) -> None:
+        bundle = self.build().build_host_bundle(self.ROOT, "hark", "all")
+        payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
+        by_name = {s["name"]: s for s in payload["custom_skills"]}
+        terms = by_name["game-terms"]
+        self.assertIn("scripts/game_terms.py", terms["files"])
+        for rel in terms["files"]:
+            self.assertIn(f"skills/game-terms/{rel}", bundle)
+        self.assertIn("/workspace/pawstack/skills/game-terms/", terms["content"])
+        self.assertNotIn("files", by_name["pickup"])
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("skill create", readme)
+        self.assertIn("/workspace/pawstack/skills/<name>/", readme)
+
+    def test_fix8_codex_session_context_fits_the_spill_threshold(self) -> None:
+        bundle = self.build().build_host_bundle(self.ROOT, "codex", "all")
+        handler = json.loads(bundle["hooks/hooks.json"])["hooks"]["SessionStart"][0]["hooks"][0]
+        limit = handler["additionalContextLimit"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / ("p" * 120)
+            for name in ("rules.md", "hooks/shims/codex_session_start.py"):
+                dest = root / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(bundle[name])
+            r = subprocess.run([sys.executable, "-B", str(root / "hooks" / "shims" / "codex_session_start.py")],
+                               input="{}", capture_output=True, text=True, encoding="utf-8", timeout=10)
+            ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+        # openai/codex codex-rs/hooks/src/output_spill.rs: spill when ceil(bytes / 4) > additionalContextLimit tokens.
+        approx_tokens = (len(ctx.encode("utf-8")) + 3) // 4
+        self.assertLessEqual(approx_tokens, limit)
+        self.assertLessEqual(approx_tokens, 2_500, "keep under Codex's default threshold too")
+        self.assertTrue(ctx.rstrip().endswith("<!-- PAWSTACK:END -->"))
+
+    def test_fix9_explicit_only_matches_each_host(self) -> None:
+        manual = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["manual_only"]
+        fm = self._skill("qoder", "ship-deploy").split("---")[1]
+        self.assertIn("disable-model-invocation: true", fm)
+        self.assertNotIn("Manual-only", self._fields(self._skill("qoder", "ship-deploy"))["description"])
+        self.assertNotIn("disable-model-invocation", self._skill("qoder", "pickup").split("---")[1])
+        paw_build = self.build()
+        for host in self.NO_NATIVE_MANUAL_ONLY:
+            bundle = paw_build.build_host_bundle(self.ROOT, host, "all")
+            sub = paw_build.load_adapter(self.ROOT, host)[0]["paths"]["skills_subdir"].strip("/")
+            skills = json.loads(bundle["build-manifest.json"])["skills"]
+            for skill in skills:
+                desc = self._fields(bundle[f"{sub}/{skill}/SKILL.md"].decode("utf-8"))["description"]
+                if skill in manual:
+                    self.assertTrue(desc.startswith("Manual-only. "), f"{host}:{skill}: {desc}")
+                    self.assertLessEqual(len(desc), 160)
+                else:
+                    self.assertNotIn("Manual-only", desc, f"{host}:{skill}")
+
+    def test_codex_skill_listing_fits_the_documented_budget(self) -> None:
+        import math
+        import re
+
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        m = re.search(r"^max_context_tokens = (\d+)$", readme, re.M)
+        self.assertIsNotNone(m, "README documents [skills] max_context_tokens for Codex")
+        budget = int(m.group(1))
+        bundle = self.build().build_host_bundle(self.ROOT, "codex", "all")
+        root = "/" + "r" * 64
+        tokens = 0
+        for skill in json.loads(bundle["build-manifest.json"])["skills"]:
+            if f"skills/{skill}/agents/openai.yaml" in bundle:
+                continue  # explicit-only: hidden_from_prompt (codex-rs/ext/skills/src/provider/host.rs)
+            desc = self._fields(bundle[f"skills/{skill}/SKILL.md"].decode("utf-8"))["description"]
+            line = f"- pawstack:{skill}: {desc} (file: {root}/skills/{skill}/SKILL.md)\n"
+            tokens += math.ceil(len(line.encode("utf-8")) / 4)
+        self.assertLessEqual(tokens, budget - 1000, "keep 1,000 tokens for other installed skills")
+        self.assertLessEqual(budget, 10_000, "Codex caps skills.max_context_tokens at 10,000")
+
+    def test_fix10_capy_commits_with_the_configured_git_identity(self) -> None:
+        bundle = self.build().build_host_bundle(self.ROOT, "capy", "core")
+        binding = bundle["bindings/capy.md"].decode("utf-8")
+        line = next((l for l in binding.splitlines() if "PAWSTACK_COMMIT_IDENTITY" in l), "")
+        self.assertIn("git config", line)
+        self.assertIn("don't ask", line)
+        self.assertIn(line, bundle["AGENTS.md"].decode("utf-8"))
+        self.assertNotRegex(line, r"@|\buser\.(name|email)\s*=")
+        commit = (self.ROOT / "skills" / "commit" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("unless your host binding names a configured identity", commit)
+        self.assertLessEqual(len((self.ROOT / "adapters" / "capy" / "quirks.md").read_bytes()), 500)
+
+    def test_fix11_every_owner_ask_goes_through_the_host_ask_tool(self) -> None:
+        paw_build = self.build()
+        for host in paw_build.discover_harness_ids(self.ROOT):
+            manifest, _ = paw_build.load_adapter(self.ROOT, host)
+            tool = manifest["tokens"]["TOOL:ask"]
+            rules = paw_build.build_host_bundle(self.ROOT, host, "core")[manifest["paths"]["rules_file"]].decode("utf-8")
+            self.assertIn(f'Every owner ask (pick, go, confirm, "reply X") goes once via {tool}, never prose', rules, host)
+            if "chat" in tool:
+                self.assertIn("numbered question block", tool, f"{host}: '{tool}, never prose' contradicts itself")

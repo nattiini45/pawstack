@@ -19,6 +19,9 @@
   "frontmatter": {
     "mode": "allowlist",
     "keep_fields": ["name", "description"],
+    "conditional_fields": [
+      {"if_key": "manual_only", "if_value": true, "add_key": "disable-model-invocation", "add_value": true}
+    ],
     "description_limit": 160,
     "description_lead_limit": null,
     "name_matches_directory": true

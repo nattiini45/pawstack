@@ -20,7 +20,7 @@ Upstream steps marked *manual* are the user's commands: suggest them, never run 
 | 4. Review | `engineering/code-review/SKILL.md` against a fixed base | `review`: diff since base, each spec bullet has a passing test, findings proved by run |
 | 5. Retro | `engineering/retro/SKILL.md` (*manual*, same session) | Turn repeated mistakes into a check or test, not a new rule line |
 
-**Other entry points.** Stubborn bug: `engineering/diagnosing-bugs/SKILL.md`, else `diagnose`. Module shape in question: `engineering/codebase-design/SKILL.md`, else `architect`. A clear behaviour with a test: start at step 3.
+**Other entry points.** Stubborn bug: `engineering/diagnosing-bugs/SKILL.md`, else `diagnose`. Module shape in question: `engineering/codebase-design/SKILL.md`, else `architect`. A clear behaviour with a test: start at step 3. Web UI in the slice: `ui-route` before building. Done on the user path: `verify-app` before review.
 
 **Overlaps.** The upstream file runs its step; pawstack's contracts still bind (evidence labels, red-first proof, owner gates, the brief). Upstream handoff files differ from `hand-off`; use the format the next reader expects. `decision-lock`, `architect`, `diagnose` and `session-learn` ship in opt-in packs; the fallback text works without them.
 

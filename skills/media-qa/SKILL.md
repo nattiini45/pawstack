@@ -13,5 +13,6 @@ pack: game-and-media
 7. Encoding invariants: convert to `rgba` before `pad` (odd heights crash `libx264`), end BT.709 filtergraphs with explicit `setparams`, disable limiter auto-makeup (`alimiter=level=disabled`).
 8. A fallback renderer or encoder must pass the same duration, stream, audio and timing checks, or be labelled degraded.
 9. Re-run every check after any rebuild; earlier verdicts and approvals expire with the artifact.
+10. A change the owner will hear or see (mix, master, grade, edit) also runs `look-change`: variants first, real-build before/after, the owner picks.
 
 **Reply:** assets produced with their manifests, lossless and video checks read back (loudness, peaks, sync), defects caught and fixed, cost or quota used.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -175,6 +176,18 @@ def write_precompact_ledger(
     return lp, instructions
 
 
+def skill_installed(name: str, install_root: str | Path | None = None) -> bool:
+    """True when the bundle these hooks ship in carries skill `name` (build-manifest.json, else skills/<name>/)."""
+    root = Path(install_root) if install_root is not None else Path(__file__).resolve().parents[2]
+    try:
+        skills = json.loads((root / "build-manifest.json").read_text(encoding="utf-8")).get("skills")
+    except (OSError, ValueError, AttributeError):
+        skills = None
+    if isinstance(skills, list):
+        return name in skills
+    return (root / "skills" / name / "SKILL.md").is_file()
+
+
 def build_session_context(
     payload: dict[str, Any],
     repo_info: dict[str, Any] | None = None,
@@ -185,6 +198,7 @@ def build_session_context(
     uncommitted_warn_at: int = 50,
     platform: str | None = None,
     env: Mapping[str, str] | None = None,
+    install_root: str | Path | None = None,
 ) -> Verdict:
     """Build SessionStart context (fresh base, dirty count, OWNER/DECISIONS tail, ledger, rule budget)."""
     _ = env
@@ -223,7 +237,7 @@ def build_session_context(
     if plat == "win32":
         autocrlf = info.get("autocrlf", "unset")
         lines.append(
-            f"Windows host (load `windows-host`): core.autocrlf={autocrlf}; write scripts >1 line to scratch files; JSON/JS UTF-8 without BOM."
+            f"Windows host{' (load `windows-host`)' if skill_installed('windows-host', install_root) else ''}: core.autocrlf={autocrlf}; write scripts >1 line to scratch files; JSON/JS UTF-8 without BOM."
         )
 
     # Owner decisions tail (docs/decisions/OWNER.md or DECISIONS.md).
@@ -256,8 +270,9 @@ def build_session_context(
                 lines.append(lp.read_text(encoding="utf-8", errors="replace").strip())
             except OSError:
                 pass
+        pickup = "load `pickup`, " if skill_installed("pickup", install_root) else ""
         lines.append(
-            "Context was just compacted: load `pickup`, re-read running jobs/locks/git state, and check OWNER.md/DECISIONS.md before re-asking."
+            f"Context was just compacted: {pickup}re-read running jobs/locks/git state, and check OWNER.md/DECISIONS.md before re-asking."
         )
 
     if not lines:

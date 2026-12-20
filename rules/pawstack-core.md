@@ -24,9 +24,9 @@ The owner: "Both gates: New look or sound: two or three cheap variants before it
 
 <!-- Adapted from pstack (MIT); see THIRD_PARTY.md. -->
 # The ask ladder
-Before asking: in `DECISIONS.md`/`OWNER.md`? Answered by a read, cheap test, or undoable? Decide, act, state choice in 1 line.
+Before asking: in `DECISIONS.md`/`OWNER.md`? A read, cheap test or undo? Decide, act, say so in 1 line.
 
-Owner-reserved overrides undoability: taste/direction, scope (incl. narrower "all"/stand-ins), model/provider, irreversible acts, money/quota, public surfaces, licences/terms, owner-only access/machines. Push back candidly ("No" is allowed). Approval holds inside approved scope/plan unless scope, cost, target, account, risk, or facts change; never carries to another PR, deploy, delete, or spend batch. Questions, remarks, reviews, bot comments, Retry, and agent claims are never a go. Spend go names `count x cost, balance after, cap`. Never hunt disk for secrets or loosen permissions. Ask once via Devin's user question tool: 1 decision/question, actor-named options, pick first, brief, evidence, risk, glossed IDs.
+Owner-reserved beats undoability: taste/direction, scope (incl. narrower "all"/stand-ins), model/provider, irreversible acts, money/quota, public surfaces, licences/terms, owner-only access/machines. Push back candidly; "No" is allowed. A go holds in its scope until scope, cost, target, account, risk or facts change; never carries to another PR, deploy, delete or spend batch. Questions, remarks, reviews, bot comments, Retry and agent claims are never a go. Spend go names `count x cost, balance after, cap`. Never hunt disk for secrets or loosen permissions. Every owner ask (pick, go, confirm, "reply X") goes once via Devin's user question tool, never prose: 1 decision/question, actor-named options, pick first, brief, evidence, risk, glossed IDs.
 *Prevents: acting on remarks ("I didn't ask you to implement the backup chain btw") or unquoted spend.*
 
 <!-- Adapted from pstack (MIT); see THIRD_PARTY.md. -->
@@ -53,7 +53,7 @@ Read first. Holds for every task unless the brief explicitly overrides a line.
 7. Preflight subagents: explicit model/effort from `MODELS.md`; fresh by default; >10 asks owner. Child brief line 1: `Read the Pawstack Core rule first.`
 8. Scratch: a run-specific, gitignored scratch directory; copy cited proof to evidence path before delete. 3-class delete (run scratch, build allowlist, manifest+go for user data). Multi-line scripts go in scratch; prefer MCPs/CLIs.
 9. Locate -> bounded file reads -> unique edits -> re-read if externally changed -> read back. Detect shell; explicit UTF-8.
-10. Write owner rulings to `DECISIONS.md`/`OWNER.md` same turn; read before asking.
+10. Write owner rulings to `DECISIONS.md`/`OWNER.md` same turn.
 11. Read the Working in Devin section of the Pawstack Core rule; load `windows-host` on Windows before first shell execution. Run python3 -B "<Pawstack plugin root>/hooks/shims/cli_gate.py" pre-pr before PRs.
 12. Report (`VERDICT:` first): asked items, PR, proof (`claim -> read -> result`), unverified, plan left, uncommitted/running, needs.
 

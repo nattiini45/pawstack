@@ -342,6 +342,8 @@ def run_install(
     manifest, _ = paw_build.load_adapter(root, host)
     rules_rel = manifest["paths"]["rules_file"]
     bundle = paw_build.build_host_bundle(root, host, pack_arg, install_root=target_dir, toolkits=toolkits)
+    for line in paw_build.pack_recommend_warnings(paw_build.load_packs(root), pack_arg, host):
+        print(line, file=sys.stderr)
 
     prior_ledger = load_ledger(target_dir) or {}
     prior_files: dict[str, str] = dict(prior_ledger.get("files", {}))

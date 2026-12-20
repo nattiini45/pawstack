@@ -270,6 +270,21 @@ def select_packs(packs_data: dict[str, Any], pack_arg: str, host: str | None = N
     return selected_packs
 
 
+def pack_recommend_warnings(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
+    """One line per selected pack whose `recommends` packs are not selected, naming the skills they would add."""
+    packs_map = packs_data["packs"]
+    selected = select_packs(packs_data, pack_arg, host) if pack_arg == "all" else [p.strip() for p in pack_arg.split(",") if p.strip()]
+    out: list[str] = []
+    for name in selected:
+        missing = [rec for rec in (packs_map.get(name) or {}).get("recommends", []) if rec not in selected]
+        if not missing:
+            continue
+        detail = "; ".join(f"{rec}: {', '.join(packs_map[rec]['skills'])}" for rec in missing)
+        full = ",".join([*selected, *[m for m in missing if m not in selected]])
+        out.append(f"WARNING: pack {name} recommends packs that are not selected ({detail}). Install with --pack {full}")
+    return out
+
+
 def layout_tokens(manifest: dict[str, Any], root_str: str, python_cmd: str) -> dict[str, str]:
     """Path tokens implied by an install root; adapters may mark some as descriptive (not paths)."""
     paths = manifest["paths"]
@@ -357,6 +372,9 @@ def effective_tokens(manifest: dict[str, Any], install_root: Path | None) -> dic
     return tokens
 
 
+MANUAL_ONLY_LABEL = "Manual-only."
+
+
 def transform_skill_frontmatter(
     fields: dict[str, Any],
     order: list[str],
@@ -376,6 +394,10 @@ def transform_skill_frontmatter(
     if not desc:
         raise ValueError(f"{source_label}: missing frontmatter 'description'")
 
+    is_manual = bool(fields.get("manual_only", False)) or (skill_dir_name in manual_only_set)
+    if is_manual and fm_cfg.get("manual_only_policy") == "description":
+        desc = f"{MANUAL_ONLY_LABEL} {desc}"
+
     lead_limit = fm_cfg.get("description_lead_limit")
     if lead_limit:
         desc = compress_hermes_lead(desc, int(lead_limit))
@@ -383,8 +405,6 @@ def transform_skill_frontmatter(
     desc_limit = fm_cfg.get("description_limit")
     if desc_limit and len(desc) > int(desc_limit):
         raise ValueError(f"{source_label}: description is {len(desc)} chars (max {desc_limit})")
-
-    is_manual = bool(fields.get("manual_only", False)) or (skill_dir_name in manual_only_set)
 
     out_lines = ["---", f"name: {name}", f"description: {to_yaml_inline_scalar(desc)}"]
     mode = fm_cfg["mode"]
@@ -395,10 +415,6 @@ def transform_skill_frontmatter(
                 continue
             val = fields[key]
             out_lines.extend(_format_yaml_field(key, val))
-        for cond in fm_cfg.get("conditional_fields", []):
-            if cond["if_key"] == "manual_only" and is_manual == bool(cond["if_value"]):
-                if cond["add_key"] not in fields:
-                    out_lines.extend(_format_yaml_field(cond["add_key"], cond["add_value"]))
     elif mode == "allowlist":
         keep = [k for k in fm_cfg.get("keep_fields", ["name", "description"]) if k not in ("name", "description")]
         for key in keep:
@@ -406,6 +422,10 @@ def transform_skill_frontmatter(
                 out_lines.extend(_format_yaml_field(key, fields[key]))
     else:
         raise ValueError(f"Unsupported frontmatter mode {mode!r} in adapter {manifest['id']}")
+    for cond in fm_cfg.get("conditional_fields", []):
+        if cond["if_key"] == "manual_only" and is_manual == bool(cond["if_value"]):
+            if mode == "allowlist" or cond["add_key"] not in fields:
+                out_lines.extend(_format_yaml_field(cond["add_key"], cond["add_value"]))
 
     out_lines.append("---")
     return "\n".join(out_lines) + "\n"
@@ -590,18 +610,23 @@ def render_skill_support_files(skill_dir: Path, dest_prefix: str, tokens: dict[s
     return out
 
 
-def render_skill_export(files: dict[str, bytes], manifest: dict[str, Any], skills: list[str]) -> bytes:
+def render_skill_export(
+    files: dict[str, bytes], manifest: dict[str, Any], skills: list[str], install_root: Path | None = None
+) -> bytes:
     """Package the compiled bundle as skill-tool payloads (Hark `skill create`).
 
     The always-on block becomes the single project skill; each playbook becomes a custom
     skill (name + description <= limit + markdown content without the build banner). A skill's
-    NOTICE.md is appended verbatim, since a text-only export carries no support files.
+    NOTICE.md is appended verbatim, since a text-only export carries no support files. A skill
+    with `references/` or `scripts/` lists them under `files` and its content names the installed
+    folder that holds them, so relative paths in the playbook resolve.
     """
     spec = manifest.get("skill_export") or {}
     paths = manifest["paths"]
     skills_subdir = paths["skills_subdir"].strip("/")
     limit = int(manifest["frontmatter"].get("description_limit") or 160)
-    custom: list[dict[str, str]] = []
+    base = install_root.resolve().as_posix() if install_root else str(manifest["install"]["default_target"]).rstrip("/")
+    custom: list[dict[str, Any]] = []
     for skill in skills:
         raw = files[f"{skills_subdir}/{skill}/SKILL.md"].decode("utf-8")
         fields, _, body = parse_frontmatter(raw, f"{manifest['id']}:{skill}")
@@ -613,7 +638,14 @@ def render_skill_export(files: dict[str, bytes], manifest: dict[str, Any], skill
         notice = files.get(f"{skills_subdir}/{skill}/NOTICE.md")
         if notice is not None:
             body = body.rstrip("\n") + "\n\n" + notice.decode("utf-8")
-        custom.append({"name": str(fields["name"]), "description": desc, "content": body})
+        prefix = f"{skills_subdir}/{skill}/"
+        support = sorted(rel[len(prefix):] for rel in files if rel.startswith(prefix) and rel[len(prefix):].startswith(("references/", "scripts/")))
+        entry: dict[str, Any] = {"name": str(fields["name"]), "description": desc, "content": body}
+        if support:
+            folder = f"{base}/{prefix}"
+            entry["content"] = body.rstrip("\n") + f"\n\nHelper files: paths like `scripts/` and `references/` above are relative to `{folder}` (installed with this pack).\n"
+            entry["files"] = support
+        custom.append(entry)
     project = spec.get("project_skill") or {}
     payload = {
         "schema_version": 1,
@@ -740,7 +772,7 @@ def build_host_bundle(
     files.update(render_hook_configs(host, hooks_root_ref, root, python_cmd, portable=install_root is None))
     files.update(render_plugin_manifest(root, manifest, selected_skills))
     if manifest.get("skill_export"):
-        files[manifest["skill_export"]["file"]] = render_skill_export(files, manifest, selected_skills)
+        files[manifest["skill_export"]["file"]] = render_skill_export(files, manifest, selected_skills, install_root)
 
     # 6. Deterministic build manifest (no volatile timestamps)
     manifest_summary = {
@@ -915,6 +947,10 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
+
+    if args.pack:
+        for line in pack_recommend_warnings(load_packs(root), args.pack):
+            print(line, file=sys.stderr)
 
     all_issues: list[str] = []
     for host in hosts:

@@ -52,7 +52,7 @@
   },
   "tokens": {
     "LEAD": "Codex lead agent",
-    "TOOL:ask": "request_user_input or chat",
+    "TOOL:ask": "request_user_input if the mode allows, else one numbered question block in chat",
     "TOOL:shell": "shell",
     "TOOL:read": "file read",
     "TOOL:edit": "apply_patch",
