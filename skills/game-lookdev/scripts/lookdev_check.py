@@ -712,8 +712,9 @@ def cmd_attribute(args) -> int:
     elif gap == 0:
         notes.append("nothing to fix in this region; stop here")
     elif all(r["gap_closed_pct"] <= 0 for r in rows):
-        notes.append("no full switch-off improves the match: try intermediate strengths of the top layers before switching "
-                     "more layers or looking at how layers interact")
+        by_size = ", ".join(r["layer"] for r in sorted(rows, key=lambda r: -r["contribution_255"]))
+        notes.append("no full switch-off improves the match: try intermediate strengths of the layers with the largest "
+                     f"contribution first: {by_size}; then switch more layers or look at how layers interact")
     rows = [shown(r) for r in rows]
     result = {"note": "Ranks layers by what switching each one off does to this region; confirm by opening the frames.",
               "base": str(args.base), "ref": str(args.ref) if args.ref else None, "size": [w, h], "region_px": box,

@@ -3732,6 +3732,14 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("no full switch-off improves the match", r.stdout)
         self.assertIn("intermediate strengths", r.stdout)
+        small = self.png("a99.png", lambda x, y: (99, 99, 99))
+        big = self.png("b160.png", lambda x, y: (160, 160, 160))
+        out = self.tmp / "overshoot.json"
+        r = self.run_tool("attribute", "--base", base, "--off", f"a={small}", "--off", f"b={big}", "--ref", ref, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["a", "b"])
+        self.assertIn("largest contribution first: b, a", data["notes"][0])
 
     def test_attribute_reports_a_region_that_already_matches(self) -> None:
         base = self.png("same.png", lambda x, y: (90, 90, 90))
