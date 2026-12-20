@@ -87,6 +87,9 @@ def check(path: Path) -> tuple[list[str], dict]:
     rev = str(model.get("revision", "")).strip().lower()
     if not empty(rev) and not PINNED.match(rev):
         errors.append(f"model.revision {rev!r} is not a commit sha; pin the exact weights revision, not a branch or tag")
+    psha = (data.get("prompt") or {}).get("text_sha256")
+    if not empty(psha) and not re.fullmatch(r"[0-9a-fA-F]{64}", str(psha).strip()):
+        errors.append("prompt.text_sha256 is not a 64-character hex sha256 digest")
     if not empty(run.get("seed")) and not re.fullmatch(r"-?\d+", str(run.get("seed")).strip()):
         errors.append("run.seed must be an integer")
     lic = str(model.get("weights_licence", ""))

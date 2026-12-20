@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches and on empty overlaps, the lag search fits short renders; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
+# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches on empty overlaps, unchecked heads and tails under a lag and silent references, the lag search fits short renders; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
 """dsp_harness.py - adversarial stimuli and black-box measurements for audio DSP.
 
   1. gen <kind> stim.wav [...]      write a stimulus (float32 WAV, raw .f32 or .npy) plus stim.wav.json (its params)
@@ -793,11 +793,18 @@ def null_core(ref, b, sr, expect_lag, max_lag, thr, rep: Report, blocks=None):
     for c in range(nch):
         ra, rb = ref[:, c], b[:, c]
         lag, frac, sign = xcorr_lag(ra, rb, max_lag)
+        if not np.any(np.abs(ra) > 10 ** (-120 / 20)):
+            rep.fail(f"ch{c}: reference is silent; a null against silence proves nothing")
+            continue
         use = lag if expect_lag is None else int(expect_lag)
         if use >= 0:
-            pa, pb = ra[:len(ra) - use], rb[use:]
+            pb = rb
+            pa = np.concatenate([np.zeros(use), ra])[:len(rb)]
         else:
-            pa, pb = ra[-use:], rb[:len(rb) + use]
+            pa = ra
+            pb = np.concatenate([np.zeros(-use), rb])[:len(ra)]
+        if len(pa) < len(pb):
+            pa = np.concatenate([pa, np.zeros(len(pb) - len(pa))])
         m = min(len(pa), len(pb))
         if m == 0:
             rep.fail(f"ch{c}: no overlapping frames at lag {use}; nothing was compared")

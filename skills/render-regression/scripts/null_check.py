@@ -3,7 +3,8 @@
 
   compare GOLDEN RENDER [--tolerance-dbfs -90] [--lag N] [--length-slack N] [--json OUT]
       Null RENDER against GOLDEN: same sample rate and channel count, no NaN/Inf, equal length (within
-      --length-slack frames after --lag), and a peak residual at or below the tolerance in dBFS.
+      --length-slack frames after --lag), and a peak residual at or below the tolerance in dBFS. The --lag
+      pre-roll counts as residual against silence, and a silent golden fails (nothing to null against).
       The golden must carry a sidecar (GOLDEN.golden.json, written by `bless`) whose sha256 still matches.
   suite MANIFEST.json [--json OUT]
       Run every case in a manifest: {"tolerance_dbfs": -90, "cases": [{"name": "...", "golden": "...",
@@ -137,6 +138,12 @@ def compare(golden: Path, render: Path, tolerance: float, lag: int, slack: int) 
         n = min(len(g[0]), max(0, usable))
         for c in range(g_ch):
             gc, rc = g[c], r[c]
+            for i in range(min(lag, len(rc))):
+                d = abs(rc[i])
+                if d > peak_res:
+                    peak_res = d
+                rms_acc += d * d
+            count += min(lag, len(rc))
             for i in range(n):
                 d = abs(rc[i + lag] - gc[i])
                 if d > peak_res:
@@ -147,6 +154,8 @@ def compare(golden: Path, render: Path, tolerance: float, lag: int, slack: int) 
             count += n
         if count == 0:
             errors.append("nothing to compare: zero overlapping frames")
+        elif golden_peak <= 10 ** (-120 / 20):
+            errors.append("golden is silent; a null against silence proves nothing")
     measured = count > 0
     result["residual_peak_dbfs"] = round(dbfs(peak_res), 2) if measured else None
     result["residual_rms_dbfs"] = round(dbfs(math.sqrt(rms_acc / count)), 2) if measured else None

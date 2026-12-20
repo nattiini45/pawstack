@@ -4790,6 +4790,84 @@ class TestAudioDevSkills(unittest.TestCase):
         man.write_text(json.dumps({"cases": []}), encoding="utf-8")
         self.assertEqual(self.run_tool("render-regression", "null_check.py", "suite", str(man)).returncode, 2)
 
+    def test_null_check_sweep_fails_every_mismatch_dimension(self) -> None:
+        x = self._sine()
+        golden = self.tmp / "g.wav"
+        _write_wav(golden, [x])
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "bless", str(golden), str(golden), "--reason", "sweep reference").returncode, 0)
+        cases = {
+            "long": ([x + [0.3] * 10], []),
+            "short": ([x[:-10]], []),
+            "lag-tail": ([[0.0] * 32 + x[:-10] + [0.9] * 10], ["--lag", "32"]),
+            "lag-head": ([[0.9] * 32 + x], ["--lag", "32"]),
+            "channels": ([x, x], []),
+            "silent": ([[0.0] * len(x)], []),
+            "nan": ([x[:9] + [float("nan")] + x[10:]], []),
+            "inf": ([x[:9] + [float("inf")] + x[10:]], []),
+            "dc": ([[v + 0.01 for v in x]], []),
+        }
+        for name, (chans, extra) in cases.items():
+            f = self.tmp / f"{name}.wav"
+            _write_wav(f, chans)
+            with self.subTest(name):
+                r = self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(f), *extra)
+                self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}{r.stderr}")
+        rate = self.tmp / "rate.wav"
+        _write_wav(rate, [x], rate=44100)
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(rate)).returncode, 1)
+        quiet = self.tmp / "quiet.wav"
+        _write_wav(quiet, [[0.0] * len(x)])
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "bless", str(quiet), str(self.tmp / "q.wav"), "--reason", "silent reference").returncode, 0)
+        with self.subTest("silent-golden"):
+            r = self.run_tool("render-regression", "null_check.py", "compare", str(self.tmp / "q.wav"), str(quiet))
+            self.assertEqual(r.returncode, 1, r.stdout)
+        lagged = self.tmp / "lagged-ok.wav"
+        _write_wav(lagged, [[0.0] * 32 + x])
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(lagged), "--lag", "32").returncode, 0)
+
+    def test_dsp_harness_sweep_fails_every_mismatch_dimension(self) -> None:
+        if not self._harness_or_numpy_note():
+            return
+        import random
+
+        h = ("dsp-verify", "dsp_harness.py")
+        rnd = random.Random(3)
+        x = [0.5 * rnd.uniform(-1, 1) for _ in range(9600)]
+        ref = self.tmp / "ref.wav"
+        _write_wav(ref, [x])
+        L = 64
+        cases = {
+            ("null", "lag-tail"): ([[0.0] * L + x[:-10] + [0.9] * 10], ["--expect-lag", str(L)]),
+            ("null", "lag-tail-long"): ([[0.0] * L + x[:-10] + [0.9] * 10 + [0.0] * L], ["--expect-lag", str(L)]),
+            ("null", "lag-head"): ([[0.9] * L + x], ["--expect-lag", str(L)]),
+            ("null", "silent"): ([[0.0] * len(x)], []),
+            ("null", "dc"): ([[v + 0.01 for v in x]], []),
+            ("null", "nan"): ([x[:9] + [float("nan")] + x[10:]], []),
+            ("null", "inf"): ([x[:9] + [float("inf")] + x[10:]], []),
+            ("blocksize", "dc"): ([[v + 0.01 for v in x]], []),
+            ("blocksize", "silent"): ([[0.0] * len(x)], []),
+            ("blocksize", "nan"): ([x[:9] + [float("nan")] + x[10:]], []),
+            ("blocksize", "head"): ([[0.9] * 10 + x[10:]], []),
+        }
+        for (cmd, name), (chans, extra) in cases.items():
+            f = self.tmp / f"{cmd}-{name}.wav"
+            _write_wav(f, chans)
+            with self.subTest(f"{cmd}-{name}"):
+                r = self.run_tool(*h, "measure", cmd, str(ref), str(f), *extra)
+                self.assertNotEqual(r.returncode, 0, f"{cmd}-{name}: {r.stdout}{r.stderr}")
+                self.assertNotIn("RESULT: PASS", r.stdout)
+        silent = self.tmp / "silent-ref.wav"
+        _write_wav(silent, [[0.0] * len(x)])
+        for cmd in ("null", "blocksize"):
+            with self.subTest(f"{cmd}-silent-reference"):
+                r = self.run_tool(*h, "measure", cmd, str(silent), str(silent))
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+        for extra, out in ((["--expect-lag", str(L)], [[0.0] * L + x]), (["--expect-lag", str(L)], [[0.0] * L + x[:-L]]), ([], [x])):
+            f = self.tmp / "ok.wav"
+            _write_wav(f, out)
+            r = self.run_tool(*h, "measure", "null", str(ref), str(f), *extra)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     # sfz-instrument-build -------------------------------------------------------------
     def test_sfz_lint_accepts_a_clean_map_and_rejects_each_planted_fault(self) -> None:
         inst = self.tmp / "inst"
@@ -4852,6 +4930,12 @@ class TestAudioDevSkills(unittest.TestCase):
         self.assertIn("run.seed is empty", r.stdout)
         row = [l for l in r.stdout.splitlines() if l.startswith("| TODO")][0]
         self.assertEqual(row.replace("\\|", "").count("|"), 11, row)
+        bad_sha = json.loads(self._manifest().read_text(encoding="utf-8"))
+        bad_sha["prompt"]["text_sha256"] = "x"
+        (self.tmp / "song" / "badsha.json").write_text(json.dumps(bad_sha), encoding="utf-8")
+        r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(self.tmp / "song" / "badsha.json"))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("text_sha256", r.stdout)
         for shape in ("[]", '{"song": [], "model": "x"}'):
             bad = self.tmp / "shape.json"
             bad.write_text(shape, encoding="utf-8")
