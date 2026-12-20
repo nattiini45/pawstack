@@ -111,8 +111,6 @@ def main(argv):
         opts = core.mesh_options(eps=args.eps, contact_tol=args.contact_tol, max_uv_overlap=args.max_uv_overlap,
                                  max_influences=args.max_influences, max_tris=args.max_tris, watertight=args.watertight)
         report = core.mesh_report(objects, opts, meta=meta)
-        for ob in objects:
-            report["stats"]["objects"][ob["name"]]["materials"] = ob["materials"]
     except Exception as exc:  # every failure becomes an error report with exit 2
         report = core.error_report("mesh", f"{type(exc).__name__}: {exc}", meta)
     _write(report, report_path)

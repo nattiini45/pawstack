@@ -16,7 +16,7 @@ python3 scripts/run_check.py roundtrip --blend <asset.blend> --format glb|fbx [-
 python3 scripts/run_check.py roundtrip --blend <asset.blend> --file <delivered.glb|.fbx>
 ```
 
-Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>` (default 1800; a run past it is exit 2).
+Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>` (default 1800; a run past it is exit 2). Blender writes a private report that the launcher then copies to `--report`; a `--report` path naming the `--blend`, `--file` or `--out` file is a usage error (exit 2), so a report can never overwrite an input.
 
 ## Exit codes and report
 
@@ -42,15 +42,15 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 | `loose_geometry` | gate | vertices or edges outside any face |
 | `zero_area_faces` | gate | faces with area below 1e-10 (`where` names face and position) |
 | `uv_missing`, `uv_zero_area` | gate | no UV map; faces collapsed in UV space |
-| `uv_overlap` | gate over `--max-uv-overlap` (5%) | used UV area covered twice, 128x128 raster; set 100 for mirrored or stacked UVs on purpose |
+| `uv_overlap` | gate over `--max-uv-overlap` (5%) | used UV area covered twice, 128x128 cells per tile over every UDIM tile, shared edges counted once; a UV triangle spanning more than 4 tiles makes the check skipped (fail); 100 turns it off for mirrored, stacked or tiling UVs |
 | `unweighted_verts` | gate | skinned vertices without a deform-bone weight above 1e-4 |
 | `negative_scale` | gate | mirrored objects (flip normals on export) |
 | `z_fighting` | gate | coplanar overlapping triangles facing the same way within `--eps` (0.001) |
-| `floating_parts` | gate | parts not touching (within `--contact-tol`, 0.002, or by intersection) anything connected to the largest part |
+| `floating_parts` | gate | parts not touching (within `--contact-tol`, 0.002, or by intersection) anything connected to the largest part, unless a closed part encloses them |
 | `open_boundary` | contextual: `--watertight` | edges with one face |
 | `weight_influences` | warning | more than `--max-influences` (4) bones on a vertex |
 | `zero_length_edges`, `material_slots`, `unapplied_scale` | warning | collapsed edges; faces on empty or missing material slots; scale not 1 |
-| `back_to_back_faces`, `enclosed_parts` | warning | hidden coplanar faces; parts fully inside another (eyes, internals) |
+| `back_to_back_faces`, `enclosed_parts` | warning | hidden coplanar faces; parts inside one closed part by ray parity (eyes, internals); open surfaces never enclose |
 
 `stats` holds per-object and total verts, edges, faces, tris, n-gons, islands, UV maps, UV overlap, materials and dimensions. Above `--max-tris` (100000) `z_fighting` and `floating_parts` are skipped and fail; raise it or pass fewer `--objects`.
 
@@ -61,9 +61,9 @@ Samples every mesh's evaluated world-space vertices on each frame (`--frames 1,1
 | id | severity | finds |
 |---|---|---|
 | `objects` | gate | source meshes missing by name after import |
-| `positions` | gate | any vertex further than `--tol` (0.0001 m) from its source vertex on any sampled frame, or a source vertex nothing maps to. Imported vertices map to their nearest source vertex on the first sampled frame, so seam splits and reordering are fine |
+| `positions` | gate | any vertex further than `--tol` (0.0001 m) from its source vertex on any sampled frame, a non-finite position, an imported vertex outside the source bounds, or a source vertex nothing maps to. Imported vertices map to their nearest source vertex on the first sampled frame, so seam splits and reordering are fine; coincident source vertices are told apart by their motion over all sampled frames |
 | `bones` / `extra_bones` | gate / warning | source deform bones missing; bones the file adds |
-| `actions`, `frame_range` | gate | source actions missing (FBX's `Rig|Rig|Wave` naming matches `Wave`); ranges apart by more than `--frame-tol` (0.5) |
+| `actions`, `frame_range` | gate | source actions missing; each imported action pairs with one source action, exact name first, then FBX's `Rig\|Rig\|Wave` for `Wave`; ranges apart by more than `--frame-tol` (0.5) |
 | `motion` | warning | the source has actions but no mesh moves on the sampled frames, so `positions` proved little |
 
 An exporter or importer that is not available is exit 2, not a pass. `--out` must be a new path; without it the export lives in a temporary folder. Only the active action of each armature drives the comparison: check other actions by making each active in a copy of the file.

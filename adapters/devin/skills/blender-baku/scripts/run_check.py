@@ -86,8 +86,9 @@ def build_command(blender, check, args, report):
 
 
 def _emit(report, user_report=None):
+    """Print the report and publish it to --report, a path the argument parser already checked aliases no input."""
     text = json.dumps(report, indent=1, sort_keys=True)
-    if user_report and not report.get("ok"):
+    if user_report:
         try:
             with open(user_report, "w", encoding="utf-8") as fh:
                 fh.write(text + "\n")
@@ -106,9 +107,7 @@ def launch(check, args, blender, timeout):
         i = args.index("--report")
         args = args[:i] + args[i + 2:]
     with tempfile.TemporaryDirectory(prefix="pawstack-check-") as tmp:
-        report_path = user_report or os.path.join(tmp, "report.json")
-        if os.path.exists(report_path):
-            os.remove(report_path)
+        report_path = os.path.join(tmp, "report.json")
         cmd = build_command(blender, check, args, report_path)
         tail = deque(maxlen=12)
         try:
@@ -135,9 +134,8 @@ def launch(check, args, blender, timeout):
             return _emit(report, user_report)
         if code == core.EXIT_ERROR:
             return _emit(core.error_report(check, "report does not follow " + core.SCHEMA, {"log_tail": list(tail)}), user_report)
-        report["command"] = [os.path.basename(cmd[0]), *cmd[1:6], os.path.basename(cmd[6]), *cmd[7:]]
-        print(json.dumps(report, indent=1, sort_keys=True))
-        return code
+        report["command"] = [os.path.basename(cmd[0]), *cmd[1:6], os.path.basename(cmd[6]), *cmd[7:-1], "<report>"]
+        return _emit(report, user_report)
 
 
 def main(argv):

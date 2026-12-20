@@ -4992,6 +4992,122 @@ class TestBlenderAssetChecks(unittest.TestCase):
         _shift_glb_vertex(glb, "Tri", 1, 0.05)
         self.assertAlmostEqual(_read_glb_positions(glb, "Tri")[1][0], 1.05, places=6)
 
+    # review round 1 regressions ------------------------------------------------------
+    def test_report_path_may_not_alias_an_input_or_output(self) -> None:
+        core = self.core()
+        asset = self.tmp / "asset.blend"
+        asset.write_bytes(b"BLENDER-fixture")
+        with self.assertRaises(core.UsageError):
+            core.parse_mesh_args(["--blend", str(asset), "--report", str(self.tmp / "." / "asset.blend")])
+        for argv in (["--blend", str(asset), "--report", str(asset)],
+                     ["--blend", "other.blend", "--file", "Hero.glb", "--report", "Hero.glb"],
+                     ["--blend", "other.blend", "--out", "new.fbx", "--format", "fbx", "--report", "new.fbx"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.parse_roundtrip_args(argv)
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(asset), "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(asset.read_bytes(), b"BLENDER-fixture")
+        self.assertFalse((self.tmp / "argv.json").exists())
+        report = self.tmp / "out.json"
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(report), "--blender", str(fake))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        argv = json.loads((self.tmp / "argv.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(argv[argv.index("--report") + 1], str(report), "Blender writes a private report, the launcher publishes it")
+        self.assertTrue(json.loads(report.read_text(encoding="utf-8"))["pass"])
+
+    def test_material_counts_live_in_stats_and_a_non_finite_object_keeps_exit_1(self) -> None:
+        good = dict(self.cube("Good"), materials=2)
+        bad = dict(self.cube("Bad", offset=(0.5, 0.5, 0.5)), materials=1)
+        bad["verts"][0] = [float("inf"), 0.0, 0.0]
+        report = self.mesh_report([good, bad])
+        self.assertEqual((report["exit_code"], report["failed"]), (1, ["finite_geometry"]))
+        self.assertEqual(report["stats"]["objects"]["Good"]["materials"], 2)
+        self.assertNotIn("Bad", report["stats"]["objects"])
+
+    def test_non_finite_positions_fail_on_any_frame_without_breaking_json(self) -> None:
+        core = self.core()
+        pts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+        source = {1: pts, 12: pts}
+        for side in ("target", "source"):
+            target = {1: [list(p) for p in pts], 12: [list(p) for p in pts]}
+            broken = {1: [list(p) for p in pts], 12: [[0.0, float("nan"), 0.0], [1.0, 0.0, 0.0]]}
+            res = core.compare_positions(broken, target, 1e-4) if side == "source" else core.compare_positions(source, broken, 1e-4)
+            self.assertFalse(res["pass"], side)
+            self.assertEqual([(f["frame"], f["side"], f["vertex"]) for f in res["failed_frames"]], [(12, side, 0)], side)
+            json.dumps(res, allow_nan=False)
+
+    def test_coincident_vertices_map_one_to_one_and_follow_their_own_motion(self) -> None:
+        core = self.core()
+        source = {1: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                  12: [[0.0, 0.0, 0.5], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]}
+        same = {f: [list(p) for p in pts] for f, pts in source.items()}
+        res = core.compare_positions(source, same, 1e-4)
+        self.assertTrue(res["pass"], res)
+        self.assertEqual(res["unmatched_source_verts"], 0)
+        swapped = {f: [list(pts[1]), list(pts[0]), list(pts[2])] for f, pts in source.items()}
+        self.assertTrue(core.compare_positions(source, swapped, 1e-4)["pass"])
+        split = {f: [list(pts[0]), list(pts[0]), list(pts[1]), list(pts[2])] for f, pts in source.items()}
+        res = core.compare_positions(source, split, 1e-4)
+        self.assertTrue(res["pass"], res)
+
+    def test_a_displaced_import_fails_fast_instead_of_searching_forever(self) -> None:
+        probe = self.tmp / "probe.py"
+        probe.write_text(
+            "import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('core', sys.argv[1])\n"
+            "core = importlib.util.module_from_spec(spec); spec.loader.exec_module(core)\n"
+            "src = [[(i % 13) / 13.0, ((i // 13) % 13) / 13.0, (i // 169) / 13.0] for i in range(2000)]\n"
+            "far = [[x + 1000.0, y, z] for x, y, z in src]\n"
+            "res = core.compare_positions({1: src}, {1: far}, 1e-4)\n"
+            "print(json.dumps({'pass': res['pass'], 'failed': res['failed_frames'][:1]}))\n",
+            encoding="utf-8")
+        r = _run_py(probe, [str(self.SKILL / "scripts" / "check_core.py")], cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["pass"])
+        self.assertIn("outside the source bounds", json.dumps(out["failed"]))
+
+    def test_each_imported_action_satisfies_one_source_action(self) -> None:
+        core = self.core()
+        src = {"bones": ["Root"], "actions": {"Run": [1.0, 24.0], "Run_Fast": [1.0, 12.0]}}
+        imported = {"bones": ["Root"], "actions": {"Run_Fast": [1.0, 12.0]}}
+        checks = {c["id"]: c for c in core.compare_rig(src, imported)}
+        self.assertFalse(checks["actions"]["pass"])
+        self.assertEqual(checks["actions"]["where"], ["Run"])
+        fbx = {"bones": ["Root"], "actions": {"Rig|Rig|Run": [1.0, 24.0], "Rig|Rig|Run_Fast": [1.0, 12.0]}}
+        self.assertTrue({c["id"]: c for c in core.compare_rig(src, fbx)}["actions"]["pass"])
+
+    def test_uv_overlap_ignores_shared_edges_and_measures_every_tile(self) -> None:
+        def flat(name, uvs):
+            verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.5, 0.0]]
+            faces = [[0, 1, 2], [0, 2, 3]] if len(uvs) == 2 else [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+            return {"name": name, "verts": verts, "faces": faces, "uvs": uvs, "scale": [1.0, 1.0, 1.0], "skinned": False}
+
+        diagonal = flat("Diag", [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]])
+        self.assertEqual(self.by_id(self.mesh_report([diagonal], max_uv_overlap=0.0))["uv_overlap"]["count"], 0.0)
+        c = 64.5 / 128
+        fan = flat("Fan", [[[0.0, 0.0], [1.0, 0.0], [c, c]], [[1.0, 0.0], [1.0, 1.0], [c, c]],
+                           [[1.0, 1.0], [0.0, 1.0], [c, c]], [[0.0, 1.0], [0.0, 0.0], [c, c]]])
+        self.assertEqual(self.by_id(self.mesh_report([fan], max_uv_overlap=0.0))["uv_overlap"]["count"], 0.0)
+        tile = [[1.1, 0.1], [1.4, 0.1], [1.4, 0.4]]
+        stacked = flat("Udim", [tile, tile])
+        report = self.mesh_report([stacked])
+        self.assertIn("uv_overlap", report["failed"])
+
+    def test_only_closed_parts_enclose(self) -> None:
+        roof = {"name": "Roof", "verts": [[-2.0, -2.0, 3.0], [2.0, -2.0, 3.0], [2.0, 2.0, 3.0], [-2.0, 2.0, 3.0]],
+                "faces": [[0, 1, 2, 3]], "uvs": [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        part = self.cube("Part", offset=(0.0, 0.0, 0.0), size=0.2)
+        report = self.mesh_report([roof, part])
+        self.assertIn("floating_parts", report["failed"])
+        self.assertNotIn("enclosed_parts", report["warnings"])
+        shell = self.cube("Shell", offset=(-1.0, -1.0, -1.0), size=3.0)
+        inner = self.cube("Inner", offset=(0.0, 0.0, 0.0), size=0.2)
+        far_box = self.cube("Far", offset=(10.0, 10.0, 10.0), size=1.0)
+        report = self.mesh_report([shell, inner, far_box, dict(roof, name="Lid", verts=[[x, y, 1.5] for x, y, _ in roof["verts"]])])
+        self.assertEqual([r["object"] for r in self.by_id(report)["enclosed_parts"]["where"]], ["Inner"])
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"
