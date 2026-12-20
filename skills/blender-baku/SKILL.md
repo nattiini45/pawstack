@@ -14,10 +14,11 @@ Baku's `ba` keeps a warm Blender 5.3 per named session: edit the live scene with
 5. **Edit with a way back:** `snapshot.save --name <n>` before a risky edit, `snapshot.restore --name <n>` to undo. A throwing `script.run` rolls back and exits 1. Scripts are JavaScript over the bpy API; Python fails to parse, so Python pipelines (`bird-rig`) stay on plain Blender.
 6. **Look before the final render:** `render.contact_sheet` with `views` (no new cameras); open the PNG. Workbench and EEVEE previews need a GPU (exit 5): without one, set the scene engine to Cycles in `script.run` and pass `--preset scene --device CPU`. Look changes follow `game-lookdev` and `look-change`.
 7. **Save, then stop your own session:** `ba --session <job> session.save --path <new file>` overwrites silently, so check the path is free. Then `ba --session <job> session.shutdown` and `ba session.list`. Never stop a session you did not start.
+8. **Check before handing over** in plain headless Blender: `python3 scripts/run_check.py mesh --blend <file>` (normals, geometry, UVs, weights, floating parts, z-fighting), then `run_check.py roundtrip --blend <file> --format glb|fbx` (skinned vertices per frame, bones, actions after re-import). Exit 0 pass, 1 fail, 2 no verdict. Prove a new Blender with `scripts/make_test_asset.py --defect`. Contract: `references/asset-checks.md`.
 
 ## Rules
 - Baku is Blender 5.3. If the project pins any other Blender version, never save its `.blend` with Baku (`game-headless-qa` rule 1): use the pinned Blender, or work on a copy and say so.
 - MCP is optional, added by hand from Baku's README with a unique session name; pawstack configures none.
 - One heavy render per machine (`heavy-run`, ops-and-platform pack).
 
-**Reply:** `ba --version`, session name and ping, commands with exit codes, snapshots, contact sheet (opened), saved file, shutdown, any fallback and why.
+**Reply:** `ba --version`, session name and ping, commands with exit codes, snapshots, contact sheet (opened), saved file, shutdown, check exit codes and `failed`, any fallback and why.
