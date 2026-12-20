@@ -9,8 +9,8 @@ A private sources file (never committed) names each source:
       "<name>": {"git": "<url>", "rev": "<40-hex commit>"},
       "<name>": {"path": "<local checkout>"}}}
 
-A source's root holds `pawstack-pack.json` and `skills/<skill>/SKILL.md`. Only those files are
-read. Git sources are fetched at the pinned commit into a per-rev cache with hooks, submodules
+A source's root holds `pawstack-pack.json` and `skills/<skill>/SKILL.md`. Only those files and the
+support files build.py ships beside each listed SKILL.md are read. Git sources are fetched at the pinned commit into a per-rev cache with hooks, submodules
 and LFS filters disabled; nothing from a source runs.
 """
 

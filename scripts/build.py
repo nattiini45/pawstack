@@ -98,8 +98,16 @@ def to_yaml_inline_scalar(value: str) -> str:
     return json.dumps(value, ensure_ascii=False) if needs_quote else value
 
 
+class NestedMapping(tuple):
+    """Raw lines of a nested frontmatter mapping (e.g. a harness's `metadata:` block); parsed, never emitted."""
+
+
 def parse_frontmatter(text: str, source_label: str) -> tuple[dict[str, Any], list[str], str]:
-    """Parse YAML frontmatter without PyYAML. Returns (fields, key_order, body)."""
+    """Parse YAML frontmatter without PyYAML. Returns (fields, key_order, body).
+
+    A key with no value followed by an indented `child:` line is a nested mapping; its indented
+    block is kept as NestedMapping and dropped by every adapter.
+    """
     text = normalize_lf(text)
     if not text.startswith("---\n"):
         raise ValueError(f"{source_label}: missing opening '---' YAML frontmatter")
@@ -140,6 +148,13 @@ def parse_frontmatter(text: str, source_label: str) -> tuple[dict[str, Any], lis
         if val_str == "":
             items: list[str] = []
             i += 1
+            if i < len(lines) and re.match(r"^[ \t]+[A-Za-z0-9_-]+:(?:[ \t]|$)", lines[i]):
+                nested: list[str] = []
+                while i < len(lines) and (lines[i][:1] in (" ", "\t") or not lines[i].strip()):
+                    nested.append(lines[i])
+                    i += 1
+                fields[key] = NestedMapping(nested)
+                continue
             while i < len(lines) and re.match(r"^[ \t]+-[ \t]+", lines[i]):
                 item = re.sub(r"^[ \t]+-[ \t]+", "", lines[i]).strip()
                 items.append(_unquote_scalar(item))
@@ -384,6 +399,9 @@ def transform_skill_frontmatter(
     source_label: str,
 ) -> str:
     fm_cfg = manifest["frontmatter"]
+    for key in ("name", "description", "manual_only"):
+        if isinstance(fields.get(key), NestedMapping):
+            raise ValueError(f"{source_label}: frontmatter '{key}' must be a plain value, not a nested mapping")
     name = str(fields.get("name", "")).strip()
     if not name:
         raise ValueError(f"{source_label}: missing frontmatter 'name'")
@@ -411,14 +429,14 @@ def transform_skill_frontmatter(
     if mode == "denylist":
         strip = set(fm_cfg.get("strip_fields", [])) | {"name", "description"}
         for key in order:
-            if key in strip:
+            if key in strip or isinstance(fields[key], NestedMapping):
                 continue
             val = fields[key]
             out_lines.extend(_format_yaml_field(key, val))
     elif mode == "allowlist":
         keep = [k for k in fm_cfg.get("keep_fields", ["name", "description"]) if k not in ("name", "description")]
         for key in keep:
-            if key in fields:
+            if key in fields and not isinstance(fields[key], NestedMapping):
                 out_lines.extend(_format_yaml_field(key, fields[key]))
     else:
         raise ValueError(f"Unsupported frontmatter mode {mode!r} in adapter {manifest['id']}")
@@ -579,8 +597,12 @@ def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills
     return out
 
 
+SUPPORT_FILE_KINDS = {("references", ".md"), ("scripts", ".py"), ("templates", ".json"), ("templates", ".md")}
+SUPPORT_DIRS = ("references/", "scripts/", "templates/")
+
+
 def render_skill_support_files(skill_dir: Path, dest_prefix: str, tokens: dict[str, str], source_label: str) -> dict[str, bytes]:
-    """Ship NOTICE.md, Markdown references and Python helpers under the compiled skill.
+    """Ship NOTICE.md, Markdown references, Python helpers and JSON/Markdown templates under the compiled skill.
 
     Markdown resolves layout tokens like SKILL.md; other files are copied with LF endings.
     Symlinks, files resolving outside the skill folder, and non-UTF-8 files are refused.
@@ -596,7 +618,7 @@ def render_skill_support_files(skill_dir: Path, dest_prefix: str, tokens: dict[s
             raise ValueError(f"{source_label}/{rel}: symlinks are not shipped")
         if not p.is_file() or any(part.startswith(".") or part == "__pycache__" for part in path.parts):
             continue
-        if rel != "NOTICE.md" and (path.parts[0], path.suffix) not in {("references", ".md"), ("scripts", ".py")}:
+        if rel != "NOTICE.md" and (path.parts[0], path.suffix) not in SUPPORT_FILE_KINDS:
             continue
         if not p.resolve().is_relative_to(base):
             raise ValueError(f"{source_label}/{rel}: resolves outside the skill folder")
@@ -618,8 +640,8 @@ def render_skill_export(
     The always-on block becomes the single project skill; each playbook becomes a custom
     skill (name + description <= limit + markdown content without the build banner). A skill's
     NOTICE.md is appended verbatim, since a text-only export carries no support files. A skill
-    with `references/` or `scripts/` lists them under `files` and its content names the installed
-    folder that holds them, so relative paths in the playbook resolve.
+    with `references/`, `scripts/` or `templates/` lists them under `files` and its content names the
+    installed folder that holds them, so relative paths in the playbook resolve.
     """
     spec = manifest.get("skill_export") or {}
     paths = manifest["paths"]
@@ -639,11 +661,11 @@ def render_skill_export(
         if notice is not None:
             body = body.rstrip("\n") + "\n\n" + notice.decode("utf-8")
         prefix = f"{skills_subdir}/{skill}/"
-        support = sorted(rel[len(prefix):] for rel in files if rel.startswith(prefix) and rel[len(prefix):].startswith(("references/", "scripts/")))
+        support = sorted(rel[len(prefix):] for rel in files if rel.startswith(prefix) and rel[len(prefix):].startswith(SUPPORT_DIRS))
         entry: dict[str, Any] = {"name": str(fields["name"]), "description": desc, "content": body}
         if support:
             folder = f"{base}/{prefix}"
-            entry["content"] = body.rstrip("\n") + f"\n\nHelper files: paths like `scripts/` and `references/` above are relative to `{folder}` (installed with this pack).\n"
+            entry["content"] = body.rstrip("\n") + f"\n\nHelper files: paths like `scripts/`, `references/` and `templates/` above are relative to `{folder}` (installed with this pack).\n"
             entry["files"] = support
         custom.append(entry)
     project = spec.get("project_skill") or {}
@@ -742,8 +764,7 @@ def build_host_bundle(
         banner = f"<!-- AUTO-GENERATED from skills/{skill}/SKILL.md — do not edit directly -->\n"
         compiled_skill = fm_out + banner + body_resolved.rstrip("\n") + "\n"
         files[f"{skills_subdir}/{skill}/SKILL.md"] = compiled_skill.encode("utf-8")
-        if skill not in skill_dirs:  # external toolkits contribute SKILL.md only
-            files.update(render_skill_support_files(src.parent, f"{skills_subdir}/{skill}", tokens, f"{host}:skills/{skill}"))
+        files.update(render_skill_support_files(src.parent, f"{skills_subdir}/{skill}", tokens, f"{host}:skills/{skill}"))
         if (skill in manual_only_set or bool(fields.get("manual_only", False))) and manifest["frontmatter"].get("manual_only_policy") == "codex":
             files[f"{skills_subdir}/{skill}/agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 
