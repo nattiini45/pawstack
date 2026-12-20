@@ -5108,6 +5108,75 @@ class TestBlenderAssetChecks(unittest.TestCase):
         report = self.mesh_report([shell, inner, far_box, dict(roof, name="Lid", verts=[[x, y, 1.5] for x, y, _ in roof["verts"]])])
         self.assertEqual([r["object"] for r in self.by_id(report)["enclosed_parts"]["where"]], ["Inner"])
 
+    # review round 2 regressions ------------------------------------------------------
+    def test_report_aliases_through_repeats_and_symlinked_folders_never_touch_inputs(self) -> None:
+        core = self.core()
+        asset = self.tmp / "asset.blend"
+        asset.write_bytes(b"BLENDER-fixture")
+        fake = self.fake_blender()
+        out = self.tmp / "out.json"
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(asset), "--report", str(out), "--blender", str(fake))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(asset.read_bytes(), b"BLENDER-fixture")
+        self.assertTrue(json.loads(out.read_text(encoding="utf-8"))["pass"])
+        r = self.launch("mesh", "--blend", str(asset), f"--report={asset}", "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(asset.read_bytes(), b"BLENDER-fixture")
+        real = self.tmp / "exports"
+        real.mkdir()
+        link = self.tmp / "via-link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return
+        with self.assertRaises(core.UsageError):
+            core.parse_roundtrip_args(["--blend", str(asset), "--out", str(real / "new.glb"), "--report", str(link / "new.glb")])
+
+    def test_coincident_sources_within_tolerance_still_map_one_to_one(self) -> None:
+        core = self.core()
+        source = {1: [[0.0, 0.0, 0.0], [1e-7, 0.0, 0.0], [1.0, 0.0, 0.0]], 2: [[0.0, 0.0, 0.0], [1e-7, 0.0, 0.0], [1.0, 0.0, 0.0]]}
+        target = {f: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]] for f in (1, 2)}
+        res = core.compare_positions(source, target, 1e-4)
+        self.assertEqual(res["unmatched_source_verts"], 0, res)
+        self.assertTrue(res["pass"], res)
+
+    def test_longer_fbx_action_suffixes_pair_first(self) -> None:
+        core = self.core()
+        self.assertEqual(core.match_actions(["Run", "Z|Run"], ["B|B|Run", "A|A|Z|Run"]), {"Run": "B|B|Run", "Z|Run": "A|A|Z|Run"})
+
+    def test_a_detached_part_around_the_main_part_is_floating_not_enclosed(self) -> None:
+        main = {"name": "Post", "verts": [[x, y, z] for z in (-2.0, 3.0) for y in (0.0, 1.0) for x in (0.0, 1.0)],
+                "faces": [list(f) for f in self.CUBE_F], "uvs": self.cube()["uvs"], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        ring = {"name": "Ring", "verts": [[x, y, z] for z in (0.2, 0.8) for y in (-0.2, 1.2) for x in (-0.2, 1.2)],
+                "faces": [[0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]],
+                "uvs": [[[0.1 + 0.2 * k, 0.1], [0.25 + 0.2 * k, 0.1], [0.25 + 0.2 * k, 0.3], [0.1 + 0.2 * k, 0.3]] for k in range(4)],
+                "scale": [1.0, 1.0, 1.0], "skinned": False}
+        report = self.mesh_report([main, ring])
+        self.assertIn("floating_parts", report["failed"])
+        self.assertNotIn("enclosed_parts", report["warnings"])
+
+    def test_non_finite_uvs_fail_and_never_reach_the_raster(self) -> None:
+        bad = self.cube()
+        bad["uvs"][0][1] = [float("inf"), 0.5]
+        for limit in (5.0, 100.0):
+            report = self.mesh_report([bad], max_uv_overlap=limit)
+            self.assertEqual(report["failed"], ["uv_non_finite"], limit)
+            json.dumps(report, allow_nan=False)
+
+    def test_a_thin_uv_sliver_over_many_tiles_is_measured_quickly(self) -> None:
+        sliver = self.cube()
+        sliver["uvs"][0] = [[0.5001, 0.0], [0.5002, 0.0], [0.50015, 5000.0], [0.50012, 2500.0]]
+        report = self.mesh_report([sliver])
+        self.assertFalse(self.by_id(report)["uv_overlap"]["skipped"], report["failed"])
+
+    def test_launcher_rejects_an_infinite_timeout_as_a_usage_error(self) -> None:
+        fake = self.fake_blender()
+        for value in ("inf", "nan", "0"):
+            r = self.launch("mesh", "--blend", "a.blend", "--timeout", value, "--blender", str(fake))
+            self.assertEqual(r.returncode, 2, f"{value}: {r.stdout}{r.stderr}")
+            self.assertIn("--timeout", json.loads(r.stdout)["error"])
+            self.assertFalse((self.tmp / "argv.json").exists(), value)
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"

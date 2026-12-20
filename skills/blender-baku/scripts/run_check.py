@@ -17,6 +17,7 @@ error (bad arguments, Blender missing, crash, timeout, missing or malformed repo
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -63,8 +64,8 @@ def split_launcher_args(argv):
                     timeout = float(value)
                 except ValueError:
                     raise core.UsageError(f"--timeout needs seconds, got {value!r}") from None
-                if not timeout > 0:
-                    raise core.UsageError("--timeout must be positive")
+                if not (math.isfinite(timeout) and timeout > 0):
+                    raise core.UsageError(f"--timeout must be a finite number of seconds above 0, got {value!r}")
         elif arg.startswith(("--blender=", "--timeout=")):
             raise core.UsageError(f"use '{arg.split('=', 1)[0]} <value>' with a space")
         else:
@@ -85,13 +86,31 @@ def build_command(blender, check, args, report):
     return [blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", script, "--", *args, "--report", report]
 
 
-def _emit(report, user_report=None):
-    """Print the report and publish it to --report, a path the argument parser already checked aliases no input."""
+def strip_report(args):
+    """Drop every --report given on the command line; Blender only ever sees the launcher's private one."""
+    out, skip = [], False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "--report":
+            skip = True
+        elif not arg.startswith("--report="):
+            out.append(arg)
+    return out
+
+
+def _emit(report, parsed=None):
+    """Print the report and publish it to --report after checking, once more, that it names no input or export."""
     text = json.dumps(report, indent=1, sort_keys=True)
+    user_report = getattr(parsed, "report", None)
     if user_report:
         try:
+            core.check_report_target(parsed)
             with open(user_report, "w", encoding="utf-8") as fh:
                 fh.write(text + "\n")
+        except core.UsageError as exc:
+            report = core.error_report(report.get("check", "usage"), f"usage: {exc}")
+            text = json.dumps(report, indent=1, sort_keys=True)
         except OSError as exc:
             print(f"warning: could not write --report {user_report}: {exc}", file=sys.stderr)
     print(text)
@@ -100,12 +119,8 @@ def _emit(report, user_report=None):
     return core.exit_code(report)
 
 
-def launch(check, args, blender, timeout):
-    user_report = None
-    if "--report" in args:
-        user_report = args[args.index("--report") + 1]
-        i = args.index("--report")
-        args = args[:i] + args[i + 2:]
+def launch(check, args, parsed, blender, timeout):
+    args = strip_report(args)
     with tempfile.TemporaryDirectory(prefix="pawstack-check-") as tmp:
         report_path = os.path.join(tmp, "report.json")
         cmd = build_command(blender, check, args, report_path)
@@ -114,39 +129,43 @@ def launch(check, args, blender, timeout):
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                   encoding="utf-8", errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired:
-            return _emit(core.error_report(check, f"Blender did not finish within {timeout:g} s"), user_report)
+            return _emit(core.error_report(check, f"Blender did not finish within {timeout:g} s"), parsed)
         except OSError as exc:
-            return _emit(core.error_report(check, f"could not start Blender ({blender}): {exc}"), user_report)
+            return _emit(core.error_report(check, f"could not start Blender ({blender}): {exc}"), parsed)
         tail.extend(line[-300:] for line in proc.stdout.splitlines() if line.strip())
         try:
             with open(report_path, encoding="utf-8") as fh:
                 report = json.load(fh)
         except (OSError, ValueError) as exc:
             return _emit(core.error_report(check, f"Blender exited {proc.returncode} without a readable report ({type(exc).__name__})",
-                                           {"log_tail": list(tail)}), user_report)
+                                           {"log_tail": list(tail)}), parsed)
         code = core.exit_code(report)
         if code != core.EXIT_ERROR and proc.returncode != code:
             return _emit(core.error_report(check, f"Blender exited {proc.returncode} but the report says {code}",
-                                           {"log_tail": list(tail)}), user_report)
+                                           {"log_tail": list(tail)}), parsed)
         if code == core.EXIT_ERROR and isinstance(report, dict) and report.get("schema") == core.SCHEMA:
             report.setdefault("log_tail", list(tail))
             report["exit_code"] = core.EXIT_ERROR
-            return _emit(report, user_report)
+            return _emit(report, parsed)
         if code == core.EXIT_ERROR:
-            return _emit(core.error_report(check, "report does not follow " + core.SCHEMA, {"log_tail": list(tail)}), user_report)
+            return _emit(core.error_report(check, "report does not follow " + core.SCHEMA, {"log_tail": list(tail)}), parsed)
         report["command"] = [os.path.basename(cmd[0]), *cmd[1:6], os.path.basename(cmd[6]), *cmd[7:-1], "<report>"]
-        return _emit(report, user_report)
+        return _emit(report, parsed)
 
 
 def main(argv):
     check = argv[0] if argv else None
+    parsed = None
     try:
         rest, blender_arg, timeout = split_launcher_args(argv[1:])
         if check == "which":
             if rest:
                 raise core.UsageError(f"which takes no arguments: {rest}")
         elif check in SCRIPTS:
-            (core.parse_mesh_args if check == "mesh" else core.parse_roundtrip_args)(rest)
+            rest = absolute_paths(rest)
+            parsed = (core.parse_mesh_args if check == "mesh" else core.parse_roundtrip_args)(rest)
+            if parsed.report:
+                parsed.report = os.path.abspath(parsed.report)
         else:
             raise core.UsageError(f"first argument must be mesh, roundtrip or which, got {check!r}")
     except core.UsageError as exc:
@@ -158,7 +177,7 @@ def main(argv):
     if check == "which":
         print(blender)
         return core.EXIT_PASS
-    return launch(check, absolute_paths(rest), blender, timeout)
+    return launch(check, rest, parsed, blender, timeout)
 
 
 if __name__ == "__main__":

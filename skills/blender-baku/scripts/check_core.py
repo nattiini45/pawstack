@@ -99,7 +99,7 @@ def _count(text):
 
 
 def mesh_parser():
-    p = _Parser(prog="mesh_check.py", description="Mesh faults and stats for the objects of one asset.")
+    p = _Parser(prog="mesh_check.py", description="Mesh faults and stats for the objects of one asset.", allow_abbrev=False)
     p.add_argument("--blend", required=True, help=".blend file to open")
     p.add_argument("--objects", nargs="+", help="exact mesh object names (default: every mesh in the view layer)")
     p.add_argument("--report", help="write the JSON report here")
@@ -113,7 +113,7 @@ def mesh_parser():
 
 
 def roundtrip_parser():
-    p = _Parser(prog="roundtrip_check.py", description="Export, re-import and compare per-frame evaluated vertices.")
+    p = _Parser(prog="roundtrip_check.py", description="Export, re-import and compare per-frame evaluated vertices.", allow_abbrev=False)
     p.add_argument("--blend", required=True, help="source .blend file")
     p.add_argument("--format", choices=("glb", "fbx"), help="exporter to run (default glb; taken from --file when given)")
     p.add_argument("--file", help="check this delivered file instead of exporting")
@@ -127,10 +127,10 @@ def roundtrip_parser():
 
 
 def _same_file(a, b):
+    """Same path after resolving symlinks in every existing parent, or the same existing file (hard links)."""
     if not a or not b:
         return False
-    a, b = os.path.abspath(a), os.path.abspath(b)
-    if os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b)):
+    if os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b)):
         return True
     try:
         return os.path.samefile(a, b)
@@ -138,15 +138,16 @@ def _same_file(a, b):
         return False
 
 
-def _report_is_not(args, *flags):
-    for flag in flags:
-        if _same_file(args.report, getattr(args, flag, None)):
+def check_report_target(args):
+    """Raise UsageError when --report names the --blend, --file or --out file; run at parse time and again before publishing."""
+    for flag in ("blend", "file", "out"):
+        if _same_file(getattr(args, "report", None), getattr(args, flag, None)):
             raise UsageError(f"--report would overwrite the --{flag} file {getattr(args, flag)!r}")
 
 
 def parse_mesh_args(argv):
     args = mesh_parser().parse_args(list(argv))
-    _report_is_not(args, "blend")
+    check_report_target(args)
     return args
 
 
@@ -162,7 +163,7 @@ def parse_roundtrip_args(argv):
             raise UsageError("--out keeps a new export; it cannot be combined with --file")
         args.format = FORMATS[ext]
     args.format = args.format or "glb"
-    _report_is_not(args, "blend", "file", "out")
+    check_report_target(args)
     if args.out and os.path.splitext(args.out)[1].lower() not in [e for e, f in FORMATS.items() if f == args.format]:
         raise UsageError(f"--out must end in the {args.format} extension")
     if args.frames is not None:
@@ -335,6 +336,8 @@ def _uv_overlap_pct(uvs, n=128, max_cells=4 * 128 * 128):
             xs, ys = (a[0], b[0], c[0]), (a[1], b[1], c[1])
             x0, x1 = math.ceil(min(xs) * n - 0.5), math.floor(max(xs) * n - 0.5)
             y0, y1 = math.ceil(min(ys) * n - 0.5), math.floor(max(ys) * n - 0.5)
+            if x1 < x0 or y1 < y0:
+                continue
             if (x1 - x0 + 1) * (y1 - y0 + 1) > max_cells:
                 unmeasured += 1
                 continue
@@ -444,9 +447,11 @@ def _object_faults(ob, opts):
         out["uv"] = None
     else:
         uvs = [[tuple(map(float, c)) for c in face] for face in ob["uvs"]]
+        finite = [pts for pts in uvs if all(math.isfinite(x) for c in pts for x in c)]
+        non_finite, uvs = len(uvs) - len(finite), finite
         overlap, unmeasured = _uv_overlap_pct(uvs) if opts["max_uv_overlap"] < 100 else (0.0, 0)
         out["uv"] = {"zero_area": sum(1 for pts in uvs if abs(_polygon_area2(pts)) < 1e-12),
-                     "overlap_pct": overlap, "unmeasured": unmeasured}
+                     "overlap_pct": overlap, "unmeasured": unmeasured, "non_finite": non_finite}
         stats["uv_overlap_pct"] = out["uv"]["overlap_pct"]
     stats["uv_maps"] = int(ob.get("uv_maps", 1 if ob.get("uvs") else 0))
     if "materials" in ob:
@@ -573,17 +578,19 @@ def _floating(objs, touch, geo):
         if islands[g]["closed"]:
             shells[g].append(tris[tj])
 
-    def inside_shell(centre, h):
-        """Ray parity against one closed island only: open surfaces and unrelated shells cannot enclose."""
-        return sum(1 for t in shells[h] if _ray_hits(centre, direction, *(pts[i] for i in t)) is not None) % 2 == 1
+    def inside_shell(point, h):
+        """Ray parity from a vertex of the part against one closed island only: open surfaces and unrelated shells cannot enclose.
+        The part touches nothing here, so one of its vertices is inside a shell exactly when the whole part is."""
+        return sum(1 for t in shells[h] if _ray_hits(point, direction, *(pts[i] for i in t)) is not None) % 2 == 1
 
     for g, isl in enumerate(islands):
         if find(g) == anchor:
             continue
         lo, hi = _bounds([pts[v] for v in isl["verts"]])
         centre = tuple((lo[i] + hi[i]) / 2 for i in range(3))
+        probe = pts[isl["verts"][0]]
         record = {"object": objs[isl["object"]]["name"], "verts": len(isl["verts"]), "centre": [round(x, 4) for x in centre]}
-        (enclosed if any(inside_shell(centre, h) for h in shells if h != g) else floating).append(record)
+        (enclosed if any(inside_shell(probe, h) for h in shells if h != g) else floating).append(record)
     return floating, enclosed
 
 
@@ -623,6 +630,9 @@ def mesh_report(objects, opts, meta=None):
     per_object("material_slots", "empty_slot_faces", severity="warning", detail="faces on an empty or missing material slot (grey in engines)")
     no_uv = [n for n, d in zip(names, data) if d["faces"] and d["uv"] is None]
     items.append(item("uv_missing", len(no_uv), detail="meshes without a UV map", where=no_uv))
+    uv_bad = [(n, d["uv"]["non_finite"]) for n, d in zip(names, data) if d["uv"] and d["uv"]["non_finite"]]
+    items.append(item("uv_non_finite", sum(c for _n, c in uv_bad), detail="faces with NaN or infinite UVs (left out of the other UV checks)",
+                      where=[f"{n}: {c}" for n, c in uv_bad]))
     uv_zero = [(n, d["uv"]["zero_area"]) for n, d in zip(names, data) if d["uv"] and d["uv"]["zero_area"]]
     items.append(item("uv_zero_area", sum(c for _n, c in uv_zero), detail="faces whose UVs have zero area",
                       where=[f"{n}: {c}" for n, c in uv_zero]))
@@ -723,6 +733,58 @@ def _non_finite(points):
     return next((i for i, p in enumerate(points) if not all(math.isfinite(float(x)) for x in p)), None)
 
 
+def _assign(found, source_frames, target_frames, frames, tol):
+    """Pick one source vertex per target vertex. A candidate is compatible when its motion over every sampled frame stays
+    within tol of the target's (or is the closest one). A maximum one-to-one matching on compatible pairs covers as
+    many source vertices as possible; leftover targets are seam splits and take their closest compatible source."""
+    def cost(t, s):
+        return max(_length(_sub(target_frames[f][t], source_frames[f][s])) for f in frames)
+
+    compatible, best = [], []
+    for t, (_d, cands) in enumerate(found):
+        if len(cands) <= 1:
+            compatible.append(list(cands))
+            best.append(cands[0] if cands else None)
+            continue
+        costs = {s: cost(t, s) for s in cands}
+        low = min(costs.values())
+        ok = sorted((s for s in cands if costs[s] <= max(low, tol)), key=lambda s: (costs[s], s))
+        compatible.append(ok)
+        best.append(ok[0])
+    match_s, match_t = {}, {}
+
+    def augment(root):
+        """Iterative Kuhn step: find a free source for root, re-seating earlier targets along the way."""
+        reached, iters, stack = {}, {root: iter(compatible[root])}, [root]
+        while stack:
+            s = next(iters[stack[-1]], None)
+            if s is None:
+                stack.pop()
+                continue
+            if s in reached:
+                continue
+            reached[s] = stack[-1]
+            if s not in match_s:
+                while True:
+                    t = reached[s]
+                    prev = match_t.get(t)
+                    match_s[s], match_t[t] = t, s
+                    if t == root:
+                        return
+                    s = prev
+            holder = match_s[s]
+            iters.setdefault(holder, iter(compatible[holder]))
+            stack.append(holder)
+
+    for t, cands in enumerate(compatible):
+        if cands and cands[0] not in match_s:
+            match_s[cands[0]], match_t[t] = t, cands[0]
+    for t, cands in enumerate(compatible):
+        if cands and t not in match_t:
+            augment(t)
+    return [match_t.get(t, b) for t, b in enumerate(best)]
+
+
 def compare_positions(source_frames, target_frames, tol):
     """Map target vertices to source vertices on the first frame, then measure every frame through that map.
 
@@ -765,21 +827,8 @@ def compare_positions(source_frames, target_frames, tol):
         result["displaced_target_verts"] = len(displaced)
         failed.append({"frame": first, "error": f"{len(displaced)} imported vertices lie outside the source bounds, up to {max(displaced):.6g} m"})
 
-    def cost(t, s):
-        return max(_length(_sub(target_frames[f][t], source_frames[f][s])) for f in usable)
-
-    mapping, uses = [None] * len(target), Counter()
-    for t, (_d, cands) in enumerate(found):
-        if len(cands) == 1:
-            mapping[t] = cands[0]
-            uses[cands[0]] += 1
-    for t, (_d, cands) in enumerate(found):
-        if len(cands) > 1:
-            costs = {s: cost(t, s) for s in cands}
-            low = min(costs.values())
-            mapping[t] = min((s for s in cands if costs[s] <= low + 1e-12), key=lambda s: (uses[s], costs[s], s))
-            uses[mapping[t]] += 1
-    result["unmatched_source_verts"] = len(source) - len(uses)
+    mapping = _assign(found, source_frames, target_frames, usable, tol)
+    result["unmatched_source_verts"] = len(source) - len({s for s in mapping if s is not None})
     worst, worst_frame = (max(displaced), first) if displaced else (0.0, None)
     for frame in usable:
         src, tgt = source_frames[frame], target_frames[frame]
@@ -802,14 +851,15 @@ def compare_positions(source_frames, target_frames, tol):
 
 
 def match_actions(source_names, imported_names):
-    """Pair each source action with one imported action: exact names first, then FBX's 'Rig|Take|Name' renames."""
+    """Pair each source action with one imported action: exact names first, then FBX's 'Rig|Take|Name' renames,
+    longest source name first so 'Z|Run' takes 'A|A|Z|Run' before 'Run' can."""
     remaining = set(imported_names)
     pairs = {}
     for name in sorted(source_names):
         if name in remaining:
             pairs[name] = name
             remaining.discard(name)
-    for name in sorted(n for n in source_names if n not in pairs):
+    for name in sorted((n for n in source_names if n not in pairs), key=lambda n: (-len(n), n)):
         cand = next((c for c in sorted(remaining) if c.endswith("|" + name)), None)
         if cand is not None:
             pairs[name] = cand

@@ -16,7 +16,7 @@ python3 scripts/run_check.py roundtrip --blend <asset.blend> --format glb|fbx [-
 python3 scripts/run_check.py roundtrip --blend <asset.blend> --file <delivered.glb|.fbx>
 ```
 
-Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>` (default 1800; a run past it is exit 2). Blender writes a private report that the launcher then copies to `--report`; a `--report` path naming the `--blend`, `--file` or `--out` file is a usage error (exit 2), so a report can never overwrite an input.
+Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>` (default 1800; a run past it is exit 2). Blender writes a private report that the launcher then copies to `--report`; a `--report` path naming the `--blend`, `--file` or `--out` file, also through a symlinked folder or hard link, is a usage error (exit 2), checked again before publishing, so a report can never overwrite an input or export. Given twice, the last `--report` counts.
 
 ## Exit codes and report
 
@@ -41,7 +41,7 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 | `non_manifold_edges` | gate | edges shared by three or more faces |
 | `loose_geometry` | gate | vertices or edges outside any face |
 | `zero_area_faces` | gate | faces with area below 1e-10 (`where` names face and position) |
-| `uv_missing`, `uv_zero_area` | gate | no UV map; faces collapsed in UV space |
+| `uv_missing`, `uv_zero_area`, `uv_non_finite` | gate | no UV map; faces collapsed in UV space; NaN or infinite UVs (left out of the other UV checks) |
 | `uv_overlap` | gate over `--max-uv-overlap` (5%) | used UV area covered twice, 128x128 cells per tile over every UDIM tile, shared edges counted once; a UV triangle spanning more than 4 tiles makes the check skipped (fail); 100 turns it off for mirrored, stacked or tiling UVs |
 | `unweighted_verts` | gate | skinned vertices without a deform-bone weight above 1e-4 |
 | `negative_scale` | gate | mirrored objects (flip normals on export) |
@@ -50,7 +50,7 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 | `open_boundary` | contextual: `--watertight` | edges with one face |
 | `weight_influences` | warning | more than `--max-influences` (4) bones on a vertex |
 | `zero_length_edges`, `material_slots`, `unapplied_scale` | warning | collapsed edges; faces on empty or missing material slots; scale not 1 |
-| `back_to_back_faces`, `enclosed_parts` | warning | hidden coplanar faces; parts inside one closed part by ray parity (eyes, internals); open surfaces never enclose |
+| `back_to_back_faces`, `enclosed_parts` | warning | hidden coplanar faces; parts inside one closed part, by ray parity from one of their vertices (eyes, internals); open surfaces never enclose |
 
 `stats` holds per-object and total verts, edges, faces, tris, n-gons, islands, UV maps, UV overlap, materials and dimensions. Above `--max-tris` (100000) `z_fighting` and `floating_parts` are skipped and fail; raise it or pass fewer `--objects`.
 
