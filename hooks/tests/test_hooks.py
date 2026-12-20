@@ -5282,6 +5282,29 @@ class TestBlenderAssetChecks(unittest.TestCase):
         out = json.loads(r.stdout)
         self.assertEqual((out["check"], out["ok"], out["exit_code"]), ("mesh", False, 2), out)
 
+    # review round 5 regressions ------------------------------------------------------
+    def test_report_check_flags_must_match_their_counts(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("a", 0), core.item("b", 2, limit=3), core.skipped("c", "too big")])
+        self.assertEqual(core.exit_code(good), 1)
+        a, b, c = good["checks"]
+        for checks in ([{**a, "count": 4}, b, c], [a, {**b, "limit": None}, c], [a, {**b, "count": True}, c],
+                       [a, b, {**c, "pass": True}], [a, b, {k: v for k, v in c.items() if k != "skipped"}],
+                       [a, {**b, "count": float("nan")}, c]):
+            broken = {**good, "checks": checks}
+            self.assertEqual(core.exit_code(broken), 2, checks)
+
+    def test_uv_skip_names_the_cell_budget(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+                 [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]
+        ob = {"name": "Strip", "verts": verts, "faces": [[0, 1, 2, 3], [4, 5, 6]],
+              "uvs": [[[0.0, 0.0], [9.0, 0.0], [9.0, 0.01], [0.0, 0.01]], [[0.0, 0.0], [3.0, 0.0], [0.0, 3.0]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["uv_overlap"]
+        self.assertTrue(check["skipped"], check)
+        self.assertIn("65536 sample cells", check["detail"])
+        self.assertIn("Strip: 1", check["detail"])
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"

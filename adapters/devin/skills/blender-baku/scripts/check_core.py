@@ -62,6 +62,18 @@ def error_report(kind, message, meta=None):
     return report
 
 
+def _check_keeps_contract(c):
+    if not (isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("pass"), bool)
+            and c.get("severity") in ("error", "warning") and isinstance(c.get("skipped"), bool)):
+        return False
+    if c["skipped"]:
+        return c["pass"] is False and c.get("count") is None
+    count, limit = c.get("count"), c.get("limit")
+    if not all(type(v) in (int, float) and math.isfinite(v) for v in (count, limit)):
+        return False
+    return c["pass"] == (count <= limit)
+
+
 def exit_code(report):
     """0 pass, 1 fail, 2 for an error report or anything that does not keep the contract."""
     if not isinstance(report, dict) or report.get("schema") != SCHEMA or report.get("ok") is not True:
@@ -71,8 +83,7 @@ def exit_code(report):
         return EXIT_ERROR
     if not all(isinstance(x, list) for x in (failed, warnings, checks)):
         return EXIT_ERROR
-    if not all(isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("pass"), bool)
-               and c.get("severity") in ("error", "warning") for c in checks):
+    if not all(_check_keeps_contract(c) for c in checks):
         return EXIT_ERROR
     if ([c["id"] for c in checks if not c["pass"] and c["severity"] == "error"] != failed
             or [c["id"] for c in checks if not c["pass"] and c["severity"] == "warning"] != warnings):
@@ -398,7 +409,10 @@ def _polygon_area2(pts):
     return sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
 
 
-def _uv_overlap_pct(uvs, n=128, max_cells=4 * 128 * 128):
+UV_FACE_CELLS = 4 * 128 * 128
+
+
+def _uv_overlap_pct(uvs, n=128, max_cells=UV_FACE_CELLS):
     """Raster every UV tile at n x n cells per tile: a cell is used when its centre lies in a face, overlapped when in
     two faces. Each face is filled as a polygon by crossing parity, so concave faces keep their notches. Crossings use
     each edge with its endpoints in y order and a half-open span, so a sample on an edge shared by two faces lands in
@@ -714,7 +728,8 @@ def mesh_report(objects, opts, meta=None):
     if opts["max_uv_overlap"] >= 100:
         items.append(item("uv_overlap", 0, detail="off: --max-uv-overlap 100 allows any overlap"))
     elif unmeasured:
-        items.append(skipped("uv_overlap", f"UV triangles spanning more than 4 tiles cannot be rasterised ({', '.join(unmeasured)}); "
+        items.append(skipped("uv_overlap", f"UV faces whose bounding box covers more than {UV_FACE_CELLS} sample cells "
+                                           f"(128 per tile side) cannot be rasterised ({', '.join(unmeasured)}); "
                                            "pass --max-uv-overlap 100 to accept tiling UVs"))
     else:
         items.append(item("uv_overlap", worst, limit=opts["max_uv_overlap"], detail="percent of used UV area covered twice, every tile (worst mesh)",
