@@ -32,6 +32,7 @@ import check_core as core
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = {"mesh": "mesh_check.py", "roundtrip": "roundtrip_check.py"}
 PATH_FLAGS = ("--blend", "--file", "--out", "--report")
+MAX_TIMEOUT = 2147483
 
 
 def find_blender(explicit=None, environ=None):
@@ -64,8 +65,8 @@ def split_launcher_args(argv):
                     timeout = float(value)
                 except ValueError:
                     raise core.UsageError(f"--timeout needs seconds, got {value!r}") from None
-                if not (math.isfinite(timeout) and timeout > 0):
-                    raise core.UsageError(f"--timeout must be a finite number of seconds above 0, got {value!r}")
+                if not (math.isfinite(timeout) and 0 < timeout <= MAX_TIMEOUT):
+                    raise core.UsageError(f"--timeout needs seconds above 0 and at most {MAX_TIMEOUT}, got {value!r}")
         elif arg.startswith(("--blender=", "--timeout=")):
             raise core.UsageError(f"use '{arg.split('=', 1)[0]} <value>' with a space")
         else:
@@ -106,13 +107,10 @@ def _emit(report, parsed=None):
     if user_report:
         try:
             core.check_report_target(parsed)
-            with open(user_report, "w", encoding="utf-8") as fh:
-                fh.write(text + "\n")
-        except core.UsageError as exc:
-            report = core.error_report(report.get("check", "usage"), f"usage: {exc}")
+            core.publish_report(report, user_report)
+        except (core.UsageError, OSError, ValueError) as exc:
+            report = core.error_report(report.get("check", "usage"), f"could not write --report: {exc}")
             text = json.dumps(report, indent=1, sort_keys=True)
-        except OSError as exc:
-            print(f"warning: could not write --report {user_report}: {exc}", file=sys.stderr)
     print(text)
     if report.get("error"):
         print(f"error: {report['error']}", file=sys.stderr)
@@ -140,15 +138,19 @@ def launch(check, args, parsed, blender, timeout):
             return _emit(core.error_report(check, f"Blender exited {proc.returncode} without a readable report ({type(exc).__name__})",
                                            {"log_tail": list(tail)}), parsed)
         code = core.exit_code(report)
+        if code != core.EXIT_ERROR and report.get("check") != check:
+            return _emit(core.error_report(check, f"asked for a {check} check, the report is for {report.get('check')!r}",
+                                           {"log_tail": list(tail)}), parsed)
         if code != core.EXIT_ERROR and proc.returncode != code:
             return _emit(core.error_report(check, f"Blender exited {proc.returncode} but the report says {code}",
                                            {"log_tail": list(tail)}), parsed)
-        if code == core.EXIT_ERROR and isinstance(report, dict) and report.get("schema") == core.SCHEMA:
+        if code == core.EXIT_ERROR and isinstance(report, dict) and report.get("schema") == core.SCHEMA and report.get("ok") is False:
             report.setdefault("log_tail", list(tail))
             report["exit_code"] = core.EXIT_ERROR
             return _emit(report, parsed)
         if code == core.EXIT_ERROR:
-            return _emit(core.error_report(check, "report does not follow " + core.SCHEMA, {"log_tail": list(tail)}), parsed)
+            return _emit(core.error_report(check, "report breaks the " + core.SCHEMA + " contract (fields, failed list or exit code disagree)",
+                                           {"log_tail": list(tail)}), parsed)
         report["command"] = [os.path.basename(cmd[0]), *cmd[1:6], os.path.basename(cmd[6]), *cmd[7:-1], "<report>"]
         return _emit(report, parsed)
 

@@ -5177,6 +5177,72 @@ class TestBlenderAssetChecks(unittest.TestCase):
             self.assertIn("--timeout", json.loads(r.stdout)["error"])
             self.assertFalse((self.tmp / "argv.json").exists(), value)
 
+    # review round 3 regressions ------------------------------------------------------
+    def test_report_never_overwrites_an_existing_file_that_is_not_a_report(self) -> None:
+        core = self.core()
+        notes = self.tmp / "notes.txt"
+        notes.write_text("owner notes", encoding="utf-8")
+        report = core.build_report("mesh", [core.item("a", 0)])
+        with self.assertRaises(core.UsageError):
+            core.publish_report(report, str(notes))
+        self.assertEqual(notes.read_text(encoding="utf-8"), "owner notes")
+        old = self.tmp / "old.json"
+        old.write_text(json.dumps(core.error_report("mesh", "earlier run")), encoding="utf-8")
+        core.publish_report(report, str(old))
+        self.assertTrue(json.loads(old.read_text(encoding="utf-8"))["pass"])
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", "asset.blend", "--report", str(notes), "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(notes.read_text(encoding="utf-8"), "owner notes")
+
+    def test_parts_touching_each_other_but_not_the_main_part_are_floating(self) -> None:
+        main = self.cube("Main", size=2.0)
+        a = self.cube("A", offset=(5.0, 0.0, 0.0), size=0.5)
+        b = self.cube("B", offset=(5.25, 0.25, 0.25), size=0.5)
+        for parts in ([main, a, b], [main, b, a]):
+            report = self.mesh_report(parts)
+            self.assertIn("floating_parts", report["failed"], [p["name"] for p in parts])
+            self.assertEqual(sorted(r["object"] for r in self.by_id(report)["floating_parts"]["where"]), ["A", "B"])
+
+    def test_crossing_edges_within_contact_tolerance_touch(self) -> None:
+        def strip(name, verts):
+            return {"name": name, "verts": verts, "faces": [[0, 1, 2, 3]], "uvs": [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]],
+                    "scale": [1.0, 1.0, 1.0], "skinned": False}
+
+        along_x = strip("AlongX", [[-1.0, -0.1, 0.0], [1.0, -0.1, 0.0], [1.0, 0.1, 0.0], [-1.0, 0.1, 0.0]])
+        along_y = strip("AlongY", [[-0.1, -1.0, 0.0015], [0.1, -1.0, 0.0015], [0.1, 1.0, 0.0015], [-0.1, 1.0, 0.0015]])
+        report = self.mesh_report([along_x, along_y])
+        self.assertNotIn("floating_parts", report["failed"], self.by_id(report)["floating_parts"])
+        apart = dict(along_y, verts=[[x, y, 0.01] for x, y, _ in along_y["verts"]])
+        self.assertIn("floating_parts", self.mesh_report([along_x, apart])["failed"])
+
+    def test_concave_uv_faces_do_not_fill_their_notch(self) -> None:
+        l_shape = [[0.9, 0.3], [0.3, 0.3], [0.3, 0.9], [0.1, 0.9], [0.1, 0.1], [0.9, 0.1]]
+        notch = [[0.5, 0.5], [0.8, 0.5], [0.8, 0.8], [0.5, 0.8]]
+        ob = {"name": "Bracket", "verts": [[float(i), 0.0, float(i % 2)] for i in range(10)],
+              "faces": [[0, 1, 2, 3, 4, 5], [6, 7, 8, 9]], "uvs": [l_shape, notch], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob], max_uv_overlap=0.0))["uv_overlap"]
+        self.assertEqual(check["count"], 0.0, check)
+
+    def test_launcher_rejects_reports_that_contradict_themselves_or_the_request(self) -> None:
+        fake = self.fake_blender()
+        for mode in ("liar", "wrongcheck", "badcode"):
+            r = self.launch("mesh", "--blend", "asset.blend", "--blender", str(fake), env={"FAKE_MODE": mode})
+            self.assertEqual(r.returncode, 2, f"{mode}: {r.stdout}{r.stderr}")
+            self.assertFalse(json.loads(r.stdout)["ok"], mode)
+
+    def test_gltf_is_an_input_format_only_and_timeouts_stay_in_range(self) -> None:
+        core = self.core()
+        self.assertEqual(core.parse_roundtrip_args(["--blend", "a.blend", "--file", "Hero.gltf"]).format, "glb")
+        for out in ("new.gltf", "new.fbx"):
+            with self.assertRaises(core.UsageError, msg=out):
+                core.parse_roundtrip_args(["--blend", "a.blend", "--format", "glb", "--out", out])
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", "a.blend", "--timeout", "1e10", "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--timeout", json.loads(r.stdout)["error"])
+        self.assertFalse((self.tmp / "argv.json").exists())
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"
@@ -5184,15 +5250,23 @@ class TestBlenderAssetChecks(unittest.TestCase):
         "open(os.environ['FAKE_LOG'], 'w', encoding='utf-8').write(json.dumps(argv))\n"
         "mode = os.environ.get('FAKE_MODE', 'pass')\n"
         "report = argv[argv.index('--report') + 1] if '--report' in argv else None\n"
-        "base = {'schema': 'pawstack-blender-check/1', 'check': 'mesh', 'ok': True, 'checks': [], 'warnings': []}\n"
+        "check = 'roundtrip' if argv[5].endswith('roundtrip_check.py') else 'mesh'\n"
+        "if mode == 'wrongcheck':\n"
+        "    check = 'roundtrip' if check == 'mesh' else 'mesh'\n"
+        "bad = {'id': 'uv_missing', 'pass': False, 'severity': 'error', 'count': 1, 'limit': 0, 'detail': '', 'where': [], 'skipped': False}\n"
+        "base = {'schema': 'pawstack-blender-check/1', 'check': check, 'ok': True, 'warnings': [], 'stats': {}, 'error': None}\n"
         "if mode == 'crash':\n"
         "    sys.exit(1)\n"
         "if mode == 'garbage':\n"
         "    open(report, 'w').write('not json')\n"
         "    sys.exit(0)\n"
-        "body = dict(base, **{'pass': mode == 'pass', 'failed': [] if mode == 'pass' else ['uv_missing'], 'exit_code': 0 if mode == 'pass' else 1})\n"
+        "failing = mode in ('fail', 'liar')\n"
+        "body = dict(base, **{'pass': not failing, 'checks': [bad] if failing else [], 'failed': ['uv_missing'] if mode == 'fail' else [],\n"
+        "                     'exit_code': 1 if mode == 'fail' else 0})\n"
+        "if mode == 'badcode':\n"
+        "    body['exit_code'] = 1\n"
         "open(report, 'w').write(json.dumps(body))\n"
-        "sys.exit(body['exit_code'])\n"
+        "sys.exit(0 if mode in ('liar', 'badcode') else body['exit_code'])\n"
     )
 
     def fake_blender(self, folder: Path | None = None) -> Path:

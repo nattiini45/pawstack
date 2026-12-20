@@ -16,7 +16,7 @@ python3 scripts/run_check.py roundtrip --blend <asset.blend> --format glb|fbx [-
 python3 scripts/run_check.py roundtrip --blend <asset.blend> --file <delivered.glb|.fbx>
 ```
 
-Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>` (default 1800; a run past it is exit 2). Blender writes a private report that the launcher then copies to `--report`; a `--report` path naming the `--blend`, `--file` or `--out` file, also through a symlinked folder or hard link, is a usage error (exit 2), checked again before publishing, so a report can never overwrite an input or export. Given twice, the last `--report` counts.
+Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>` (default 1800; a run past it is exit 2). Blender writes a private report that the launcher then copies to `--report`; a `--report` path naming the `--blend`, `--file` or `--out` file, also through a symlinked folder or hard link, is a usage error (exit 2), checked again before publishing, and an existing `--report` file is replaced (atomically) only when it already holds a report of this schema, so a report can never overwrite an input, an export or any other file. Given twice, the last `--report` counts.
 
 ## Exit codes and report
 
@@ -24,7 +24,7 @@ Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>`
 |---|---|
 | 0 | every error-severity check passed (warnings may be listed) |
 | 1 | at least one check failed or was skipped |
-| 2 | no verdict: bad arguments, Blender missing, crash, timeout, exporter missing, or a report that is absent or breaks the schema |
+| 2 | no verdict: bad arguments, Blender missing, crash, timeout, exporter missing, or a report that is absent, is for the other check, or breaks the schema (its `failed` list, `pass` and `exit_code` must agree with `checks` and with Blender's exit code) |
 
 The report is JSON with `"schema": "pawstack-blender-check/1"`: `check` (`mesh` or `roundtrip`), `ok` (false only with exit 2, then `error` says why and `log_tail` holds Blender's last lines), `pass`, `exit_code`, `failed` and `warnings` (check ids), `checks` (one entry per check: `id`, `pass`, `severity`, `count`, `limit`, `detail`, `where`, `skipped`), `stats`, `blender` (version) and `command`. `run_check.py` exits 2 when Blender's own exit code disagrees with the report. Quote `failed`, `warnings` and the exit code; never summarise a report you did not read.
 
@@ -42,11 +42,11 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 | `loose_geometry` | gate | vertices or edges outside any face |
 | `zero_area_faces` | gate | faces with area below 1e-10 (`where` names face and position) |
 | `uv_missing`, `uv_zero_area`, `uv_non_finite` | gate | no UV map; faces collapsed in UV space; NaN or infinite UVs (left out of the other UV checks) |
-| `uv_overlap` | gate over `--max-uv-overlap` (5%) | used UV area covered twice, 128x128 cells per tile over every UDIM tile, shared edges counted once; a UV triangle spanning more than 4 tiles makes the check skipped (fail); 100 turns it off for mirrored, stacked or tiling UVs |
+| `uv_overlap` | gate over `--max-uv-overlap` (5%) | used UV area covered twice, 128x128 cells per tile over every UDIM tile; faces filled as polygons, so concave faces keep their notches, and shared edges count once; a UV face spanning more than 4 tiles makes the check skipped (fail); 100 turns it off for mirrored, stacked or tiling UVs |
 | `unweighted_verts` | gate | skinned vertices without a deform-bone weight above 1e-4 |
 | `negative_scale` | gate | mirrored objects (flip normals on export) |
 | `z_fighting` | gate | coplanar overlapping triangles facing the same way within `--eps` (0.001) |
-| `floating_parts` | gate | parts not touching (within `--contact-tol`, 0.002, or by intersection) anything connected to the largest part, unless a closed part encloses them |
+| `floating_parts` | gate | parts not touching anything connected to the largest part (a vertex near a face or an edge near an edge within `--contact-tol`, 0.002, or an edge piercing a face), unless a closed part they do not touch encloses them |
 | `open_boundary` | contextual: `--watertight` | edges with one face |
 | `weight_influences` | warning | more than `--max-influences` (4) bones on a vertex |
 | `zero_length_edges`, `material_slots`, `unapplied_scale` | warning | collapsed edges; faces on empty or missing material slots; scale not 1 |
@@ -66,7 +66,7 @@ Samples every mesh's evaluated world-space vertices on each frame (`--frames 1,1
 | `actions`, `frame_range` | gate | source actions missing; each imported action pairs with one source action, exact name first, then FBX's `Rig\|Rig\|Wave` for `Wave`; ranges apart by more than `--frame-tol` (0.5) |
 | `motion` | warning | the source has actions but no mesh moves on the sampled frames, so `positions` proved little |
 
-An exporter or importer that is not available is exit 2, not a pass. `--out` must be a new path; without it the export lives in a temporary folder. Only the active action of each armature drives the comparison: check other actions by making each active in a copy of the file.
+An exporter or importer that is not available is exit 2, not a pass. `--out` must be a new path ending in `.glb` or `.fbx` to match `--format` (`.gltf` is read as `--file` input only); without it the export lives in a temporary folder. Only the active action of each armature drives the comparison: check other actions by making each active in a copy of the file.
 
 ## Prove the install first
 

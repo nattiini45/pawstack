@@ -18,8 +18,10 @@ Exit codes: 0 every error-severity check passed; 1 a check failed or was skipped
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
+import tempfile
 from collections import Counter, defaultdict
 
 SCHEMA = "pawstack-blender-check/1"
@@ -64,10 +66,61 @@ def exit_code(report):
     """0 pass, 1 fail, 2 for an error report or anything that does not keep the contract."""
     if not isinstance(report, dict) or report.get("schema") != SCHEMA or report.get("ok") is not True:
         return EXIT_ERROR
-    passed, failed = report.get("pass"), report.get("failed")
-    if not isinstance(passed, bool) or not isinstance(failed, list) or passed == bool(failed):
+    passed, failed, checks = report.get("pass"), report.get("failed"), report.get("checks")
+    if not isinstance(passed, bool) or not isinstance(failed, list) or passed == bool(failed) or not isinstance(checks, list):
         return EXIT_ERROR
-    return EXIT_PASS if passed else EXIT_FAIL
+    if not all(isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("pass"), bool)
+               and c.get("severity") in ("error", "warning") for c in checks):
+        return EXIT_ERROR
+    if [c["id"] for c in checks if not c["pass"] and c["severity"] == "error"] != failed:
+        return EXIT_ERROR
+    code = EXIT_PASS if passed else EXIT_FAIL
+    return code if report.get("exit_code", code) == code else EXIT_ERROR
+
+
+def publish_report(report, path):
+    """Write the report to path through a temporary file and an atomic rename. An existing path is replaced only
+    when it is a plain file that already holds a report of this schema, so a report never lands on an asset."""
+    if os.path.lexists(path):
+        reason = None
+        if os.path.islink(path) or not os.path.isfile(path):
+            reason = "is not a plain file"
+        elif os.path.getsize(path) > 64 * 1024 * 1024:
+            reason = "is too large to be a report"
+        else:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    old = json.load(fh)
+            except (OSError, ValueError):
+                old = None
+            if not (isinstance(old, dict) and old.get("schema") == SCHEMA):
+                reason = f"is not a {SCHEMA} report"
+        if reason:
+            raise UsageError(f"--report {path!r} already exists and {reason}; pick a new path")
+    text = json.dumps(report, indent=1, sort_keys=True, allow_nan=False) + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=".report-", suffix=".json", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def finish(report, path=None):
+    """End of a bpy-side check: publish (or print) the report and return its exit code; a report that cannot be written is exit 2."""
+    if path:
+        try:
+            publish_report(report, path)
+        except (UsageError, OSError, ValueError) as exc:
+            report = error_report(report.get("check", "usage"), f"could not write --report: {exc}")
+            print(json.dumps(report, indent=1, sort_keys=True))
+            return EXIT_ERROR
+    else:
+        print(json.dumps(report, indent=1, sort_keys=True, allow_nan=False))
+    return exit_code(report)
 
 
 # ---------------------------------------------------------------- arguments
@@ -164,8 +217,8 @@ def parse_roundtrip_args(argv):
         args.format = FORMATS[ext]
     args.format = args.format or "glb"
     check_report_target(args)
-    if args.out and os.path.splitext(args.out)[1].lower() not in [e for e, f in FORMATS.items() if f == args.format]:
-        raise UsageError(f"--out must end in the {args.format} extension")
+    if args.out and os.path.splitext(args.out)[1].lower() != "." + args.format:
+        raise UsageError(f"--out must end in .{args.format} (.gltf is accepted as --file input only)")
     if args.frames is not None:
         try:
             parse_frames(args.frames)
@@ -248,6 +301,34 @@ def _closest_on_triangle(p, a, b, c):
     return (a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w)
 
 
+def _segment_gap(p0, p1, q0, q1):
+    """Shortest distance between segments p0p1 and q0q1 (Ericson, Real-Time Collision Detection 5.1.9)."""
+    d1, d2, r = _sub(p1, p0), _sub(q1, q0), _sub(p0, q0)
+    a, e, f = _dot(d1, d1), _dot(d2, d2), _dot(d2, r)
+
+    def clamp(x):
+        return min(1.0, max(0.0, x))
+
+    if a <= 1e-24 and e <= 1e-24:
+        return _length(r)
+    if a <= 1e-24:
+        s, t = 0.0, clamp(f / e)
+    else:
+        c = _dot(d1, r)
+        if e <= 1e-24:
+            s, t = clamp(-c / a), 0.0
+        else:
+            b = _dot(d1, d2)
+            denom = a * e - b * b
+            s = clamp((b * f - c * e) / denom) if denom > 1e-24 else 0.0
+            t = (b * s + f) / e
+            if t < 0:
+                s, t = clamp(-c / a), 0.0
+            elif t > 1:
+                s, t = clamp((b - c) / a), 1.0
+    return _length(_sub(_lerp(p0, p1, s), _lerp(q0, q1, t)))
+
+
 def _ray_hits(origin, direction, a, b, c, t_max=math.inf):
     """Möller-Trumbore: distance along the ray to triangle abc, or None."""
     e1, e2 = _sub(b, a), _sub(c, a)
@@ -313,50 +394,36 @@ def _polygon_area2(pts):
     return sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
 
 
-def _owns_edge(u, v):
-    """Half-open fill rule: of the two opposite walks of a shared edge, exactly one owns the samples on it."""
-    dy, dx = v[1] - u[1], v[0] - u[0]
-    return dy < 0 or (dy == 0 and dx > 0)
-
-
 def _uv_overlap_pct(uvs, n=128, max_cells=4 * 128 * 128):
-    """Raster every UV tile at n x n cells per tile: a cell is used when its centre lies in a face, overlapped
-    when in two faces. Shared edges count once. Returns (percent of used cells overlapped, faces too large to measure)."""
+    """Raster every UV tile at n x n cells per tile: a cell is used when its centre lies in a face, overlapped when in
+    two faces. Each face is filled as a polygon by crossing parity, so concave faces keep their notches. Crossings use
+    each edge with its endpoints in y order and a half-open span, so a sample on an edge shared by two faces lands in
+    exactly one. Returns (percent of used cells overlapped, faces too large to measure)."""
     owner, over, unmeasured = {}, set(), 0
     for fi, pts in enumerate(uvs):
         if abs(_polygon_area2(pts)) < 1e-12:
             continue
-        for k in range(1, len(pts) - 1):
-            a, b, c = pts[0], pts[k], pts[k + 1]
-            area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-            if area2 == 0:
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, x1 = math.ceil(min(xs) * n - 0.5), math.floor(max(xs) * n - 0.5)
+        y0, y1 = math.ceil(min(ys) * n - 0.5), math.floor(max(ys) * n - 0.5)
+        if x1 < x0 or y1 < y0:
+            continue
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > max_cells:
+            unmeasured += 1
+            continue
+        edges = [(a, b) if a[1] <= b[1] else (b, a) for a, b in zip(pts, pts[1:] + pts[:1]) if a[1] != b[1]]
+        for cy in range(y0, y1 + 1):
+            py = (cy + 0.5) / n
+            crossings = sorted(lo[0] + (py - lo[1]) * (hi[0] - lo[0]) / (hi[1] - lo[1]) for lo, hi in edges if lo[1] <= py < hi[1])
+            if not crossings:
                 continue
-            if area2 < 0:
-                b, c = c, b
-            xs, ys = (a[0], b[0], c[0]), (a[1], b[1], c[1])
-            x0, x1 = math.ceil(min(xs) * n - 0.5), math.floor(max(xs) * n - 0.5)
-            y0, y1 = math.ceil(min(ys) * n - 0.5), math.floor(max(ys) * n - 0.5)
-            if x1 < x0 or y1 < y0:
-                continue
-            if (x1 - x0 + 1) * (y1 - y0 + 1) > max_cells:
-                unmeasured += 1
-                continue
-            edges = [(u, v, _owns_edge(u, v)) for u, v in ((a, b), (b, c), (c, a))]
             for cx in range(x0, x1 + 1):
                 px = (cx + 0.5) / n
-                for cy in range(y0, y1 + 1):
-                    py = (cy + 0.5) / n
-                    inside = True
-                    for u, v, owned in edges:
-                        e = (v[0] - u[0]) * (py - u[1]) - (v[1] - u[1]) * (px - u[0])
-                        if e < 0 or (e == 0 and not owned):
-                            inside = False
-                            break
-                    if not inside:
-                        continue
-                    key = (cx, cy)
-                    if owner.setdefault(key, fi) != fi:
-                        over.add(key)
+                if sum(1 for x in crossings if px < x) % 2 == 0:
+                    continue
+                key = (cx, cy)
+                if owner.setdefault(key, fi) != fi:
+                    over.add(key)
     return round(100.0 * len(over) / max(len(owner), 1), 2), unmeasured
 
 
@@ -546,7 +613,9 @@ def _contact_and_zfight(objs, opts):
                 gj = tri_island[tj]
                 if gj == gi or (min(gi, gj), max(gi, gj)) in touch:
                     continue
-                if _ray_hits(p0, direction, *(pts[i] for i in tris[tj]), t_max=length) is not None:
+                corners = [pts[i] for i in tris[tj]]
+                if (_ray_hits(p0, direction, *corners, t_max=length) is not None
+                        or any(_segment_gap(p0, p1, corners[k], corners[(k + 1) % 3]) <= tol for k in range(3))):
                     touch.add((min(gi, gj), max(gi, gj)))
     return touch, zf, back, (islands, pts, tris, tri_island)
 
@@ -590,7 +659,7 @@ def _floating(objs, touch, geo):
         centre = tuple((lo[i] + hi[i]) / 2 for i in range(3))
         probe = pts[isl["verts"][0]]
         record = {"object": objs[isl["object"]]["name"], "verts": len(isl["verts"]), "centre": [round(x, 4) for x in centre]}
-        (enclosed if any(inside_shell(probe, h) for h in shells if h != g) else floating).append(record)
+        (enclosed if any(inside_shell(probe, h) for h in shells if find(h) != find(g)) else floating).append(record)
     return floating, enclosed
 
 

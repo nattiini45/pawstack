@@ -12,7 +12,6 @@ the file and compares the same frames. Exits 0 pass, 1 fail, 2 error (an exporte
 not available is an error, not a pass).
 """
 
-import json
 import os
 import sys
 import tempfile
@@ -146,15 +145,6 @@ def run(args, meta):
     return report
 
 
-def _write(report, path):
-    text = json.dumps(report, indent=1, sort_keys=True, allow_nan=False)
-    if path:
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text + "\n")
-    else:
-        print(text)
-
-
 def main(argv):
     meta = {"blender": bpy.app.version_string, "online_access": bool(getattr(bpy.app, "online_access", False))}
     report_path = None
@@ -165,8 +155,7 @@ def main(argv):
         report = run(args, meta)
     except Exception as exc:  # every failure becomes an error report with exit 2
         report = core.error_report("roundtrip", f"{type(exc).__name__}: {exc}", meta)
-    _write(report, report_path)
-    return core.exit_code(report)
+    return core.finish(report, report_path)
 
 
 if __name__ == "__main__":
