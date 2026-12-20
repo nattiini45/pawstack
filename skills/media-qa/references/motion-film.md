@@ -17,8 +17,8 @@ These are defaults, not law. A reference the owner gave, a brand rule, or a beat
 
 ## Inside a scene
 - **Pause test:** stop at any second and something meaningful is mid-flight: a reveal landing, the camera travelling with intent, the UI doing what the narration says. Breathing, floating or pulsing loops are not motion. A scene that runs out of story needs story, not wobble. A character's idle is acting and is fine.
-- **Cause and effect on the same frame:** an effect (a ripple, a recoil, a reveal) starts on the frame of its cause, never a few frames later. Big masses rebound slower than small ones.
-- **Stillness before the payoff:** leave 0.3-0.75 s between an action and its result, then play the result at normal speed.
+- **Feedback on the same frame:** direct feedback (a press state, a ripple, a recoil) starts on the frame of its cause, never a few frames later. Big masses rebound slower than small ones.
+- **Stillness before the payoff:** a separate dramatic result the beat builds to (the reveal, not the click's own feedback) lands 0.3-0.75 s after the action, then plays at normal speed.
 - **Titles land and hold still;** the motion moves on to the next element or the camera.
 
 ## Timing defaults
@@ -34,4 +34,4 @@ These are defaults, not law. A reference the owner gave, a brand rule, or a beat
 | Beat grid | frames per beat = fps x 60 / BPM, computed from each beat's index and rounded, never by adding a rounded beat (that drifts) |
 
 ## Check it on the delivered file
-Judge seams from frames at the real rate, not from a scrub: `ffmpeg -ss <cut - 0.2> -i film.mp4 -t 0.4 seam_%03d.png`, then open every frame. Check that both sides move at the cut, on the same axis and in the same direction, that the scale signs match, that no frame shows both scenes unless the transition means to, and that there is no flash frame. Write findings as `seam 00:12.400: exit moves left, entry starts from rest -> dead beat`.
+Judge seams from frames at the real rate, not from a scrub. Give each cut and each version of the film its own new, empty folder, so no frame from another cut is mistaken for a flash: `mkdir seams-v3-00m12s400 && ffmpeg -ss <cut - 0.2> -i film.mp4 -t 0.4 seams-v3-00m12s400/%03d.png`, then open every frame in that folder. Check that both sides move at the cut, on the same axis and in the same direction, that the scale signs match, that no frame shows both scenes unless the transition means to, and that there is no flash frame. Write findings as `seam 00:12.400: exit moves left, entry starts from rest -> dead beat`.

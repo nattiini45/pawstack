@@ -3366,7 +3366,8 @@ class TestMediaQaMotionReview(unittest.TestCase):
             self.assertIn(name, skill)
             self.assertTrue((self.SKILL / name).is_file(), name)
         template = (self.SKILL / "templates" / "cut-review.md").read_text(encoding="utf-8")
-        self.assertIn("| ID · time | Evidence and effect | Proposed fix · protect | Decision |", template)
+        self.assertIn("| ID · range | Evidence and effect | Proposed fix · protect | Decision |", template)
+        self.assertRegex(template, r"\| S1\.1 · \d\d:\d\d\.\d{3}-\d\d:\d\d\.\d{3} \|")
         self.assertIn("Coverage", template)
 
     def test_every_host_ships_the_files_and_hark_carries_the_notice(self) -> None:
@@ -3375,11 +3376,11 @@ class TestMediaQaMotionReview(unittest.TestCase):
             manifest, _ = paw_build.load_adapter(self.ROOT, host)
             subdir = manifest["paths"]["skills_subdir"].strip("/")
             bundle = paw_build.build_host_bundle(self.ROOT, host, "all")
-            if f"{subdir}/media-qa/SKILL.md" not in bundle:
-                continue
+            self.assertIn(f"{subdir}/media-qa/SKILL.md", bundle, host)
             for rel in ("NOTICE.md", "references/motion-film.md", "references/cut-review.md", "templates/cut-review.md"):
                 self.assertIn(f"{subdir}/media-qa/{rel}", bundle, host)
-            if "hark-skills.json" in bundle:
+            if host == "hark":
+                self.assertIn("hark-skills.json", bundle)
                 skills = {s["name"]: s for s in json.loads(bundle["hark-skills.json"].decode("utf-8"))["custom_skills"]}
                 self.assertIn("Apache License", skills["media-qa"]["content"])
                 self.assertIn("templates/cut-review.md", skills["media-qa"]["files"])

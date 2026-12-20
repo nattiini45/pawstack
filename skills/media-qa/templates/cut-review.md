@@ -3,9 +3,9 @@
 Source cut: <file, frame rate, duration> · Protected: <ranges> · Bar: <approved passage>
 
 ## Decisions
-| ID · time | Evidence and effect | Proposed fix · protect | Decision |
+| ID · range | Evidence and effect | Proposed fix · protect | Decision |
 |---|---|---|---|
-| S1.1 · 00:01.300 | Confirmed: the caption covers the switch while it is clicked, so the viewer misses which one changed. | Move the caption to the empty top band. Keep framing and timing. | awaiting |
+| S1.1 · 00:01.000-00:03.000 | Confirmed: at 00:01.300 the caption covers the switch as it is clicked, so the viewer misses which one changed. | Move the caption to the empty top band for its whole range. Keep framing and timing. | awaiting |
 
 Answer per row: apply, keep, or discuss. Rows not approved stay out of the edit.
 
