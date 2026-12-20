@@ -64,8 +64,8 @@ def _paeth(a: int, b: int, c: int) -> int:
     return b if pb <= pc else c
 
 
-def read_png_rgb(path: Path, exact=None):
-    """Return RGB8 for statistics; optionally keep unrounded RGB16 × alpha16 for exact comparison."""
+def read_png_rgb(path: Path, exact=None, alpha_out=None):
+    """Return RGB8 for statistics; optionally keep unrounded RGB16 × alpha16 for exact comparison and alpha on a 0..65535 scale."""
     if not path.is_file():
         raise InputError(f"{path}: file not found")
     data = path.read_bytes()
@@ -154,6 +154,8 @@ def read_png_rgb(path: Path, exact=None):
             if exact is not None:
                 factor = alpha * scale * scale
                 exact.extend((r * factor, g * factor, b * factor))
+            if alpha_out is not None:
+                alpha_out.append(alpha * scale)
             a = alpha >> shift
             out[o] = (r >> shift) * a // 255
             out[o + 1] = (g >> shift) * a // 255
@@ -765,9 +767,9 @@ def cmd_ref(args) -> int:
         if abs(ds) > args.sat_tol + TOL_EPS:
             flags.append(f"{'oversaturated' if ds > 0 else 'desaturated'} {a['saturation']:.3f} -> {b['saturation']:.3f} saturation")
         la, lb = a["local_contrast_8x8"], b["local_contrast_8x8"]
-        if la > args.min_local and lb < args.flat_ratio * la:
+        if la > args.min_local and lb + TOL_EPS < args.flat_ratio * la:
             flags.append(f"flat: 8x8 local contrast {la:.2f} -> {lb:.2f}")
-        elif lb > args.min_local and lb * args.flat_ratio > la:
+        elif lb > args.min_local and lb * args.flat_ratio > la + TOL_EPS:
             flags.append(f"busier: 8x8 local contrast {la:.2f} -> {lb:.2f} (noise, grain or over-sharpening)")
         cells.append({"cell": name, "box_px": box, "ref": shown(a), "render": shown(b), "flags": flags})
     flagged = [c for c in cells if c["flags"]]
@@ -787,8 +789,8 @@ def cmd_ref(args) -> int:
 def cmd_sunsky(args) -> int:
     if not args.min_ev < args.max_ev:
         raise InputError("--min-ev must be below --max-ev")
-    exact = array("I")
-    w, h, _ = read_png_rgb(Path(args.image), exact)
+    exact, alpha = array("I"), array("I")
+    w, h, _ = read_png_rgb(Path(args.image), exact, alpha)
 
     def mean_linear(box):
         s = [0.0, 0.0, 0.0]
@@ -801,6 +803,10 @@ def cmd_sunsky(args) -> int:
         return [v / n for v in s]
 
     lit_box, shade_box = parse_box(args.lit, w, h, "--lit"), parse_box(args.shade, w, h, "--shade")
+    for flag, box in (("--lit", lit_box), ("--shade", shade_box)):
+        if any(alpha[i] != 65535 for i in box_indices(w, box)):
+            raise InputError(f"{flag} box {box} holds translucent pixels; sRGB values cannot be decoded after compositing, "
+                             "so capture the patch opaque (alpha off or flattened in the renderer)")
     lit, shade = mean_linear(lit_box), mean_linear(shade_box)
     y_lit, y_shade = (sum(LW[c] * v[c] for c in range(3)) for v in (lit, shade))
     ev = math.log2(y_lit / y_shade) if y_lit > 0 and y_shade > 0 else None

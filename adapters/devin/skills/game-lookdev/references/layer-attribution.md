@@ -39,7 +39,7 @@ Capture every view from the same build, camera bookmark, seed, time and resoluti
 python3 scripts/lookdev_check.py attribute --base shots/final.png --off fog=shots/no-fog.png \
   --off ao=shots/no-ao.png --off post=shots/no-post.png --ref ref/target.png --region 0.1,0.5,0.4,0.9 --json-out r3/attr.json
 ```
-   With `--ref` the ranking is how much of the gap to the reference each switch-off closes (negative means that layer helps); a layer whose switch-off closes a positive share is a candidate to tune. If the region already matches, stop. If no full switch-off improves the match, a layer may only be too strong or too weak: try intermediate strengths of the top layers before switching more layers or looking at how they interact. Without `--ref`, the ranking is how much each layer changes the region and only orders what to inspect first. Exit 1 names a dead switch: a switch-off frame identical to the base proves nothing.
+   With `--ref` the ranking is how much of the gap to the reference each switch-off closes ; a layer whose switch-off closes a positive share is a candidate to tune. A negative share only says that removing the whole layer moves away from the reference: the layer can still be too strong or too weak by part of its contribution. If the region already matches, stop. If no full switch-off improves the match, try intermediate strengths of the layers with the largest contribution before switching more layers or looking at how they interact. Without `--ref`, the ranking is how much each layer changes the region and only orders what to inspect first. Exit 1 names a dead switch: a switch-off frame identical to the base proves nothing.
 4. Open the top-ranked pair, fix that layer, re-capture, rerun. Two tuning passes that do not narrow the gap mean a missing mechanism, not wrong numbers.
 5. Prove the switch restores the baseline: `compare --expect-identical`.
 
@@ -47,7 +47,7 @@ python3 scripts/lookdev_check.py attribute --base shots/final.png --off fog=shot
 Judge lighting before materials. With every surface the same matte grey and front faces only (double-sided clay hides flipped normals and missing backs), the frame must read: one clear key direction, readable forms, shade neither crushed nor milky, the focal anchor first in the `squint` thumbnail. Log "clay signed off" with the camera bookmarks in the critique log before tuning materials or post. A look that only works with textures on is a lighting fault wearing a material.
 
 ## 5. Sun to shade ratio
-Daylight reads crisp or overcast mostly from how much brighter sunlit surfaces are than shaded ones on the same material. Pick a patch in direct sun and one in shade on one material, ideally in clay with tone mapping off. `sunsky` decodes the PNG as sRGB, so the capture must still be sRGB-encoded with tone mapping off; save the engine's sRGB output, or convert a linear export to sRGB with a colour-managed tool first:
+Daylight reads crisp or overcast mostly from how much brighter sunlit surfaces are than shaded ones on the same material. Pick a patch in direct sun and one in shade on one material, ideally in clay with tone mapping off. `sunsky` decodes the PNG as sRGB, so the capture must still be sRGB-encoded with tone mapping off, and opaque in both boxes (it refuses translucent pixels); save the engine's sRGB output, or convert a linear export to sRGB with a colour-managed tool first:
 ```
 python3 scripts/lookdev_check.py sunsky shots/clay-lit.png --lit 0.10,0.60,0.30,0.80 --shade 0.55,0.60,0.75,0.80 --json-out r1/sunsky.json
 ```

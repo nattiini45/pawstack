@@ -3699,6 +3699,21 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("flat: 8x8 local contrast", r.stdout)
 
+    def test_ref_contrast_ratio_equal_to_flat_ratio_passes(self) -> None:
+        # 20 of 64 pixels raised by 25 versus by 15: local contrast 11.588 -> 6.953, exactly 0.6x in exact arithmetic
+        ref = self.png("eq-ref.png", lambda x, y: (125,) * 3 if y * 8 + x < 20 else (100,) * 3, w=8, h=8)
+        render = self.png("eq-render.png", lambda x, y: (115,) * 3 if y * 8 + x < 20 else (100,) * 3, w=8, h=8)
+        r = self.run_tool("ref", "--ref", ref, "--render", render, "--grid", "1x1", "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_sunsky_refuses_translucent_samples(self) -> None:
+        img = self.png("alpha.png", lambda x, y: (200, 200, 184, 255) if x < 32 else (81, 90, 103, 128))
+        r = self.run_tool("sunsky", img, "--lit", "0,0,0.5,1", "--shade", "0.5,0,1,1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("translucent", r.stderr)
+        r = self.run_tool("sunsky", img, "--lit", "0,0,0.25,1", "--shade", "0.25,0,0.5,1", "--min-ev", "-1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_grids_larger_than_the_image_are_refused(self) -> None:
         tiny = self.png("tiny.png", lambda x, y: (10, 20, 30), w=2, h=2)
         r = self.run_tool("ref", "--ref", tiny, "--render", tiny)
