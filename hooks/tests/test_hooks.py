@@ -3692,6 +3692,13 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("flat: 8x8 local contrast", r.stdout)
 
+    def test_ref_measures_contrast_along_the_long_axis_of_narrow_cells(self) -> None:
+        rows = self.png("rows.png", lambda x, y: (122, 122, 122) if y % 2 else (138, 138, 138), w=4, h=16)
+        flat = self.png("flat4.png", lambda x, y: (130, 130, 130), w=4, h=16)
+        r = self.run_tool("ref", "--ref", rows, "--render", flat, "--grid", "4x1", "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("flat: 8x8 local contrast", r.stdout)
+
     def test_grids_larger_than_the_image_are_refused(self) -> None:
         tiny = self.png("tiny.png", lambda x, y: (10, 20, 30), w=2, h=2)
         r = self.run_tool("ref", "--ref", tiny, "--render", tiny)
@@ -3708,7 +3715,8 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         worse = self.png("w.png", lambda x, y: (80, 80, 80))
         r = self.run_tool("attribute", "--base", base, "--off", f"ao={worse}", "--ref", ref)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("no switch-off closes any of the gap", r.stdout)
+        self.assertIn("no full switch-off improves the match", r.stdout)
+        self.assertIn("intermediate strengths", r.stdout)
 
     def test_attribute_reports_a_region_that_already_matches(self) -> None:
         base = self.png("same.png", lambda x, y: (90, 90, 90))

@@ -560,7 +560,7 @@ def write_json(path, result: dict) -> None:
 
 
 def region_stats(w: int, rgb, lum, box) -> dict:
-    """Luma percentiles, mean HSV saturation and median 8x8 local contrast (luma std) inside one box."""
+    """Luma percentiles, mean HSV saturation and median local contrast (luma std in windows up to 8x8) inside one box."""
     hist = [0] * 256
     sats = []
     n = 0
@@ -572,11 +572,11 @@ def region_stats(w: int, rgb, lum, box) -> dict:
             sats.append((mx - min(rgb[k], rgb[k + 1], rgb[k + 2])) / mx)
         n += 1
     x0, y0, x1, y1 = box
-    step = 8 if min(x1 - x0, y1 - y0) >= 8 else max(1, min(x1 - x0, y1 - y0))
+    sx, sy = min(8, x1 - x0), min(8, y1 - y0)
     stds = []
-    for by in window_starts(y0, y1, step):
-        for bx in window_starts(x0, x1, step):
-            vals = [lum[y * w + x] for y in range(by, by + step) for x in range(bx, bx + step)]
+    for by in window_starts(y0, y1, sy):
+        for bx in window_starts(x0, x1, sx):
+            vals = [lum[y * w + x] for y in range(by, by + sy) for x in range(bx, bx + sx)]
             m = sum(vals) / len(vals)
             stds.append(math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)))
     p = {f"p{int(q * 100):02d}": percentile(hist, n, q) for q in (0.01, 0.05, 0.95, 0.99)}
@@ -710,7 +710,8 @@ def cmd_attribute(args) -> int:
     elif gap == 0:
         notes.append("nothing to fix in this region; stop here")
     elif all(r["gap_closed_pct"] <= 0 for r in rows):
-        notes.append("no switch-off closes any of the gap: the fault is in a layer not switched here or in how layers interact")
+        notes.append("no full switch-off improves the match: try intermediate strengths of the top layers before switching "
+                     "more layers or looking at how layers interact")
     rows = [shown(r) for r in rows]
     result = {"note": "Ranks layers by what switching each one off does to this region; confirm by opening the frames.",
               "base": str(args.base), "ref": str(args.ref) if args.ref else None, "size": [w, h], "region_px": box,
@@ -820,7 +821,7 @@ def cmd_sunsky(args) -> int:
     cooler = None
     if blue_red(lit) is not None and blue_red(shade) is not None:
         cooler = blue_red(shade) > blue_red(lit)
-    result = {"note": "Display-linear ratio of this PNG. For the scene ratio, capture one clay material with tone mapping off.",
+    result = {"note": "Decodes the PNG as sRGB. For the scene ratio, capture one clay material with tone mapping off, still sRGB-encoded.",
               "image": str(args.image), "lit_box_px": lit_box, "shade_box_px": shade_box,
               "lit_linear_rgb": [round(v, 5) for v in lit], "shade_linear_rgb": [round(v, 5) for v in shade],
               "lit_over_shade": round(y_lit / y_shade, 3) if ev is not None else None,
@@ -883,7 +884,7 @@ def main(argv=None) -> int:
     g.add_argument("--json-out", help="Write the full diagnostics as JSON")
     g.add_argument("--strict", action="store_true", help="Exit 1 when any cell is flagged")
     y = sub.add_parser("sunsky", help="Sunlit-over-shade luminance ratio in EV from two boxes on one material")
-    y.add_argument("image")
+    y.add_argument("image", help="sRGB-encoded PNG (convert linear exports first)")
     y.add_argument("--lit", required=True, help="Normalised x0,y0,x1,y1 box in direct sun")
     y.add_argument("--shade", required=True, help="Normalised box on the same material in shade")
     y.add_argument("--min-ev", type=float, default=1.0, help="Below this the frame reads overcast or over-filled (default 1)")
