@@ -65,63 +65,91 @@ CLOCK = r"""
   window.cancelAnimationFrame = id => { queue.delete(id); };
 
   const vids = new Set();
-  const nativePause = HTMLMediaElement.prototype.pause;
+  const touched = new Set();
+  const proto = HTMLMediaElement.prototype;
+  const nativePause = proto.pause;
+  const timeProp = Object.getOwnPropertyDescriptor(proto, 'currentTime');
+  const rateProp = Object.getOwnPropertyDescriptor(proto, 'playbackRate');
   const FRAME_BIAS = 0.0005;
-  const anchor = (v, at) => { v.__anchorVt = at; v.__pos0 = v.currentTime; v.__rate = v.playbackRate; v.__lastTarget = v.currentTime; };
-  HTMLMediaElement.prototype.play = function () {
+  let internal = false;
+  let frameS = 1 / 60;
+  const position = v => {
+    const t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
+    return v.loop && v.duration ? t % v.duration : Math.min(t, (v.duration || Infinity) - 0.001);
+  };
+  const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
+  Object.defineProperty(proto, 'currentTime', {
+    configurable: true,
+    get() { return timeProp.get.call(this); },
+    set(t) {
+      timeProp.set.call(this, t);
+      if (internal) return;
+      touched.add(this);
+      if (this.__playing) anchor(this, timeProp.get.call(this));
+    },
+  });
+  Object.defineProperty(proto, 'playbackRate', {
+    configurable: true,
+    get() { return rateProp.get.call(this); },
+    set(r) {
+      const pos = this.__playing ? position(this) : null;
+      rateProp.set.call(this, r);
+      if (pos !== null) anchor(this, pos);
+    },
+  });
+  proto.play = function () {
     vids.add(this);
-    if (!this.__playing) { anchor(this, vt); this.__playing = true; }
+    if (!this.__playing) { anchor(this, this.currentTime); this.__playing = true; }
     nativePause.call(this);
     this.dispatchEvent(new Event('playing'));
     return Promise.resolve();
   };
-  HTMLMediaElement.prototype.pause = function () { this.__playing = false; nativePause.call(this); };
-  Object.defineProperty(HTMLMediaElement.prototype, 'paused', { get() { return !this.__playing; }, configurable: true });
+  proto.pause = function () {
+    if (this.__playing) { const pos = position(this); internal = true; this.currentTime = pos; internal = false; }
+    this.__playing = false;
+    nativePause.call(this);
+  };
+  Object.defineProperty(proto, 'paused', { get() { return !this.__playing; }, configurable: true });
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
-    if (!vids.has(v) && v.autoplay) { vids.add(v); anchor(v, vt); v.__playing = true; nativePause.call(v); }
+    if (!vids.has(v) && v.autoplay) { vids.add(v); anchor(v, v.currentTime); v.__playing = true; nativePause.call(v); }
   });
-  const seek = (v, t, start = true) => new Promise(resolve => {
+  const stall = (v, t, why) => {
+    v.__dead = true;
+    return { src: v.currentSrc || v.getAttribute('src') || '', target: Math.round(t * 1000) / 1000, at: Math.round(v.currentTime * 1000) / 1000, why };
+  };
+  const settle = (v, t, start) => new Promise(resolve => {
     let timer = 0;
     const finish = why => {
       clearTimeout(timer);
       v.removeEventListener('seeked', onSeeked);
       v.removeEventListener('error', onError);
-      if (why) { v.__lastTarget = v.currentTime; v.__failedAt = vt; }
-      resolve(why ? { src: v.currentSrc, target: Math.round(t * 1000) / 1000, at: Math.round(v.currentTime * 1000) / 1000, why } : null);
+      resolve(why ? stall(v, t, why) : null);
     };
-    const onSeeked = () => finish(Math.abs(v.currentTime - t) > 0.01 ? 'landed' : null);
+    const onSeeked = () => v.seeking || finish(Math.abs(v.currentTime - t) > Math.min(0.01, frameS / 4) ? 'landed' : null);
     const onError = () => finish('error');
     v.addEventListener('seeked', onSeeked);
     v.addEventListener('error', onError);
     timer = setTimeout(() => finish('timeout'), 5000);
-    if (start) v.currentTime = t;
+    if (start) { internal = true; v.currentTime = t; internal = false; }
   });
-
-  const rebase = at => {
-    for (const v of vids) {
-      if (v.__playing && (Math.abs(v.currentTime - v.__lastTarget) > 0.01 || v.playbackRate !== v.__rate)) anchor(v, at);
-    }
-  };
   const sync = async () => {
     const pending = [];
     for (const v of vids) {
-      if (!v.__playing || !v.duration || v.readyState < 1 || v.__failedAt === vt) continue;
-      let t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
-      t = v.loop ? t % v.duration : Math.min(t, v.duration - 0.001);
-      t = Math.min(t + FRAME_BIAS, v.duration - 0.001);
-      v.__lastTarget = t;
-      if (Math.abs(v.currentTime - t) > 0.0002) pending.push(seek(v, t));
-      else if (v.seeking) pending.push(seek(v, t, false));
+      if (!v.__playing || v.__dead || !v.duration || v.readyState < 1) continue;
+      const t = Math.min(position(v) + FRAME_BIAS, v.duration - 0.001);
+      if (Math.abs(v.currentTime - t) > 0.0002) pending.push(settle(v, t, true));
     }
+    for (const v of touched) {
+      if (!v.__dead && v.seeking) pending.push(settle(v, v.currentTime, false));
+    }
+    touched.clear();
     return (await Promise.all(pending)).filter(Boolean);
   };
   const broken = () => {
     const out = [];
     for (const v of vids) {
-      if (!v.__playing || v.__reported || !(v.error || v.readyState < 2)) continue;
-      v.__reported = true;
-      out.push({ src: v.currentSrc || v.getAttribute('src') || '', target: Math.round((v.__lastTarget || 0) * 1000) / 1000,
-                 at: Math.round(v.currentTime * 1000) / 1000, why: v.error ? 'media error ' + v.error.code : 'no frame data' });
+      if (!v.__playing || v.__dead || !(v.error || v.readyState < 2)) continue;
+      out.push(stall(v, position(v), v.error ? 'media error ' + v.error.code : 'no frame data'));
     }
     return out;
   };
@@ -129,16 +157,15 @@ CLOCK = r"""
   let rec0 = null;
   window.__arm = () => { rec0 = vt; };
   window.__step = async (dtMs, y) => {
-    const before = vt;
+    if (dtMs > 0) frameS = dtMs / 1000;
+    const stalls = await sync();
     vt += dtMs;
     adopt();
     if (y !== null) window.scrollTo(0, y);
-    rebase(before);
     if (rec0 !== null && typeof window.__recordFrame === 'function') {
       try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
     }
-    rebase(vt);
-    const stalls = await sync();
+    stalls.push(...await sync());
     const cbs = [...queue.values()];
     queue.clear();
     for (const cb of cbs) { try { cb(vt); } catch (e) { console.error(e); } }
@@ -148,7 +175,6 @@ CLOCK = r"""
       const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
       if (end !== Infinity && t >= end) a.finish(); else a.currentTime = t;
     }
-    rebase(vt);
     stalls.push(...await sync());
     if (rec0 !== null) stalls.push(...broken());
     return { t: rec0 === null ? 0 : (vt - rec0) / 1000, stalls };
@@ -447,6 +473,17 @@ def partial_path(out: Path) -> Path:
     return out.with_name(f"{out.stem}.partial-{os.getpid()}{out.suffix}")
 
 
+def output_paths(out: Path) -> list[Path]:
+    failed = out.with_name(f"{out.stem}.failed{out.suffix}")
+    return [out, out.with_suffix(".json"), failed, failed.with_suffix(".json")]
+
+
+def refuse_non_files(paths: list[Path]) -> None:
+    for path in paths:
+        if path.exists() and not path.is_file():
+            raise UsageError(f"{path} exists and is not a regular file; pick another OUT")
+
+
 def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
     """Move a finished capture into place. A failed one goes beside OUT as NAME.failed.mp4, so OUT keeps the last good clip.
 
@@ -454,6 +491,11 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
     """
     final = out if passed else out.with_name(f"{out.stem}.failed{out.suffix}")
     side = final.with_suffix(".json")
+    try:
+        refuse_non_files([final, side])
+    except UsageError:
+        tmp.unlink(missing_ok=True)
+        raise
     tag = f".partial-{os.getpid()}"
     staged = side.with_name(side.name + tag)
     staged.write_text(json.dumps({**manifest, "clip": final.name}, indent=2) + "\n", encoding="utf-8")
@@ -518,6 +560,7 @@ def record(args: argparse.Namespace) -> int:
         raise UsageError("OUT must end in .mp4")
     need_tool("ffmpeg")
     need_tool("ffprobe")
+    refuse_non_files(output_paths(out))
     try:
         from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:

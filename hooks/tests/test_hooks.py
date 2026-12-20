@@ -6378,6 +6378,23 @@ class TestMediaQaWebCapture(unittest.TestCase):
                 wc.publish(tmp, fresh, {"verdict": "pass"}, passed=True)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["after.json", "after.mp4"])
 
+    def test_publish_and_record_refuse_a_directory_in_place_of_clip_or_manifest(self) -> None:
+        wc = self.load()
+        out = self.tmp / "after.mp4"
+        out.write_bytes(b"good clip")
+        (self.tmp / "after.json").mkdir()
+        tmp = wc.partial_path(out)
+        tmp.write_bytes(b"new clip")
+        with self.assertRaises(wc.UsageError):
+            wc.publish(tmp, out, {"verdict": "pass"}, passed=True)
+        self.assertEqual(out.read_bytes(), b"good clip")
+        self.assertTrue((self.tmp / "after.json").is_dir())
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["after.json", "after.mp4"])
+        self.need_ffmpeg()
+        r = self.run_tool("record", "http://127.0.0.1:9/", str(out))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("not a regular file", r.stderr)
+
     def test_every_step_reports_its_stalls_including_pre_roll(self) -> None:
         wc = self.load()
 
@@ -6620,10 +6637,62 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertIn("landed", whys, stalls)
         self.assertTrue(any(s["src"].endswith("missing.mp4") for s in stalls), stalls)
 
+    def test_paused_scrubbing_is_waited_for(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__recordFrame = t => { document.getElementById('v').currentTime = 1 + t * 5; };</script>")
+        page.evaluate("() => window.__arm()")
+        for n in range(6):
+            stepped = page.evaluate("([dt]) => window.__step(dt, null).then(r => ({ ...r, seeking: document.getElementById('v').seeking }))",
+                                    [wc.step_ms(n, 10)])
+            self.assertEqual((stepped["stalls"], stepped["seeking"]), ([], False), n)
+            self.assertAlmostEqual(page.evaluate(self.NOW), 1 + n * 0.5, delta=0.001)
+
+    def test_rate_change_keeps_the_time_already_played(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.5) < 1e-9) document.getElementById('v').playbackRate = 2; };</script>")
+        page.evaluate("() => document.getElementById('v').play()")
+        page.evaluate("() => window.__arm()")
+        for n in range(11):
+            self.assertEqual(page.evaluate(self.STEP, [wc.step_ms(n, 10)])["stalls"], [])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.5 + 0.5 * 2, delta=0.002)
+
+    def test_small_page_correction_at_120_fps_is_kept(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 4 / 120) < 1e-9) requestAnimationFrame(() => {"
+                                     " const v = document.getElementById('v'); v.currentTime = v.currentTime - 1 / 120; }); };</script>")
+        page.evaluate("() => { const v = document.getElementById('v'); v.currentTime = 1.0; return v.play(); }")
+        page.evaluate("() => window.__arm()")
+        seen = []
+        for n in range(6):
+            self.assertEqual(page.evaluate(self.STEP, [wc.step_ms(n, 120)])["stalls"], [])
+            seen.append(page.evaluate(self.NOW))
+        expected = [1.0, 1 + 1 / 120, 1 + 2 / 120, 1 + 3 / 120, 1 + 3 / 120, 1 + 4 / 120]
+        for got, want in zip(seen, expected):
+            self.assertAlmostEqual(got, want, delta=0.001, msg=seen)
+
+    def test_landing_tolerance_scales_with_the_frame_rate_and_dead_seeks_stop(self) -> None:
+        import time as _time
+
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        page.evaluate("() => document.getElementById('v').play()")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        page.evaluate("() => { const v = document.getElementById('v'); let t = v.currentTime;"
+                      " Object.defineProperty(v, 'currentTime', { configurable: true, get: () => t,"
+                      " set: x => { t = x - 0.008; setTimeout(() => v.dispatchEvent(new Event('seeked')), 0); } }); }")
+        stalls = page.evaluate(self.STEP, [1000 / 240])["stalls"]
+        self.assertEqual([s["why"] for s in stalls], ["landed"], stalls)
+        started = _time.monotonic()
+        later = []
+        for _ in range(5):
+            later += page.evaluate(self.STEP, [1000 / 240])["stalls"]
+        self.assertEqual(later, [])
+        self.assertLess(_time.monotonic() - started, 2.0)
+
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
         self.assertIn("window.top !== window", clock.split("window.__captureClock = true")[0])
-        for hook in ("performance.now =", "requestAnimationFrame =", "cancelAnimationFrame =", "new Proxy(RealDate", "getAnimations()", "HTMLMediaElement.prototype.play", "__recordFrame", "__arm", "__step", "playbackRate", "clearTimeout", "'error'", "stalls"):
+        for hook in ("performance.now =", "requestAnimationFrame =", "cancelAnimationFrame =", "new Proxy(RealDate", "getAnimations()", "proto.play", "'currentTime'", "'playbackRate'", "__recordFrame", "__arm", "__step", "clearTimeout", "'error'", "stalls"):
             self.assertIn(hook, clock)
 
 
