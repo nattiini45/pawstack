@@ -113,6 +113,22 @@
         "content-cold-start"
       ]
     },
+    "audio-dev": {
+      "description": "Audio plugin, DSP and music-model work: real-time and numerics reviews, VST3/CLAP/AU and Web Audio checks, measured renders, SFZ builds, licence guard.",
+      "default": false,
+      "hosts": null,
+      "skills": [
+        "audio-rt-safety",
+        "dsp-artifacts",
+        "plugin-format-review",
+        "webaudio-worklet-review",
+        "dsp-verify",
+        "render-regression",
+        "sfz-instrument-build",
+        "music-model-colab-run",
+        "audio-licence-guard"
+      ]
+    },
     "hermes-ops": {
       "description": "Hermes-specific gateway lifecycle safety, provider failover, review automation, and memory migration.",
       "default": false,

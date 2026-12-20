@@ -19,12 +19,13 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 ## Repository layout
 
 - `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E30` + `D2` registry (`core/rules-table.md`), `core/session-start.md` (the session-start line), and `core/models.example.md`.
-- `packs.json` & `skills/<name>/SKILL.md` — **50 playbooks across 10 packs**:
+- `packs.json` & `skills/<name>/SKILL.md` — **59 playbooks across 11 packs**:
   - **Core Pack (`core`, default on every harness — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
   - **General opt-in packs (6 packs — 20 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `engineering-flow` (`feature-flow`: idea, spec, test-first, review, retro), `web-ui` (`ui-route`: platform, component and design guidance by concern); both route to pinned upstream skills (see *Upstream guidance* below), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`, `tear-model-test`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `agents-md-refine`, `eval-blind`, `secret-handling`).
-  - **Domain & harness opt-in packs (3 packs — 18 skills):**
+  - **Domain & harness opt-in packs (4 packs — 27 skills):**
     - `game-and-media` (all compiled hosts — 11 skills): `media-qa`, `game-headless-qa`, `game-terms` (offline glossary with symptom lookup and Game Dev Atlas demo links), `game-audit`, `game-lookdev`, `turnaround-sheets`, `bird-rig`, `blender-baku` (drives Blender 5.3 through Baku's `ba` CLI when the owner has installed it; not bundled, see `THIRD_PARTY.md`), `pixel-character-craft`, `pixel-scene-craft` and `pixel-water-and-25d-layers` (engine-neutral pixel-art sprites, isometric scenes, water and 2.5D layers from Pixel Barista, with ports for Godot 4, three.js, canvas, Unity and Unreal; generation goes through any image tool the owner pays for). Bundles include Markdown references, Python helpers and the adapted skills' MIT notices. The rig needs Blender with NumPy (tested on 4.0.2). Hark text exports need the companion folders; Devin's native repository install is Core-only.
     - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
+    - `audio-dev` (all compiled hosts — 9 skills): `audio-rt-safety` (allocations, locks and syscalls on the audio thread, xrun profiling), `dsp-artifacts` (clicks, NaN, DC, aliasing and numerics), `plugin-format-review` (VST3, CLAP and AU rules, stable parameter ids, versioned state, validators), `webaudio-worklet-review`, `dsp-verify` (offline aliasing, transfer-curve, click, block-size and null measurements with a NumPy harness), `render-regression` (golden-file null tests with a dBFS tolerance and reviewed golden updates), `sfz-instrument-build` (samples to SFZ and Decent Sampler with a stdlib linter and an `sfizz_render` test render), `music-model-colab-run` (open music models on Colab with a provenance manifest per song) and `audio-licence-guard` (keeps GPL and AGPL code out of an MIT core, with a stdlib scanner). Adapted from sonic-skills (Unlicense) and three MIT skill repositories, notices in each skill folder (`THIRD_PARTY.md` section 8); loudness checks stay in `media-qa`. `dsp-verify` needs NumPy; the other helpers are standard library only.
     - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py`, `hermes_plugin/` and the opt-in `pawlearn.py` loop, see `hooks/LEARN.md`; its scratch cleanup is report-only and deletes nothing, deletion is deferred), and `hooks/tests/test_hooks.py`.
 - `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, `codex`, and `devin`.
@@ -37,7 +38,7 @@ Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`
 Requires **Python 3.10+** (standard library only; no `npm`, `node`, or `bun` required).
 
 ```sh
-# 1. Compile Core (12 skills) or host-compatible All (50 on hermes, 46 on every other harness)
+# 1. Compile Core (12 skills) or host-compatible All (59 on hermes, 55 on every other harness)
 python -B scripts/build.py --host all --pack core
 python -B scripts/build.py --host all --pack all
 
@@ -49,13 +50,13 @@ python -B scripts/check_budgets.py
 python -B -m unittest discover -s hooks/tests -v
 
 # 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
-python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (46 skills)
+python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (55 skills)
 python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude (12 skills)
-python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*; 50 skills)
+python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*; 59 skills)
 python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder (12 skills)
 python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode (12 skills)
 python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Capy.ai drive
-python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (46 skills)
+python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (55 skills)
 python -B scripts/install.py --host mcode --pack all                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
 # Devin installs from the repository itself (12 Core skills); see "Install in Devin" below
@@ -63,7 +64,7 @@ python3 -B scripts/install.py --host hark --pack core                       # de
 
 `--pack` accepts `core`, `all` (automatically filters host-scoped packs so `hermes-ops` installs only on `hermes`), or a comma-separated list (e.g. `--pack core,verify-and-qa,game-and-media`). Requesting an incompatible host-scoped pack fails fast with a clear error. `--all-profiles` applies install, `--status`, and `--uninstall` to every profile of adapters that declare `install.profiles_subdir` (Hermes).
 
-For a game project use `--pack core,game-and-media` or `all`. The game pack alone omits Core's `look-change` and `fanout-and-swarm`. From the installed `game-terms` folder, run `python3 scripts/game_terms.py --symptom "wet doorways glow with sky reflection"`, then `python3 scripts/game_terms.py "specular occlusion"`. The result gives a check, an optional online demo and the next workflow: `game-lookdev` for a lighting change, or `game-audit` for a read-only diagnosis. Run helpers from their skill folders with absolute paths to project inputs and outputs.
+For a game project use `--pack core,game-and-media` or `all`; for plugin, DSP or music-model work use `--pack core,audio-dev` (add `game-and-media` for `media-qa` loudness checks). The game pack alone omits Core's `look-change` and `fanout-and-swarm`. From the installed `game-terms` folder, run `python3 scripts/game_terms.py --symptom "wet doorways glow with sky reflection"`, then `python3 scripts/game_terms.py "specular occlusion"`. The result gives a check, an optional online demo and the next workflow: `game-lookdev` for a lighting change, or `game-audit` for a read-only diagnosis. Run helpers from their skill folders with absolute paths to project inputs and outputs.
 
 Harness notes:
 
