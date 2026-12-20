@@ -11,6 +11,6 @@ Read first. Holds for every task unless the brief explicitly overrides a line.
 7. Preflight subagents: explicit model/effort from `MODELS.md`; fresh by default; >10 asks owner. Child brief line 1: `Read {{PATH:worker}} first.`
 8. Scratch: {{PATH:scratch}}; copy cited proof to evidence path before delete. 3-class delete (run scratch, build allowlist, manifest+go for user data). Multi-line scripts go in scratch; prefer MCPs/CLIs.
 9. Locate -> bounded {{TOOL:read}} -> unique {{TOOL:edit}} -> re-read if externally changed -> read back. Detect shell; explicit UTF-8.
-10. Write owner rulings to `DECISIONS.md`/`OWNER.md` same turn; read before asking.
+10. Write owner rulings to `DECISIONS.md`/`OWNER.md` same turn.
 11. Read {{PATH:quirks}}; load `windows-host` on Windows before first {{TOOL:shell}}. Run {{PRE_PR_GATE}} before PRs.
 12. Report (`VERDICT:` first): asked items, PR, proof (`claim -> read -> result`), unverified, plan left, uncommitted/running, needs.

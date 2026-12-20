@@ -20,8 +20,8 @@ Upstream steps marked *manual* are the user's commands: suggest them, never run 
 | 4. Review | `engineering/code-review/SKILL.md` against a fixed base | `review`: diff since base, each spec bullet has a passing test, findings proved by run |
 | 5. Retro | `engineering/retro/SKILL.md` (*manual*, same session) | Turn repeated mistakes into a check or test, not a new rule line |
 
-**Other entry points.** Stubborn bug: `engineering/diagnosing-bugs/SKILL.md`, else `diagnose`. Module shape in question: `engineering/codebase-design/SKILL.md`, else `architect`. A clear behaviour with a test: start at step 3.
+**Other entry points.** Stubborn bug: `engineering/diagnosing-bugs/SKILL.md`, else `diagnose`. Module shape: `engineering/codebase-design/SKILL.md`, else `architect`. A clear behaviour with a test: start at step 3. Web UI: `ui-route` first. User-path proof: `verify-app`.
 
-**Overlaps.** The upstream file runs its step; pawstack's contracts still bind (evidence labels, red-first proof, owner gates, the brief). Upstream handoff files differ from `hand-off`; use the format the next reader expects. `decision-lock`, `architect`, `diagnose` and `session-learn` ship in opt-in packs; the fallback text works without them.
+**Overlaps.** The upstream file runs its step; pawstack's contracts still bind (evidence labels, red-first proof, owner gates, the brief). Upstream handoff files differ from `hand-off`; use the format the next reader expects. `decision-lock`, `architect`, `diagnose`, `session-learn`, `ui-route` and `verify-app` ship in opt-in packs; the fallback text works without them (no `ui-route`: the platform's web guidance; no `verify-app`: drive the real user path yourself).
 
 **Reply:** source per step (skill list, verified checkout, or fallback), spec file, red-then-green proof per slice, review result.

@@ -47,7 +47,7 @@
     "post_install_note": "Devin installs from the repository (README.md, Install in Devin); copying a bundle alone does not activate it."
   },
   "repo_files": {
-    "pack": "core",
+    "pack": "all",
     "map": {
       ".devin-plugin/plugin.json": ".devin-plugin/plugin.json",
       "rules.md": "rules/pawstack-core.md",

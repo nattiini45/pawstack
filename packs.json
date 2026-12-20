@@ -117,6 +117,7 @@
       "description": "Audio plugin, DSP and music-model work: real-time and numerics reviews, VST3/CLAP/AU and Web Audio checks, measured renders, SFZ builds, licence guard.",
       "default": false,
       "hosts": null,
+      "recommends": ["core", "game-and-media", "ops-and-platform"],
       "skills": [
         "audio-rt-safety",
         "dsp-artifacts",
@@ -148,7 +149,6 @@
     "ship-deploy",
     "merge-train",
     "cleanup",
-    "paid-spend",
     "session-learn",
     "agents-md-refine",
     "eval-blind",

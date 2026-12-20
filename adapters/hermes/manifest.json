@@ -18,6 +18,7 @@
   },
   "frontmatter": {
     "mode": "allowlist",
+    "manual_only_policy": "description",
     "keep_fields": ["name", "description"],
     "description_limit": 160,
     "description_lead_limit": 57,

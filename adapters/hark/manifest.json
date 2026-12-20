@@ -18,6 +18,7 @@
   },
   "frontmatter": {
     "mode": "allowlist",
+    "manual_only_policy": "description",
     "keep_fields": ["name", "description"],
     "description_limit": 160,
     "description_lead_limit": null,
@@ -45,7 +46,7 @@
   },
   "tokens": {
     "LEAD": "Hark main agent",
-    "TOOL:ask": "a question to the owner in chat",
+    "TOOL:ask": "one numbered question block in chat",
     "TOOL:shell": "shell",
     "TOOL:read": "read_file",
     "TOOL:edit": "edit_file",
