@@ -4852,6 +4852,12 @@ class TestAudioDevSkills(unittest.TestCase):
         self.assertIn("run.seed is empty", r.stdout)
         row = [l for l in r.stdout.splitlines() if l.startswith("| TODO")][0]
         self.assertEqual(row.replace("\\|", "").count("|"), 11, row)
+        for shape in ("[]", '{"song": [], "model": "x"}'):
+            bad = self.tmp / "shape.json"
+            bad.write_text(shape, encoding="utf-8")
+            r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(bad))
+            self.assertIn(r.returncode, (1, 2), r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr, shape)
         good = self._manifest()
         r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(good))
         self.assertEqual(r.returncode, 0, r.stdout)
@@ -4976,6 +4982,25 @@ class TestAudioDevSkills(unittest.TestCase):
                 r = self.run_tool(*h, *cmd, str(ref), str(f))
                 self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}{r.stderr}")
                 self.assertIn("RESULT: FAIL", r.stdout, name)
+        for name, (render, extra) in {"null-short-tail": ([x[:-480]], []), "null-extra-tail": ([x + [0.0] * 480], []),
+                                      "null-short-render": ([x[:40]], ["--max-lag", "200"]),
+                                      "null-short-both": ([x[:40]], ["--max-lag", "200"])}.items():
+            f = self.tmp / f"{name}.wav"
+            _write_wav(f, render)
+            r_ref = ref
+            if name == "null-short-both":
+                r_ref = self.tmp / "ref-short.wav"
+                rng = random.Random(7)
+                _write_wav(r_ref, [[rng.uniform(-0.5, 0.5) for _ in range(40)]])
+                _write_wav(f, [[rng.uniform(-0.5, 0.5) for _ in range(40)]])
+            with self.subTest(name):
+                r = self.run_tool(*h, "measure", "null", str(r_ref), str(f), *extra)
+                self.assertNotEqual(r.returncode, 0, f"{name}: {r.stdout}{r.stderr}")
+                self.assertNotIn("RESULT: PASS", r.stdout, name)
+        lagged = self.tmp / "lagged.wav"
+        _write_wav(lagged, [[0.0] * 64 + x])
+        r = self.run_tool(*h, "measure", "null", str(ref), str(lagged), "--expect-lag", "64")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         stim = self.tmp / "noise.wav"
         self.assertEqual(self.run_tool(*h, "gen", "noise", str(stim), "--seconds", "1").returncode, 0)
         silent = self.tmp / "silent.wav"

@@ -67,6 +67,15 @@ def check(path: Path) -> tuple[list[str], dict]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise UsageError(f"{path}: unreadable manifest ({exc})") from None
+    if not isinstance(data, dict):
+        raise UsageError(f"{path}: manifest must be a JSON object")
+    for section in ("song", "model", "run", "prompt"):
+        if not isinstance(data.get(section) or {}, dict):
+            raise UsageError(f"{path}: {section} must be a JSON object")
+    if not isinstance(data.get("outputs") or [], list) or not all(isinstance(o, dict) for o in data.get("outputs") or []):
+        raise UsageError(f"{path}: outputs must be a list of objects")
+    if not isinstance(data.get("sources") or [], list) or not all(isinstance(o, dict) for o in data.get("sources") or []):
+        raise UsageError(f"{path}: sources must be a list of objects")
     errors: list[str] = []
     for section, key in REQUIRED:
         if empty((data.get(section) or {}).get(key)):

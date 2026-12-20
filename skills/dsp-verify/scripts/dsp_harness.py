@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
+# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches and on empty overlaps, the lag search fits short renders; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
 """dsp_harness.py - adversarial stimuli and black-box measurements for audio DSP.
 
   1. gen <kind> stim.wav [...]      write a stimulus (float32 WAV, raw .f32 or .npy) plus stim.wav.json (its params)
@@ -770,7 +770,8 @@ def measure_steps(a) -> int:
 
 def xcorr_lag(a: np.ndarray, b: np.ndarray, max_lag: int):
     """Lag L (and fractional estimate) such that b[n] ~ a[n - L]."""
-    n = 1 << int(math.ceil(math.log2(len(a) + len(b))))
+    max_lag = max(0, min(int(max_lag), max(len(a), len(b)) - 1))
+    n = 1 << int(math.ceil(math.log2(max(len(a) + len(b), 2 * max_lag + 2))))
     r = np.fft.irfft(np.fft.rfft(b, n) * np.conj(np.fft.rfft(a, n)), n)
     lags = np.concatenate([np.arange(0, max_lag + 1), np.arange(-max_lag, 0)])
     vals = np.concatenate([r[:max_lag + 1], r[n - max_lag:]])
@@ -798,6 +799,9 @@ def null_core(ref, b, sr, expect_lag, max_lag, thr, rep: Report, blocks=None):
         else:
             pa, pb = ra[-use:], rb[:len(rb) + use]
         m = min(len(pa), len(pb))
+        if m == 0:
+            rep.fail(f"ch{c}: no overlapping frames at lag {use}; nothing was compared")
+            continue
         d = pb[:m] - pa[:m]
         peak = float(np.max(np.abs(d))) if m else 0.0
         rms = float(np.sqrt(np.mean(d ** 2))) if m else 0.0
@@ -830,6 +834,10 @@ def measure_null(a) -> int:
     if sr != sr2:
         rep.fail(f"sample rates differ: {sr} vs {sr2}")
         return rep.finish()
+    extra = len(b) - len(ref)
+    if extra not in (0, int(a.expect_lag or 0)):
+        rep.fail(f"lengths differ ({len(ref)} vs {len(b)} frames); a null covers every frame (an output may be "
+                 f"longer only by --expect-lag)")
     if check_finite(ref, rep) and check_finite(b, rep):
         print(f"gate: residual peak <= {a.threshold:.1f} dBFS"
               + (f", latency == {a.expect_lag} samples" if a.expect_lag is not None else ""))
