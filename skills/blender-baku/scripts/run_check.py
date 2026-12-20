@@ -144,7 +144,8 @@ def launch(check, args, parsed, blender, timeout):
         if code != core.EXIT_ERROR and proc.returncode != code:
             return _emit(core.error_report(check, f"Blender exited {proc.returncode} but the report says {code}",
                                            {"log_tail": list(tail)}), parsed)
-        if code == core.EXIT_ERROR and isinstance(report, dict) and report.get("schema") == core.SCHEMA and report.get("ok") is False:
+        if (code == core.EXIT_ERROR and isinstance(report, dict) and report.get("schema") == core.SCHEMA
+                and report.get("ok") is False and report.get("check") == check and isinstance(report.get("error"), str)):
             report.setdefault("log_tail", list(tail))
             report["exit_code"] = core.EXIT_ERROR
             return _emit(report, parsed)

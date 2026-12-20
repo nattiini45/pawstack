@@ -63,6 +63,8 @@ def extract(ob):
         matrix = ob.matrix_world.copy()
         verts = [list(matrix @ v.co) for v in mesh.vertices]
         faces = [list(p.vertices) for p in mesh.polygons]
+        mesh.calc_loop_triangles()
+        tris = [[*lt.vertices, lt.polygon_index] for lt in mesh.loop_triangles]
         uvs = None
         if mesh.uv_layers.active:
             data = mesh.uv_layers.active.data
@@ -70,13 +72,14 @@ def extract(ob):
         if matrix.determinant() < 0:
             faces = [list(reversed(f)) for f in faces]
             uvs = [list(reversed(u)) for u in uvs] if uvs else uvs
+            tris = [[a, c, b, fi] for a, b, c, fi in tris]
         edges = [list(e.vertices) for e in mesh.edges]
         uv_maps = len(mesh.uv_layers)
         face_materials = [p.material_index for p in mesh.polygons]
     finally:
         evaluated.to_mesh_clear()
     skinned, weights = _deform_weights(ob)
-    return {"name": ob.name, "verts": verts, "faces": faces, "edges": edges, "uvs": uvs, "uv_maps": uv_maps,
+    return {"name": ob.name, "verts": verts, "faces": faces, "tris": tris, "edges": edges, "uvs": uvs, "uv_maps": uv_maps,
             "scale": list(ob.scale), "transform": [*ob.location, *ob.rotation_euler, *ob.scale],
             "face_materials": face_materials, "slots": [s.material is not None for s in ob.material_slots],
             "skinned": skinned, "weights": weights, "materials": len(ob.material_slots)}

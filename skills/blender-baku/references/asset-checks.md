@@ -52,6 +52,8 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 | `zero_length_edges`, `material_slots`, `unapplied_scale` | warning | collapsed edges; faces on empty or missing material slots; scale not 1 |
 | `back_to_back_faces`, `enclosed_parts` | warning | hidden coplanar faces; parts inside one closed part, by ray parity from one of their vertices (eyes, internals); open surfaces never enclose |
 
+Triangle checks (`zero_area_faces`, `z_fighting`, `floating_parts`, enclosure) use Blender's own triangulation of each face (`loop_triangles`), so a concave n-gon keeps its notch. `uv_overlap` compares the unrounded percentage against the limit; only `stats` and `where` round it.
+
 `stats` holds per-object and total verts, edges, faces, tris, n-gons, islands, UV maps, UV overlap, materials and dimensions. Above `--max-tris` (100000) `z_fighting` and `floating_parts` are skipped and fail; raise it or pass fewer `--objects`.
 
 ## Round trip (`roundtrip_check.py`)

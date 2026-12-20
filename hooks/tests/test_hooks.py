@@ -5243,6 +5243,45 @@ class TestBlenderAssetChecks(unittest.TestCase):
         self.assertIn("--timeout", json.loads(r.stdout)["error"])
         self.assertFalse((self.tmp / "argv.json").exists())
 
+    # review round 4 regressions ------------------------------------------------------
+    def test_concave_faces_use_their_real_triangles_for_contact(self) -> None:
+        l_face = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.5, 0.0], [0.5, 0.5, 0.0], [0.5, 2.0, 0.0], [0.0, 2.0, 0.0]]
+        bracket = {"name": "Bracket", "verts": l_face, "faces": [[2, 3, 4, 5, 0, 1]],
+                   "tris": [[2, 3, 1, 0], [3, 0, 1, 0], [3, 4, 0, 0], [4, 5, 0, 0]],
+                   "uvs": [[[0.9, 0.3], [0.3, 0.3], [0.3, 0.9], [0.1, 0.9], [0.1, 0.1], [0.9, 0.1]]],
+                   "scale": [1.0, 1.0, 1.0], "skinned": False}
+        chip = {"name": "Chip", "verts": [[1.2, 1.2, 0.0], [1.4, 1.2, 0.0], [1.3, 1.4, 0.0]], "faces": [[0, 1, 2]],
+                "uvs": [[[0.1, 0.1], [0.5, 0.1], [0.3, 0.5]]], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        report = self.mesh_report([bracket, chip])
+        self.assertIn("floating_parts", report["failed"])
+        self.assertEqual([r["object"] for r in self.by_id(report)["floating_parts"]["where"]], ["Chip"])
+        self.assertEqual(report["stats"]["objects"]["Bracket"]["tris"], 4)
+
+    def test_uv_overlap_compares_the_unrounded_share(self) -> None:
+        verts = [[float(i), 0.0, float(i % 2)] for i in range(12)]
+        ob = {"name": "Tiles", "verts": verts, "faces": [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]],
+              "uvs": [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]],
+                      [[0.001, 0.001], [0.006, 0.001], [0.006, 0.006], [0.001, 0.006]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob], max_uv_overlap=0.0))["uv_overlap"]
+        self.assertFalse(check["pass"], check)
+        self.assertGreater(check["count"], 0.0)
+
+    def test_reports_must_carry_every_contract_field(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("a", 0), core.item("b", 1, severity="warning")])
+        self.assertEqual(core.exit_code(good), 0)
+        for broken in ({k: v for k, v in good.items() if k != "exit_code"}, {**good, "exit_code": True},
+                       {**good, "warnings": []}, {**good, "check": "paint"}, {k: v for k, v in good.items() if k != "warnings"}):
+            self.assertEqual(core.exit_code(broken), 2, broken)
+
+    def test_launcher_rewraps_an_error_report_for_the_other_check(self) -> None:
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", "asset.blend", "--blender", str(fake), env={"FAKE_MODE": "wrongerror"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["check"], out["ok"], out["exit_code"]), ("mesh", False, 2), out)
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"
@@ -5260,6 +5299,9 @@ class TestBlenderAssetChecks(unittest.TestCase):
         "if mode == 'garbage':\n"
         "    open(report, 'w').write('not json')\n"
         "    sys.exit(0)\n"
+        "if mode == 'wrongerror':\n"
+        "    open(report, 'w').write(json.dumps(dict(base, check='roundtrip', ok=False, error='boom', exit_code=2)))\n"
+        "    sys.exit(2)\n"
         "failing = mode in ('fail', 'liar')\n"
         "body = dict(base, **{'pass': not failing, 'checks': [bad] if failing else [], 'failed': ['uv_missing'] if mode == 'fail' else [],\n"
         "                     'exit_code': 1 if mode == 'fail' else 0})\n"

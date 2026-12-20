@@ -66,16 +66,20 @@ def exit_code(report):
     """0 pass, 1 fail, 2 for an error report or anything that does not keep the contract."""
     if not isinstance(report, dict) or report.get("schema") != SCHEMA or report.get("ok") is not True:
         return EXIT_ERROR
-    passed, failed, checks = report.get("pass"), report.get("failed"), report.get("checks")
-    if not isinstance(passed, bool) or not isinstance(failed, list) or passed == bool(failed) or not isinstance(checks, list):
+    passed, failed, warnings, checks = report.get("pass"), report.get("failed"), report.get("warnings"), report.get("checks")
+    if report.get("check") not in ("mesh", "roundtrip") or not isinstance(passed, bool) or passed == bool(failed):
+        return EXIT_ERROR
+    if not all(isinstance(x, list) for x in (failed, warnings, checks)):
         return EXIT_ERROR
     if not all(isinstance(c, dict) and isinstance(c.get("id"), str) and isinstance(c.get("pass"), bool)
                and c.get("severity") in ("error", "warning") for c in checks):
         return EXIT_ERROR
-    if [c["id"] for c in checks if not c["pass"] and c["severity"] == "error"] != failed:
+    if ([c["id"] for c in checks if not c["pass"] and c["severity"] == "error"] != failed
+            or [c["id"] for c in checks if not c["pass"] and c["severity"] == "warning"] != warnings):
         return EXIT_ERROR
     code = EXIT_PASS if passed else EXIT_FAIL
-    return code if report.get("exit_code", code) == code else EXIT_ERROR
+    declared = report.get("exit_code")
+    return code if type(declared) is int and declared == code else EXIT_ERROR
 
 
 def publish_report(report, path):
@@ -424,7 +428,7 @@ def _uv_overlap_pct(uvs, n=128, max_cells=4 * 128 * 128):
                 key = (cx, cy)
                 if owner.setdefault(key, fi) != fi:
                     over.add(key)
-    return round(100.0 * len(over) / max(len(owner), 1), 2), unmeasured
+    return 100.0 * len(over) / max(len(owner), 1), unmeasured
 
 
 def _islands(nverts, faces):
@@ -455,8 +459,11 @@ def _object_faults(ob, opts):
     verts = [tuple(map(float, v)) for v in ob["verts"]]
     faces = [list(f) for f in ob["faces"]]
     name = ob["name"]
-    stats = {"verts": len(verts), "faces": len(faces), "tris": sum(len(f) - 2 for f in faces),
-             "ngons": sum(1 for f in faces if len(f) > 4)}
+    if ob.get("tris") is not None:
+        tris = [(int(a), int(b), int(c), int(fi)) for a, b, c, fi in ob["tris"]]
+    else:
+        tris = [(f[0], f[i], f[i + 1], fi) for fi, f in enumerate(faces) for i in range(1, len(f) - 1)]
+    stats = {"verts": len(verts), "faces": len(faces), "tris": len(tris), "ngons": sum(1 for f in faces if len(f) > 4)}
     edge_faces = Counter()
     directed = Counter()
     for f in faces:
@@ -477,15 +484,11 @@ def _object_faults(ob, opts):
     out["boundary"] = sum(1 for c in edge_faces.values() if c == 1)
     out["inconsistent"] = sum(1 for c in directed.values() if c > 1)
     zero, zero_where = 0, []
-    tris = []
+    areas = [0.0] * len(faces)
+    for a, b, c, fi in tris:
+        areas[fi] += _length(_cross(_sub(verts[b], verts[a]), _sub(verts[c], verts[a]))) / 2
     for fi, f in enumerate(faces):
-        area = 0.0
-        for i in range(1, len(f) - 1):
-            a, b, c = verts[f[0]], verts[f[i]], verts[f[i + 1]]
-            n = _cross(_sub(b, a), _sub(c, a))
-            area += _length(n) / 2
-            tris.append((f[0], f[i], f[i + 1], fi))
-        if area < 1e-10:
+        if areas[fi] < 1e-10:
             zero += 1
             if len(zero_where) < 5:
                 zero_where.append(f"{name} face {fi} at {[round(x, 4) for x in verts[f[0]]]}")
@@ -519,7 +522,7 @@ def _object_faults(ob, opts):
         overlap, unmeasured = _uv_overlap_pct(uvs) if opts["max_uv_overlap"] < 100 else (0.0, 0)
         out["uv"] = {"zero_area": sum(1 for pts in uvs if abs(_polygon_area2(pts)) < 1e-12),
                      "overlap_pct": overlap, "unmeasured": unmeasured, "non_finite": non_finite}
-        stats["uv_overlap_pct"] = out["uv"]["overlap_pct"]
+        stats["uv_overlap_pct"] = round(out["uv"]["overlap_pct"], 6)
     stats["uv_maps"] = int(ob.get("uv_maps", 1 if ob.get("uvs") else 0))
     if "materials" in ob:
         stats["materials"] = int(ob["materials"])
@@ -715,7 +718,7 @@ def mesh_report(objects, opts, meta=None):
                                            "pass --max-uv-overlap 100 to accept tiling UVs"))
     else:
         items.append(item("uv_overlap", worst, limit=opts["max_uv_overlap"], detail="percent of used UV area covered twice, every tile (worst mesh)",
-                          where=[f"{n}: {pct}%" for n, pct in overlap if pct > opts["max_uv_overlap"]]))
+                          where=[f"{n}: {pct:.4g}%" for n, pct in overlap if pct > opts["max_uv_overlap"]]))
     skinned = [ob for ob in objects if ob.get("skinned")]
     if skinned:
         unweighted = [(ob["name"], sum(1 for ws in ob.get("weights") or [] if not [w for w in ws if w > 1e-4])) for ob in skinned]
