@@ -66,6 +66,7 @@ CLOCK = r"""
 
   const vids = new Set();
   const nativePause = HTMLMediaElement.prototype.pause;
+  const FRAME_BIAS = 0.0005;
   const anchor = (v, at) => { v.__anchorVt = at; v.__pos0 = v.currentTime; v.__rate = v.playbackRate; v.__lastTarget = v.currentTime; };
   HTMLMediaElement.prototype.play = function () {
     vids.add(this);
@@ -79,21 +80,51 @@ CLOCK = r"""
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
     if (!vids.has(v) && v.autoplay) { vids.add(v); anchor(v, vt); v.__playing = true; nativePause.call(v); }
   });
-  const seek = (v, t) => new Promise(resolve => {
+  const seek = (v, t, start = true) => new Promise(resolve => {
     let timer = 0;
     const finish = why => {
       clearTimeout(timer);
       v.removeEventListener('seeked', onSeeked);
       v.removeEventListener('error', onError);
+      if (why) { v.__lastTarget = v.currentTime; v.__failedAt = vt; }
       resolve(why ? { src: v.currentSrc, target: Math.round(t * 1000) / 1000, at: Math.round(v.currentTime * 1000) / 1000, why } : null);
     };
-    const onSeeked = () => finish(null);
+    const onSeeked = () => finish(Math.abs(v.currentTime - t) > 0.01 ? 'landed' : null);
     const onError = () => finish('error');
     v.addEventListener('seeked', onSeeked);
     v.addEventListener('error', onError);
     timer = setTimeout(() => finish('timeout'), 5000);
-    v.currentTime = t;
+    if (start) v.currentTime = t;
   });
+
+  const rebase = at => {
+    for (const v of vids) {
+      if (v.__playing && (Math.abs(v.currentTime - v.__lastTarget) > 0.01 || v.playbackRate !== v.__rate)) anchor(v, at);
+    }
+  };
+  const sync = async () => {
+    const pending = [];
+    for (const v of vids) {
+      if (!v.__playing || !v.duration || v.readyState < 1 || v.__failedAt === vt) continue;
+      let t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
+      t = v.loop ? t % v.duration : Math.min(t, v.duration - 0.001);
+      t = Math.min(t + FRAME_BIAS, v.duration - 0.001);
+      v.__lastTarget = t;
+      if (Math.abs(v.currentTime - t) > 0.0002) pending.push(seek(v, t));
+      else if (v.seeking) pending.push(seek(v, t, false));
+    }
+    return (await Promise.all(pending)).filter(Boolean);
+  };
+  const broken = () => {
+    const out = [];
+    for (const v of vids) {
+      if (!v.__playing || v.__reported || !(v.error || v.readyState < 2)) continue;
+      v.__reported = true;
+      out.push({ src: v.currentSrc || v.getAttribute('src') || '', target: Math.round((v.__lastTarget || 0) * 1000) / 1000,
+                 at: Math.round(v.currentTime * 1000) / 1000, why: v.error ? 'media error ' + v.error.code : 'no frame data' });
+    }
+    return out;
+  };
 
   let rec0 = null;
   window.__arm = () => { rec0 = vt; };
@@ -102,19 +133,12 @@ CLOCK = r"""
     vt += dtMs;
     adopt();
     if (y !== null) window.scrollTo(0, y);
+    rebase(before);
     if (rec0 !== null && typeof window.__recordFrame === 'function') {
       try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
     }
-    const pending = [];
-    for (const v of vids) {
-      if (!v.__playing || !v.duration || v.readyState < 1) continue;
-      if (Math.abs(v.currentTime - v.__lastTarget) > 0.01 || v.playbackRate !== v.__rate) anchor(v, before);
-      let t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
-      t = v.loop ? t % v.duration : Math.min(t, v.duration - 0.001);
-      v.__lastTarget = t;
-      if (Math.abs(v.currentTime - t) > 0.002) pending.push(seek(v, t));
-    }
-    const stalls = (await Promise.all(pending)).filter(Boolean);
+    rebase(vt);
+    const stalls = await sync();
     const cbs = [...queue.values()];
     queue.clear();
     for (const cb of cbs) { try { cb(vt); } catch (e) { console.error(e); } }
@@ -124,6 +148,9 @@ CLOCK = r"""
       const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
       if (end !== Infinity && t >= end) a.finish(); else a.currentTime = t;
     }
+    rebase(vt);
+    stalls.push(...await sync());
+    if (rec0 !== null) stalls.push(...broken());
     return { t: rec0 === null ? 0 : (vt - rec0) / 1000, stalls };
   };
 })();
@@ -421,14 +448,45 @@ def partial_path(out: Path) -> Path:
 
 
 def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
-    """Move a finished capture into place. A failed one goes beside OUT as NAME.failed.mp4, so OUT keeps the last good clip."""
+    """Move a finished capture into place. A failed one goes beside OUT as NAME.failed.mp4, so OUT keeps the last good clip.
+
+    Clip and manifest move together: if either move fails, both earlier files are restored and the new ones removed.
+    """
     final = out if passed else out.with_name(f"{out.stem}.failed{out.suffix}")
     side = final.with_suffix(".json")
-    staged = side.with_name(f"{side.name}.partial-{os.getpid()}")
+    tag = f".partial-{os.getpid()}"
+    staged = side.with_name(side.name + tag)
     staged.write_text(json.dumps({**manifest, "clip": final.name}, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, final)
-    os.replace(staged, side)
+    kept: list[tuple[Path, Path]] = []
+    placed: list[Path] = []
+    try:
+        for target in (final, side):
+            if target.exists():
+                backup = target.with_name(target.name + f".prev-{os.getpid()}")
+                os.replace(target, backup)
+                kept.append((backup, target))
+        os.replace(tmp, final)
+        placed.append(final)
+        os.replace(staged, side)
+        placed.append(side)
+    except OSError:
+        for target in placed:
+            target.unlink(missing_ok=True)
+        for backup, target in kept:
+            os.replace(backup, target)
+        staged.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+        raise
+    for backup, _ in kept:
+        backup.unlink()
     return final
+
+
+def step_page(page, dt: float, y: float | None, frame, stalls: list[dict]) -> float:
+    """Advance the page clock once; every failed video seek is kept with the frame (or phase) it happened in."""
+    stepped = page.evaluate("([dt, y]) => window.__step(dt, y)", [dt, y])
+    stalls += [{**s, "frame": frame} for s in stepped["stalls"]]
+    return stepped["t"]
 
 
 def launch(pw, browser: str, browser_path: str):
@@ -489,11 +547,11 @@ def record(args: argparse.Namespace) -> int:
                 while not page.evaluate(f"() => !!({args.ready})"):
                     if time.monotonic() - waited > args.ready_timeout:
                         raise UsageError(f"page never satisfied --ready {args.ready!r} within {args.ready_timeout:g}s")
-                    page.evaluate("([dt]) => window.__step(dt, null)", [dt])
+                    step_page(page, dt, None, "pre-roll", stalls)
                     time.sleep(0.03)
                 page.evaluate("() => document.fonts.ready.then(() => true)")
                 for _ in range(max(1, round(args.settle * 20))):
-                    page.evaluate("([dt]) => window.__step(dt, null)", [dt])
+                    step_page(page, dt, None, "pre-roll", stalls)
                     time.sleep(0.05)
                 page.evaluate("() => window.__arm()")
                 keys = parse_scroll(args.scroll, page.evaluate(METRICS)) if args.scroll else []
@@ -507,10 +565,9 @@ def record(args: argparse.Namespace) -> int:
                     pt = pointer_at(args.pointer, t, w, h)
                     if pt:
                         page.mouse.move(*pt)
-                    stepped = page.evaluate("([dt, y]) => window.__step(dt, y)", [step_ms(n, rate), scroll_at(keys, t)])
-                    if abs(stepped["t"] - t) > 1e-6 and len(drift) < 3:
-                        drift.append(f"frame {n} rendered at {stepped['t']:.6f} s, expected {t:.6f} s")
-                    stalls += [{**s, "frame": n} for s in stepped["stalls"]]
+                    at = step_page(page, step_ms(n, rate), scroll_at(keys, t), n, stalls)
+                    if abs(at - t) > 1e-6 and len(drift) < 3:
+                        drift.append(f"frame {n} rendered at {at:.6f} s, expected {t:.6f} s")
                     png = page.screenshot(type="png", timeout=60000)
                     real_ms.append((time.monotonic() - tick) * 1000)
                     hashes.add(hashlib.sha256(png).hexdigest())
