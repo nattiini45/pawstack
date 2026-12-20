@@ -6202,6 +6202,230 @@ def _write_wav(path: Path, channels: list[list[float]], rate: int = 48000, float
     path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
+class TestMediaQaWebCapture(unittest.TestCase):
+    """media-qa web_capture.py: virtual-clock recorder, real-fps verify, labelled before/after compare."""
+
+    ROOT = _HOOKS_ROOT.parent
+    SKILL = _HOOKS_ROOT.parent / "skills" / "media-qa"
+    SCRIPT = SKILL / "scripts" / "web_capture.py"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def load(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("web_capture_under_test", self.SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def run_tool(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return _run_py(self.SCRIPT, list(args), cwd=str(self.tmp), env=env)
+
+    def need_ffmpeg(self, drawtext: bool = False) -> None:
+        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("ffmpeg/ffprobe not on PATH")
+        if drawtext:
+            filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+            if " drawtext " not in filters:
+                self.skipTest("ffmpeg built without drawtext")
+
+    def clip(self, name: str, source: str = "testsrc", rate: str = "30", frames: int = 10, fmt: str = "mp4") -> Path:
+        out = self.tmp / name
+        args = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"{source}=size=160x90:rate={rate}", "-frames:v", str(frames)]
+        if fmt == "mp4":
+            args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+        subprocess.run(args + [str(out)], check=True, capture_output=True, timeout=60)
+        return out
+
+    # packaging ---------------------------------------------------------------
+    def test_notice_header_skill_pointer_and_third_party_section(self) -> None:
+        notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8")
+        self.assertIn("github.com/Moh4696/open-3d-skills", notice)
+        self.assertIn("abb53d2322de84e18c644c4fb43bbddd2cb6ca7e", notice)
+        self.assertIn("Copyright (c) 2026 exploraX", notice)
+        self.assertIn("THE SOFTWARE IS PROVIDED \"AS IS\"", notice)
+        head = self.SCRIPT.read_text(encoding="utf-8").splitlines()[1]
+        self.assertTrue(head.startswith("# Adapted from open-3d-skills (MIT)"), head)
+        self.assertIn("NOTICE.md", head)
+        ref = (self.SKILL / "references" / "virtual-clock-capture.md").read_text(encoding="utf-8")
+        self.assertTrue(ref.startswith("<!-- Adapted from open-3d-skills (MIT)"), ref[:80])
+        skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("scripts/web_capture.py", skill)
+        self.assertIn("references/virtual-clock-capture.md", skill)
+        third = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        self.assertIn("open-3d-skills (MIT)", third)
+        self.assertIn("Copyright (c) 2026 exploraX", third)
+
+    def test_compiled_bundle_ships_script_reference_and_notice(self) -> None:
+        sys.path.insert(0, str(self.ROOT / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        bundle = paw_build.build_host_bundle(self.ROOT, "claude-code", "game-and-media")
+        names = [n for n in bundle if "/media-qa/" in n]
+        for tail in ("SKILL.md", "NOTICE.md", "scripts/web_capture.py", "references/virtual-clock-capture.md"):
+            self.assertTrue(any(n.endswith("/media-qa/" + tail) for n in names), (tail, names))
+
+    # pure helpers ------------------------------------------------------------
+    def test_scroll_keys_resolve_units_ease_and_reject_bad_keys(self) -> None:
+        wc = self.load()
+        keys = wc.parse_scroll("2:50% 0:0 3~:1vh", {"max": 1000, "vh": 800})
+        self.assertEqual(keys, [(0.0, 0.0, False), (2.0, 500.0, False), (3.0, 800.0, True)])
+        self.assertEqual(wc.scroll_at(keys, 0.0), 0.0)
+        self.assertEqual(wc.scroll_at(keys, 2.0), 500.0)
+        self.assertEqual(wc.scroll_at(keys, 9.0), 800.0)
+        self.assertAlmostEqual(wc.scroll_at(keys, 2.5), 650.0)
+        eased = [wc.scroll_at(keys, t / 20) for t in range(41)]
+        self.assertEqual(eased, sorted(eased))
+        self.assertLess(eased[2], 0.1 * 500 + 1e-9)
+        self.assertIsNone(wc.scroll_at([], 1.0))
+        for bad in ("1:", "x:10", "-1:0", "1:10em", "1:5:5", "1:0 1:200"):
+            with self.assertRaises(ValueError, msg=bad):
+                wc.parse_scroll(bad, {"max": 1000, "vh": 800})
+
+    def test_rate_size_and_pointer_parsing(self) -> None:
+        wc = self.load()
+        from fractions import Fraction
+
+        self.assertEqual(wc.parse_rate("60"), Fraction(60))
+        self.assertEqual(wc.parse_rate("30000/1001"), Fraction(30000, 1001))
+        self.assertEqual(wc.parse_rate("29.97"), Fraction(2997, 100))
+        for bad in ("0", "-30", "abc", "1/0", "1000"):
+            with self.assertRaises(ValueError, msg=bad):
+                wc.parse_rate(bad)
+        self.assertEqual(wc.parse_size("1280x720"), (1280, 720))
+        for bad in ("1280", "0x720", "axb", "-5x5"):
+            with self.assertRaises(ValueError, msg=bad):
+                wc.parse_size(bad)
+        self.assertEqual(wc.frame_count(2, Fraction(60)), 120)
+        with self.assertRaises(ValueError):
+            wc.frame_count(0, Fraction(60))
+        self.assertIsNone(wc.pointer_at("none", 1.0, 100, 100))
+        self.assertEqual(wc.pointer_at("0.25,0.5", 1.0, 200, 100), (50.0, 50.0))
+        x, y = wc.pointer_at("drift", 3.0, 200, 100)
+        self.assertTrue(0 < x < 200 and 0 < y < 100)
+        for bad in ("2,0.5", "0.5", "left"):
+            with self.assertRaises(ValueError, msg=bad):
+                wc.pointer_at(bad, 0.0, 100, 100)
+
+    def test_encoder_args_pin_rate_codec_and_bt709(self) -> None:
+        wc = self.load()
+        from fractions import Fraction
+
+        args = wc.encode_args(Fraction(30000, 1001), crf=16, preset="slow", out="o.mp4")
+        joined = " ".join(args)
+        self.assertIn("-framerate 30000/1001", joined)
+        self.assertIn("-r 30000/1001", joined)
+        for part in ("-c:v libx264", "-pix_fmt yuv420p", "-colorspace bt709", "-color_trc bt709", "-an", "+faststart"):
+            self.assertIn(part, joined)
+        self.assertEqual(args[-1], "o.mp4")
+
+    def test_capture_verdict_fails_static_page_errors_and_unseekable_video(self) -> None:
+        wc = self.load()
+        ok = wc.capture_failures(distinct_frames=40, frames=40, page_errors=[], unseekable=[], allow_static=False, allow_page_errors=False)
+        self.assertEqual(ok, [])
+        static = wc.capture_failures(distinct_frames=1, frames=40, page_errors=[], unseekable=[], allow_static=False, allow_page_errors=False)
+        self.assertTrue(any("static" in f for f in static), static)
+        self.assertEqual(wc.capture_failures(distinct_frames=1, frames=40, page_errors=[], unseekable=[], allow_static=True, allow_page_errors=False), [])
+        errs = wc.capture_failures(distinct_frames=40, frames=40, page_errors=["TypeError: x"], unseekable=[], allow_static=False, allow_page_errors=False)
+        self.assertTrue(any("page error" in f for f in errs), errs)
+        self.assertEqual(wc.capture_failures(distinct_frames=40, frames=40, page_errors=["e"], unseekable=[], allow_static=False, allow_page_errors=True), [])
+        stuck = wc.capture_failures(distinct_frames=40, frames=40, page_errors=[], unseekable=["v.mp4"], allow_static=False, allow_page_errors=False)
+        self.assertTrue(any("seek" in f for f in stuck), stuck)
+
+    def test_browser_favicon_request_is_not_a_page_error(self) -> None:
+        wc = self.load()
+        miss = "Failed to load resource: the server responded with a status of 404 (File not found)"
+        self.assertFalse(wc.counts_as_page_error(miss, "http://127.0.0.1:8000/favicon.ico"))
+        self.assertTrue(wc.counts_as_page_error(miss, "http://127.0.0.1:8000/textures/wood.ktx2"))
+        self.assertTrue(wc.counts_as_page_error("Uncaught TypeError: x is undefined", "http://127.0.0.1:8000/favicon.ico"))
+        self.assertTrue(wc.counts_as_page_error("THREE.WebGLRenderer: Context Lost.", ""))
+
+    def test_software_renderer_is_labelled(self) -> None:
+        wc = self.load()
+        for name in ("Google SwiftShader", "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)", "llvmpipe (LLVM 17.0.6, 256 bits)", "Microsoft Basic Render Driver"):
+            self.assertTrue(wc.is_software_renderer(name), name)
+        for name in ("ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)", "NVIDIA GeForce RTX 4070/PCIe/SSE2"):
+            self.assertFalse(wc.is_software_renderer(name), name)
+        self.assertTrue(wc.is_software_renderer(""))
+
+    # CLI ---------------------------------------------------------------------
+    def test_verify_passes_real_fps_mp4_and_fails_gif_rate_or_count(self) -> None:
+        self.need_ffmpeg()
+        mp4 = self.clip("a.mp4")
+        r = self.run_tool("verify", str(mp4), "--fps", "30", "--frames", "10", "--json")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual((data["ok"], data["frames"], data["fps"]), (True, 10, "30/1"))
+        r = self.run_tool("verify", str(mp4), "--fps", "60")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("frame rate", r.stdout)
+        r = self.run_tool("verify", str(mp4), "--fps", "30", "--frames", "12")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("frames", r.stdout)
+        gif = self.clip("a.gif", fmt="gif")
+        r = self.run_tool("verify", str(gif), "--fps", "30")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("GIF", r.stdout)
+        r = self.run_tool("verify", str(self.tmp / "missing.mp4"), "--fps", "30")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_compare_stacks_labelled_clips_and_refuses_identical_or_unfair_pairs(self) -> None:
+        self.need_ffmpeg(drawtext=True)
+        before = self.clip("before.mp4", "testsrc", frames=10)
+        after = self.clip("after.mp4", "testsrc2", frames=6)
+        out = self.tmp / "ab.mp4"
+        r = self.run_tool("compare", str(before), str(after), str(out), "--labels", "Before", "After: 50% fog", "--width", "160")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        summary = json.loads(r.stdout)
+        self.assertEqual((summary["frames"], summary["fps"]), (10, "30/1"))
+        self.assertEqual(summary["size"][0], 160)
+        self.assertGreater(summary["size"][1], 2 * 90)
+        r = self.run_tool("verify", str(out), "--fps", "30", "--frames", "10")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        side = self.tmp / "side.mp4"
+        r = self.run_tool("compare", str(before), str(after), str(side), "--layout", "side", "--width", "160")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["size"][0], 320)
+        twin = self.tmp / "twin.mp4"
+        shutil.copy(before, twin)
+        r = self.run_tool("compare", str(before), str(twin), str(self.tmp / "same.mp4"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("identical", r.stdout)
+        self.assertFalse((self.tmp / "same.mp4").exists())
+        r = self.run_tool("compare", str(before), str(after), str(before))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("overwrite", r.stderr)
+        fast = self.clip("fast.mp4", "testsrc2", rate="60", frames=10)
+        r = self.run_tool("compare", str(before), str(fast), str(self.tmp / "unfair.mp4"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("frame rate", r.stdout)
+
+    def test_record_without_playwright_or_ffmpeg_exits_2(self) -> None:
+        import importlib.util
+
+        if importlib.util.find_spec("playwright") is not None:
+            self.skipTest("playwright installed; this checks the missing-dependency path")
+        r = self.run_tool("record", "http://127.0.0.1:9/", str(self.tmp / "o.mp4"))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("playwright", r.stderr)
+        r = self.run_tool("record", "http://127.0.0.1:9/", str(self.tmp / "o.mp4"), "--scroll", "bad")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_clock_script_virtualises_every_page_clock(self) -> None:
+        clock = self.load().CLOCK
+        self.assertIn("window.top !== window", clock.split("window.__captureClock = true")[0])
+        for hook in ("performance.now =", "requestAnimationFrame =", "cancelAnimationFrame =", "new Proxy(RealDate", "getAnimations()", "HTMLMediaElement.prototype.play", "__recordFrame", "__arm", "__step"):
+            self.assertIn(hook, clock)
+
+
 class TestAudioDevSkills(unittest.TestCase):
     """audio-dev pack: notices travel with every adapted skill, cross-pack names say their pack, helpers fail on planted faults."""
 

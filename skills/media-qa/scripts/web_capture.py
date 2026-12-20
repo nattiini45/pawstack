@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+# Adapted from open-3d-skills (MIT), github.com/Moh4696/open-3d-skills at abb53d2, skills/frame-capture/scripts/record.py and compare.py. Modified by pawstack: one CLI (record, verify, compare) with exit codes; new Date() follows the virtual clock; a capture manifest beside every clip; static captures, page errors and unseekable videos fail unless allowed; verify checks container, codec, frame rate and frame count; compare refuses identical or mixed-rate pairs and draws labels with ffmpeg instead of Pillow. Licence notice: NOTICE.md in this skill's folder.
+"""web_capture.py - real-fps MP4 of a web or three.js build on a virtual clock, verified and compared.
+
+  record URL OUT.mp4 [--seconds 6] [--fps 60] [--size 1280x720] [--dpr 1] [--scroll KEYS]
+                     [--pointer none|drift|X,Y] [--ready JS] [--settle 0.5] [--browser chromium|webkit]
+                     [--browser-path PATH] [--crf 16] [--preset slow] [--allow-static] [--allow-page-errors]
+  verify CLIP --fps RATE [--frames N] [--json]
+  compare BEFORE.mp4 AFTER.mp4 OUT.mp4 [--labels Before After] [--layout stack|side] [--width 960] [--font TTF]
+
+record replaces the page's clocks before its scripts run: performance.now, Date, requestAnimationFrame,
+CSS animations and <video> all read a virtual time that advances exactly 1/fps per frame, so the MP4
+plays smoothly however slowly the build renders. It writes OUT.json beside the clip (the capture
+manifest) and verifies the encoded file. --scroll takes "seconds:position" keys; a position is pixels
+(1200), a share of the scroll range (40%) or viewport heights (2.5vh); "~" after a time makes that
+segment linear. A page may define window.__recordFrame(t) to choreograph itself.
+
+Exit codes: 0 pass; 1 a check failed (wrong container, codec, rate or frame count, GIF, static
+capture, page errors, unseekable video, identical or mixed-rate comparison); 2 usage error or a
+missing tool. Needs Python 3.10+ and ffmpeg/ffprobe on PATH; record also needs
+pip install playwright and a browser (python -m playwright install chromium, or --browser-path).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from fractions import Fraction
+from pathlib import Path
+
+MAX_FPS = 240
+
+CLOCK = r"""
+(() => {
+  if (window.top !== window || window.__captureClock) return;
+  window.__captureClock = true;
+  window.__recording = true;
+  const realNow = performance.now.bind(performance);
+  let vt = realNow();
+  const dateOffset = Date.now() - vt;
+
+  const RealDate = Date;
+  const VDate = new Proxy(RealDate, {
+    construct(target, args, newTarget) {
+      return Reflect.construct(target, args.length ? args : [dateOffset + vt], newTarget === VDate ? target : newTarget);
+    },
+    apply() { return new RealDate(dateOffset + vt).toString(); },
+  });
+  RealDate.now = () => Math.round(dateOffset + vt);
+  window.Date = VDate;
+  performance.now = () => vt;
+
+  const queue = new Map();
+  let nextId = 1;
+  window.requestAnimationFrame = cb => { const id = nextId++; queue.set(id, cb); return id; };
+  window.cancelAnimationFrame = id => { queue.delete(id); };
+
+  const vids = new Set();
+  const nativePause = HTMLMediaElement.prototype.pause;
+  HTMLMediaElement.prototype.play = function () {
+    if (!vids.has(this)) { this.__t0 = vt; vids.add(this); }
+    this.__playing = true;
+    nativePause.call(this);
+    this.dispatchEvent(new Event('playing'));
+    return Promise.resolve();
+  };
+  HTMLMediaElement.prototype.pause = function () { this.__playing = false; nativePause.call(this); };
+  Object.defineProperty(HTMLMediaElement.prototype, 'paused', { get() { return !this.__playing; }, configurable: true });
+  const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
+    if (!vids.has(v) && v.autoplay) { v.__t0 = vt; v.__playing = true; vids.add(v); nativePause.call(v); }
+  });
+
+  let rec0 = null;
+  window.__arm = () => { rec0 = vt; };
+  window.__step = async (dtMs, y) => {
+    vt += dtMs;
+    adopt();
+    if (y !== null) window.scrollTo(0, y);
+    if (rec0 !== null && typeof window.__recordFrame === 'function') {
+      try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
+    }
+    const seeks = [];
+    for (const v of vids) {
+      if (!v.__playing || !v.duration || v.readyState < 1) continue;
+      let t = (vt - v.__t0) / 1000;
+      t = v.loop ? t % v.duration : Math.min(t, v.duration);
+      t = Math.min(t, v.duration - 0.001);
+      if (Math.abs(v.currentTime - t) > 0.002) {
+        seeks.push(new Promise(res => { v.addEventListener('seeked', res, { once: true }); setTimeout(res, 1500); }));
+        v.currentTime = t;
+      }
+    }
+    await Promise.all(seeks);
+    const cbs = [...queue.values()];
+    queue.clear();
+    for (const cb of cbs) { try { cb(vt); } catch (e) { console.error(e); } }
+    for (const a of document.getAnimations()) {
+      if (a.__v0 === undefined) { a.__v0 = vt; a.pause(); }
+      const t = vt - a.__v0;
+      const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
+      if (end !== Infinity && t >= end) a.finish(); else a.currentTime = t;
+    }
+    return rec0 === null ? 0 : (vt - rec0) / 1000;
+  };
+})();
+"""
+
+RENDERER = """() => {
+  const c = document.createElement('canvas');
+  const gl = c.getContext('webgl2') || c.getContext('webgl');
+  if (!gl) return '';
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+}"""
+
+METRICS = "() => ({ vh: innerHeight, max: Math.max(0, document.documentElement.scrollHeight - innerHeight) })"
+
+UNSEEKABLE = """() => [...document.querySelectorAll('video')].filter(v =>
+  v.duration > 0.1 && !(v.seekable.length && v.seekable.end(v.seekable.length - 1) > 0.1)).map(v => v.currentSrc)"""
+
+SOFTWARE_RENDERERS = re.compile(r"swiftshader|llvmpipe|softpipe|lavapipe|software|basic render", re.I)
+FONT_GUESSES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+]
+MP4_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}
+
+
+class UsageError(Exception):
+    """Bad arguments or a missing tool: exit 2."""
+
+
+# parsing -------------------------------------------------------------------
+def parse_rate(text: str) -> Fraction:
+    try:
+        rate = Fraction(str(text).strip())
+    except (ValueError, ZeroDivisionError):
+        raise ValueError(f"bad frame rate {text!r}; use 60, 29.97 or 30000/1001") from None
+    if not 0 < rate <= MAX_FPS:
+        raise ValueError(f"frame rate {text!r} must be above 0 and at most {MAX_FPS}")
+    return rate
+
+
+def rate_text(rate: Fraction) -> str:
+    return f"{rate.numerator}/{rate.denominator}"
+
+
+def parse_size(text: str) -> tuple[int, int]:
+    m = re.fullmatch(r"(\d+)x(\d+)", str(text).strip().lower())
+    if not m or int(m[1]) < 1 or int(m[2]) < 1:
+        raise ValueError(f"bad size {text!r}; use WIDTHxHEIGHT in CSS pixels, e.g. 1280x720")
+    return int(m[1]), int(m[2])
+
+
+def frame_count(seconds: float, rate: Fraction) -> int:
+    if not (math.isfinite(seconds) and seconds > 0):
+        raise ValueError("--seconds must be a positive number")
+    return max(1, round(seconds * rate))
+
+
+def smooth(t: float) -> float:
+    t = min(1.0, max(0.0, t))
+    return t * t * t * (t * (6 * t - 15) + 10)
+
+
+def soft(t: float) -> float:
+    return 0.5 * min(1.0, max(0.0, t)) + 0.5 * smooth(t)
+
+
+def parse_scroll(spec: str, metrics: dict) -> list[tuple[float, float, bool]]:
+    keys: list[tuple[float, float, bool]] = []
+    for tok in spec.split():
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)(~?):(\d+(?:\.\d+)?)(px|%|vh)?", tok)
+        if not m:
+            raise ValueError(f"bad --scroll key {tok!r}; use seconds:position, e.g. 3:50%, 4~:1200 or 2:1.5vh")
+        t, linear, v, unit = float(m[1]), bool(m[2]), float(m[3]), m[4] or "px"
+        y = v * metrics["max"] / 100 if unit == "%" else v * metrics["vh"] if unit == "vh" else v
+        keys.append((t, y, linear))
+    keys.sort(key=lambda k: k[0])
+    for (t0, _, _), (t1, _, _) in zip(keys, keys[1:]):
+        if t1 == t0:
+            raise ValueError(f"two --scroll keys at {t0:g}s; give each time one position")
+    return keys
+
+
+def scroll_at(keys: list[tuple[float, float, bool]], t: float) -> float | None:
+    if not keys:
+        return None
+    if t <= keys[0][0]:
+        return keys[0][1]
+    for (t0, y0, _), (t1, y1, linear) in zip(keys, keys[1:]):
+        if t <= t1:
+            k = (t - t0) / (t1 - t0)
+            return y0 + (y1 - y0) * (k if linear else soft(k))
+    return keys[-1][1]
+
+
+def pointer_at(mode: str, t: float, w: float, h: float) -> tuple[float, float] | None:
+    if mode == "none":
+        return None
+    if mode == "drift":
+        return w * (0.5 + 0.22 * math.sin(t * 0.55)), h * (0.5 + 0.14 * math.sin(t * 0.41 + 1.1))
+    m = re.fullmatch(r"(\d*\.?\d+),(\d*\.?\d+)", mode.strip())
+    if not m or not (0 <= float(m[1]) <= 1 and 0 <= float(m[2]) <= 1):
+        raise ValueError(f"bad --pointer {mode!r}; use none, drift or X,Y as fractions of the viewport")
+    return w * float(m[1]), h * float(m[2])
+
+
+def counts_as_page_error(text: str, url: str) -> bool:
+    """Console errors fail a capture, except the favicon request the browser makes on its own."""
+    path = url.split("#", 1)[0].split("?", 1)[0]
+    return not (path.endswith("/favicon.ico") and "Failed to load resource" in text)
+
+
+def is_software_renderer(name: str) -> bool:
+    return not name or bool(SOFTWARE_RENDERERS.search(name))
+
+
+def encode_args(rate: Fraction, crf: int, preset: str, out: str) -> list[str]:
+    r = rate_text(rate)
+    return [
+        "ffmpeg", "-v", "error", "-y", "-f", "image2pipe", "-framerate", r, "-c:v", "png", "-i", "-",
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+        "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-color_range", "tv", "-r", r, "-movflags", "+faststart", "-an", out,
+    ]
+
+
+def capture_failures(*, distinct_frames: int, frames: int, page_errors: list[str], unseekable: list[str],
+                     allow_static: bool, allow_page_errors: bool) -> list[str]:
+    failures = []
+    if frames > 1 and distinct_frames <= 1 and not allow_static:
+        failures.append("static capture: every frame is identical, so the clock or the page did not move (--allow-static if intended)")
+    if page_errors and not allow_page_errors:
+        failures.append(f"{len(page_errors)} page error(s) during capture (--allow-page-errors to keep the clip)")
+    if unseekable:
+        failures.append("video(s) cannot seek, so they hold one frame; serve the page with a server that answers HTTP Range (a dev server, not python -m http.server): " + ", ".join(unseekable))
+    return failures
+
+
+# ffprobe / verify ----------------------------------------------------------
+def need_tool(name: str) -> str:
+    path = shutil.which(name)
+    if not path:
+        raise UsageError(f"{name} not found on PATH")
+    return path
+
+
+def probe(path: Path) -> dict:
+    if not path.is_file():
+        raise UsageError(f"no such file: {path}")
+    need_tool("ffprobe")
+    cmd = ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+           "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt:format=format_name,duration",
+           "-of", "json", str(path)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise UsageError(f"ffprobe could not read {path}: {r.stderr.strip()}")
+    data = json.loads(r.stdout or "{}")
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    if not streams:
+        raise UsageError(f"{path} has no video stream")
+    s = streams[0]
+
+    def frac(v: str | None) -> Fraction:
+        try:
+            return Fraction(v or "0/1")
+        except (ValueError, ZeroDivisionError):
+            return Fraction(0)
+
+    return {
+        "path": str(path),
+        "format": fmt.get("format_name", ""),
+        "codec": s.get("codec_name", ""),
+        "pix_fmt": s.get("pix_fmt", ""),
+        "size": [int(s.get("width") or 0), int(s.get("height") or 0)],
+        "avg_rate": frac(s.get("avg_frame_rate")),
+        "r_rate": frac(s.get("r_frame_rate")),
+        "frames": int(s.get("nb_read_frames") or 0),
+        "duration": float(fmt.get("duration") or 0),
+    }
+
+
+def verify_clip(path: Path, rate: Fraction, frames: int | None) -> dict:
+    p = probe(path)
+    failures = []
+    formats = set(p["format"].split(","))
+    if p["codec"] == "gif" or "gif" in formats:
+        failures.append("GIF is never review media (E25): record an MP4")
+    elif not formats & MP4_FORMATS:
+        failures.append(f"container {p['format']!r} is not MP4")
+    measured = p["avg_rate"] or p["r_rate"]
+    if not measured or abs(measured - rate) > rate / 1000:
+        failures.append(f"frame rate {rate_text(measured) if measured else 'unknown'}, expected {rate_text(rate)}")
+    if frames is not None and p["frames"] != frames:
+        failures.append(f"{p['frames']} frames, expected {frames}")
+    if p["frames"] < 1:
+        failures.append("no decodable frames")
+    return {
+        "ok": not failures, "path": p["path"], "format": p["format"], "codec": p["codec"], "pix_fmt": p["pix_fmt"],
+        "size": p["size"], "fps": rate_text(measured) if measured else "", "frames": p["frames"],
+        "duration": round(p["duration"], 3), "failures": failures,
+    }
+
+
+def frame_hashes(path: Path) -> list[str]:
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "framemd5", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise UsageError(f"ffmpeg could not decode {path}: {r.stderr.strip()}")
+    return [line.rsplit(",", 1)[-1].strip() for line in r.stdout.splitlines() if line and not line.startswith("#")]
+
+
+# compare -------------------------------------------------------------------
+def find_font(explicit: str) -> str | None:
+    if explicit:
+        if not Path(explicit).is_file():
+            raise UsageError(f"--font {explicit} not found")
+        return explicit
+    return next((f for f in FONT_GUESSES if Path(f).is_file()), None)
+
+
+def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: int, font: str) -> tuple[dict, list[str]]:
+    if out.resolve() in (a.resolve(), b.resolve()):
+        raise UsageError("OUT would overwrite one of the inputs; pick a new path")
+    need_tool("ffmpeg")
+    filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    if not re.search(r"\sdrawtext\s", filters):
+        raise UsageError("this ffmpeg has no drawtext filter (built without libfreetype); install a full ffmpeg build")
+    pa, pb = probe(a), probe(b)
+    ra, rb = pa["avg_rate"] or pa["r_rate"], pb["avg_rate"] or pb["r_rate"]
+    if not ra or not rb or abs(ra - rb) > ra / 1000:
+        return {}, [f"frame rate differs ({rate_text(ra)} vs {rate_text(rb)}): record both sides at the same rate"]
+    if frame_hashes(a) == frame_hashes(b):
+        return {}, ["before and after are identical frame for frame: fix the cause, the change did not reach the build"]
+    pw = max(2, width // 2 * 2)
+    ph = [max(2, round(pw * p["size"][1] / max(1, p["size"][0]) / 2) * 2) for p in (pa, pb)]
+    lh = max(24, round(pw * 0.09 / 2) * 2)
+    n = max(pa["frames"], pb["frames"])
+    fontfile = find_font(font)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        draw_font = ""
+        if fontfile:
+            shutil.copyfile(fontfile, tmpdir / "label.ttf")
+            draw_font = ":fontfile=label.ttf"
+        graph = []
+        for i, (p, label) in enumerate(zip((pa, pb), labels)):
+            (tmpdir / f"label{i}.txt").write_text(label, encoding="utf-8")
+            pad_to = max(ph) if layout == "side" else ph[i]
+            graph.append(
+                f"[{i}:v]scale={pw}:{ph[i]}:flags=lanczos,setsar=1,format=yuv420p,"
+                f"tpad=stop_mode=clone:stop={n - p['frames']},"
+                f"pad={pw}:{pad_to + lh}:0:{lh}:color=0x111111,"
+                f"drawtext=textfile=label{i}.txt:expansion=none{draw_font}:fontsize={round(lh * 0.6)}:"
+                f"fontcolor=white:x={max(6, lh // 3)}:y=({lh}-th)/2[v{i}]"
+            )
+        graph.append(f"[v0][v1]{'vstack' if layout == 'stack' else 'hstack'}=inputs=2,format=yuv420p[out]")
+        rate = rate_text(ra)
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(a.resolve()), "-i", str(b.resolve()), "-filter_complex", ";".join(graph),
+               "-map", "[out]", "-frames:v", str(n), "-r", rate, "-c:v", "libx264", "-preset", "slow", "-crf", "16",
+               "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+               "-movflags", "+faststart", "-an", str(out.resolve())]
+        r = subprocess.run(cmd, cwd=tmpdir, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            raise UsageError(f"ffmpeg failed: {r.stderr.strip()}")
+    check = verify_clip(out, ra, n)
+    summary = {"out": str(out), "layout": layout, "labels": labels, "fps": rate, "frames": check["frames"],
+               "size": check["size"], "font": Path(fontfile).name if fontfile else "ffmpeg default"}
+    return summary, check["failures"]
+
+
+# record --------------------------------------------------------------------
+def launch(pw, browser: str, browser_path: str):
+    if browser == "webkit":
+        return pw.webkit.launch(executable_path=browser_path or None)
+    args = ["--enable-gpu", "--ignore-gpu-blocklist", "--autoplay-policy=no-user-gesture-required"]
+    if sys.platform == "darwin":
+        args.append("--use-angle=metal")
+    elif sys.platform.startswith("linux"):
+        args.append("--enable-unsafe-swiftshader")
+    exe = browser_path or os.environ.get("CHROME_PATH") or None
+    return pw.chromium.launch(args=args, executable_path=exe)
+
+
+def record(args: argparse.Namespace) -> int:
+    rate = parse_rate(args.fps)
+    w, h = parse_size(args.size)
+    total = frame_count(args.seconds, rate)
+    if not (math.isfinite(args.dpr) and 0 < args.dpr <= 4):
+        raise UsageError("--dpr must be above 0 and at most 4")
+    if not 0 <= args.crf <= 51:
+        raise UsageError("--crf must be 0-51")
+    if args.settle < 0 or args.ready_timeout <= 0:
+        raise UsageError("--settle must be 0 or more and --ready-timeout above 0")
+    pointer_at(args.pointer, 0.0, w, h)
+    parse_scroll(args.scroll, {"max": 1, "vh": 1})
+    out = Path(args.out)
+    if out.suffix.lower() != ".mp4":
+        raise UsageError("OUT must end in .mp4")
+    need_tool("ffmpeg")
+    need_tool("ffprobe")
+    try:
+        from playwright.sync_api import Error as PlaywrightError, sync_playwright
+    except ImportError:
+        raise UsageError("record needs Playwright: pip install playwright && python -m playwright install chromium") from None
+
+    dt = 1000 / float(rate)
+    errors: list[str] = []
+    real_ms: list[float] = []
+    hashes: set[str] = set()
+    ffmpeg_version = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.splitlines()[:1]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    ff = None
+    try:
+        with sync_playwright() as pw:
+            browser = launch(pw, args.browser, args.browser_path)
+            try:
+                page = browser.new_page(viewport={"width": w, "height": h}, device_scale_factor=args.dpr)
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.on("console", lambda m: m.type == "error" and counts_as_page_error(m.text, m.location.get("url", "")) and errors.append(m.text))
+                page.add_init_script(CLOCK)
+                page.goto(args.url, wait_until="load", timeout=int(args.ready_timeout * 1000))
+                waited = time.monotonic()
+                while not page.evaluate(f"() => !!({args.ready})"):
+                    if time.monotonic() - waited > args.ready_timeout:
+                        raise UsageError(f"page never satisfied --ready {args.ready!r} within {args.ready_timeout:g}s")
+                    page.evaluate("([dt]) => window.__step(dt, null)", [dt])
+                    time.sleep(0.03)
+                page.evaluate("() => document.fonts.ready.then(() => true)")
+                for _ in range(max(1, round(args.settle * 20))):
+                    page.evaluate("([dt]) => window.__step(dt, null)", [dt])
+                    time.sleep(0.05)
+                page.evaluate("() => window.__arm()")
+                keys = parse_scroll(args.scroll, page.evaluate(METRICS)) if args.scroll else []
+                unseekable = page.evaluate(UNSEEKABLE)
+                renderer = page.evaluate(RENDERER)
+                browser_version = f"{args.browser} {browser.version}"
+                ff = subprocess.Popen(encode_args(rate, args.crf, args.preset, str(out)), stdin=subprocess.PIPE)
+                for n in range(total):
+                    t = n / float(rate)
+                    tick = time.monotonic()
+                    pt = pointer_at(args.pointer, t, w, h)
+                    if pt:
+                        page.mouse.move(*pt)
+                    page.evaluate("([dt, y]) => window.__step(dt, y)", [dt, scroll_at(keys, t)])
+                    png = page.screenshot(type="png", timeout=60000)
+                    real_ms.append((time.monotonic() - tick) * 1000)
+                    hashes.add(hashlib.sha256(png).hexdigest())
+                    ff.stdin.write(png)
+                    if n % max(1, round(float(rate) * 2)) == 0:
+                        print(f"  {t:6.2f}s  frame {n + 1}/{total}  ({time.monotonic() - started:.0f}s real)", file=sys.stderr, flush=True)
+            finally:
+                browser.close()
+    except BaseException as exc:
+        if ff is not None:
+            ff.kill()
+            ff.wait()
+            out.unlink(missing_ok=True)
+        if isinstance(exc, PlaywrightError):
+            raise UsageError(f"browser step failed: {str(exc).splitlines()[0]}") from None
+        if isinstance(exc, BrokenPipeError):
+            raise UsageError("ffmpeg stopped reading frames") from None
+        raise
+    finally:
+        if ff is not None:
+            if ff.stdin and not ff.stdin.closed:
+                try:
+                    ff.stdin.close()
+                except BrokenPipeError:
+                    ff.kill()
+            ff.wait()
+    if ff is None or ff.returncode != 0:
+        out.unlink(missing_ok=True)
+        raise UsageError("ffmpeg failed to encode the clip")
+
+    check = verify_clip(out, rate, total)
+    failures = check["failures"] + capture_failures(
+        distinct_frames=len(hashes), frames=total, page_errors=errors, unseekable=unseekable,
+        allow_static=args.allow_static, allow_page_errors=args.allow_page_errors)
+    manifest = {
+        "tool": "web_capture.py record (virtual clock)",
+        "url": args.url, "browser": browser_version, "renderer": renderer,
+        "software_renderer": is_software_renderer(renderer),
+        "viewport": [w, h], "dpr": args.dpr, "output_size": check["size"],
+        "fps": rate_text(rate), "frames": check["frames"], "seconds": round(total / float(rate), 3),
+        "codec": check["codec"], "pix_fmt": check["pix_fmt"], "crf": args.crf, "preset": args.preset,
+        "color": "bt709 limited", "audio": "none", "encoder": ffmpeg_version[0] if ffmpeg_version else "",
+        "scroll": args.scroll, "pointer": args.pointer, "ready": args.ready,
+        "real_ms_per_frame": {"min": round(min(real_ms), 1), "median": round(statistics.median(real_ms), 1),
+                              "max": round(max(real_ms), 1)} if real_ms else {},
+        "wall_seconds": round(time.monotonic() - started, 1),
+        "distinct_frames": len(hashes), "page_errors": sorted(set(errors)), "unseekable_videos": unseekable,
+        "verdict": "fail" if failures else "pass", "failures": failures,
+    }
+    out.with_suffix(".json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({k: manifest[k] for k in ("fps", "frames", "output_size", "renderer", "real_ms_per_frame", "distinct_frames", "verdict")}))
+    for f in failures:
+        print(f"FAIL {f}")
+    return 1 if failures else 0
+
+
+# CLI -----------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    rec = sub.add_parser("record", help="record a page on a virtual clock to a real-fps MP4 plus OUT.json")
+    rec.add_argument("url")
+    rec.add_argument("out")
+    rec.add_argument("--seconds", type=float, default=6)
+    rec.add_argument("--fps", default="60")
+    rec.add_argument("--size", default="1280x720", help="viewport in CSS px, WxH")
+    rec.add_argument("--dpr", type=float, default=1, help="device pixel ratio; output is size x dpr")
+    rec.add_argument("--scroll", default="", help='keys "seconds:position", e.g. "0:0 2:0 9:100%%"')
+    rec.add_argument("--pointer", default="none", help="none | drift | X,Y (fractions of the viewport)")
+    rec.add_argument("--ready", default="document.readyState === 'complete'", help="JS expression to wait for before frame 0")
+    rec.add_argument("--ready-timeout", type=float, default=120, help="seconds to wait for load and --ready")
+    rec.add_argument("--settle", type=float, default=0.5, help="pre-roll after ready, in units of 20 stepped frames")
+    rec.add_argument("--browser", choices=["chromium", "webkit"], default="chromium")
+    rec.add_argument("--browser-path", default="", help="browser executable (default: Playwright's; CHROME_PATH also works)")
+    rec.add_argument("--crf", type=int, default=16)
+    rec.add_argument("--preset", default="slow")
+    rec.add_argument("--allow-static", action="store_true", help="pass even when every frame is identical")
+    rec.add_argument("--allow-page-errors", action="store_true", help="pass even when the page logged errors")
+    ver = sub.add_parser("verify", help="check a clip is MP4 at the expected rate and frame count")
+    ver.add_argument("clip")
+    ver.add_argument("--fps", required=True)
+    ver.add_argument("--frames", type=int)
+    ver.add_argument("--json", action="store_true")
+    cmp_ = sub.add_parser("compare", help="labelled before/after MP4, stacked or side by side")
+    cmp_.add_argument("before")
+    cmp_.add_argument("after")
+    cmp_.add_argument("out")
+    cmp_.add_argument("--labels", nargs=2, default=["Before", "After"])
+    cmp_.add_argument("--layout", choices=["stack", "side"], default="stack")
+    cmp_.add_argument("--width", type=int, default=960, help="panel width in px")
+    cmp_.add_argument("--font", default="", help="TTF for the labels (default: a common system font)")
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "record":
+            return record(args)
+        if args.cmd == "verify":
+            result = verify_clip(Path(args.clip), parse_rate(args.fps), args.frames)
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                print(f"{'PASS' if result['ok'] else 'FAIL'} {result['path']}: {result['codec']} in {result['format']}, "
+                      f"{result['fps']} fps, {result['frames']} frames, {result['size'][0]}x{result['size'][1]}")
+                for f in result["failures"]:
+                    print(f"FAIL {f}")
+            return 0 if result["ok"] else 1
+        if args.width < 2:
+            raise UsageError("--width must be at least 2")
+        summary, failures = compare(Path(args.before), Path(args.after), Path(args.out), args.labels, args.layout, args.width, args.font)
+        for f in failures:
+            print(f"FAIL {f}")
+        if not failures:
+            print(json.dumps(summary, indent=2))
+        return 1 if failures else 0
+    except (UsageError, ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
