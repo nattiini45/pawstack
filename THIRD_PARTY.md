@@ -1,6 +1,6 @@
 # Third-party notices
 
-Parts of this repository adapt ideas, wording, workflows and code from three MIT-licensed projects: **pstack** (Lauren Tan), **gstack** (Garry Tan) and **z-stack** (duola). Each adapted file carries a pointer to this notice. All three upstream licences are preserved verbatim below. It also adapts the Pixel Barista pixel-art skills (MIT code and documentation, CC0-1.0 art); their licences are in section 7.
+Parts of this repository adapt ideas, wording, workflows and code from three MIT-licensed projects: **pstack** (Lauren Tan), **gstack** (Garry Tan) and **z-stack** (duola). Each adapted file carries a pointer to this notice. All three upstream licences are preserved verbatim below. It also adapts the Pixel Barista pixel-art skills (MIT code and documentation, CC0-1.0 art); their licences are in section 7. The audio-dev pack adapts four audio skill repositories (Unlicense and MIT); their licences are in section 8.
 
 ---
 
@@ -323,6 +323,128 @@ Dual License — pixel-water-and-25d-layers (Pixel Barista)
 2. Shaders, Templates, Scripts & Documentation (`shaders/`, `templates/`, `scripts/`, `references/`, `*.md`): MIT License
 
 Copyright (c) 2026 cayden970207
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 8. Audio-dev pack sources (Unlicense; MIT)
+
+The `audio-dev` pack adapts four agent-agnostic audio skill repositories, each pinned to the commit read on 2026-12-20. Every adapted file names its source in a header comment, and each adapted skill ships the full licence text of every source it uses as `NOTICE.md` beside its `SKILL.md` (Hark's `hark-skills.json` appends it to the skill's content). sonic-skills is public domain; it needs no notice and is credited anyway. `render-regression`, `sfz-instrument-build`, `music-model-colab-run` and `audio-licence-guard`, and their scripts, are pawstack's own.
+
+| Source | Commit | Licence | pawstack files | Adapted | Not taken |
+|---|---|---|---|---|---|
+| `github.com/kunitoki/sonic-skills` | `8b6dcfe89030d7de9ba9d6afcc2d927fb11fe7fa` | Unlicense | `skills/audio-rt-safety` (SKILL.md, `references/realtime-violations.md`, `references/performance-patterns.md`), `skills/dsp-artifacts` (SKILL.md, `references/artifact-patterns.md`, `references/numerics-pitfalls.md`), `skills/webaudio-worklet-review` (SKILL.md, `references/webaudio-violations.md`), `skills/plugin-format-review` (SKILL.md, `references/vst3.md`, first part of `references/clap.md`, `references/au.md`) | Review steps and checklists condensed in pawstack wording; reference files copied with skill names changed to pawstack's | `juce-*`, `yup-*`, `game-audio-*`, `dsp-algorithm-guide`, the two explainer skills, the `bootstrap` installer, `backdrop.jpg` |
+| `github.com/cwalo/audio-dsp-skills` | `f9adc736a3ccdcec386bb64256bd081f1bbc2c95` | MIT | `skills/dsp-verify` (SKILL.md, `scripts/dsp_harness.py`, `references/verification.md`) | Contract-first workflow and default gates condensed; `dsp_harness.py` unchanged apart from its header line and explicit UTF-8 encodings on four `open()` calls; verification reference with the render-program pointer reworded | Other references (filters, dynamics, languages and render programs), evals, icons, plugin and marketplace manifests |
+| `github.com/LX-Audiolabs/clap-ai-skills` | `8a3b57694378ab806703be484a8bd494c705c9d2` | MIT | second part of `skills/plugin-format-review/references/clap.md` | Build-and-validate workflow, lifecycle and thread notes, state round trip, validator failure table, condensed | Per-extension reference files, setup and bindings notes |
+| `github.com/strangnet/audio-skills` | `24d961b418c9ad4a7e2c68fcd5d3b0be5bf02c6f` | MIT | `skills/plugin-format-review/references/parameters-and-state.md` | Parameter, versioned-state, preset and migration rules, condensed | Hardware-specific (MPC) rules, the JUCE and WebView skills, scripts, evals, examples |
+
+Referenced, not bundled: the GPL and AGPL tools these skills name (pluginval, pedalboard, matchering, LMMS, Ardour and its MCP surface, JUCE under AGPL) are linked and run as separate programs only; their licences and sources are listed in `skills/audio-licence-guard/references/tool-licences.md`.
+
+### sonic-skills (Unlicense)
+
+```
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <https://unlicense.org>
+```
+
+### audio-dsp-skills (MIT)
+
+```
+MIT License
+
+Copyright (c) 2026 cwalo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### clap-ai-skills (MIT)
+
+```
+MIT License
+
+Copyright (c) 2026 the authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### audio-skills (MIT)
+
+```
+MIT License
+
+Copyright (c) 2026 Patrick Strang
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

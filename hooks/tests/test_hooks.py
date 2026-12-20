@@ -933,7 +933,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             hooks = json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"], "pawstack")
             self.assertEqual(manifest["author"], "pawstack contributors")
-            self.assertEqual(len(manifest["skills"]), 46)
+            self.assertEqual(len(manifest["skills"]), 55)
             self.assertEqual(
                 set(hooks["hooks"]),
                 {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"},
@@ -1618,7 +1618,7 @@ class HarkAdapterBuildTests(unittest.TestCase):
         payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
         self.assertEqual(payload["project_skill"]["content"], rules)
         names = [s["name"] for s in payload["custom_skills"]]
-        self.assertEqual(len(names), 46)
+        self.assertEqual(len(names), 55)
         self.assertIn("tear-model-test", names)
         self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
         for skill in payload["custom_skills"]:
@@ -3452,7 +3452,8 @@ class TestZStackNotice(unittest.TestCase):
                 self.assertTrue(notice in bundle[key].decode("utf-8"), f"{host}: {key} lacks the notice")
             notices = {k for k in bundle if k.endswith("/NOTICE.md")}
             pixel = {"pixel-character-craft", "pixel-scene-craft", "pixel-water-and-25d-layers"}
-            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel) & shipped}, host)
+            audio = set(TestAudioDevSkills.ADAPTED)
+            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel | audio) & shipped}, host)
             core = paw_build.build_host_bundle(self.ROOT, host, "core")
             self.assertFalse([k for k in core if k.endswith("NOTICE.md")], f"{host}: core bundle carries a z-stack notice")
             if "hark-skills.json" in bundle:
@@ -4600,3 +4601,344 @@ class TestPixelBaristaSkills(unittest.TestCase):
         notice = (self.ROOT / "skills" / "pixel-character-craft" / "NOTICE.md").read_text(encoding="utf-8")
         self.assertIn(index_licence, notice)
         self.assertIn("github.com/cayden970207/pixel-barista at commit 199f52b844e1d39b1bfe1094d8f8d087e41bd614", notice)
+
+
+def _write_wav(path: Path, channels: list[list[float]], rate: int = 48000, float32: bool = True) -> None:
+    """Minimal WAV writer for fixtures: float32 or 16-bit PCM, interleaved."""
+    import struct
+
+    frames = len(channels[0])
+    inter = [channels[c][i] for i in range(frames) for c in range(len(channels))]
+    if float32:
+        data = struct.pack(f"<{len(inter)}f", *inter)
+        fmt = struct.pack("<HHIIHH", 3, len(channels), rate, rate * len(channels) * 4, len(channels) * 4, 32)
+    else:
+        data = struct.pack(f"<{len(inter)}h", *(max(-32768, min(32767, int(round(v * 32767)))) for v in inter))
+        fmt = struct.pack("<HHIIHH", 1, len(channels), rate, rate * len(channels) * 2, len(channels) * 2, 16)
+    body = b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(data)) + data
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
+class TestAudioDevSkills(unittest.TestCase):
+    """audio-dev pack: notices travel with every adapted skill, cross-pack names say their pack, helpers fail on planted faults."""
+
+    ROOT = _HOOKS_ROOT.parent
+    SKILLS = _HOOKS_ROOT.parent / "skills"
+    # skill -> upstream projects it adapts (section 8 headings in THIRD_PARTY.md)
+    ADAPTED = {
+        "audio-rt-safety": ["sonic-skills"],
+        "dsp-artifacts": ["sonic-skills"],
+        "webaudio-worklet-review": ["sonic-skills"],
+        "plugin-format-review": ["sonic-skills", "clap-ai-skills", "audio-skills"],
+        "dsp-verify": ["audio-dsp-skills"],
+    }
+    OWN = ["render-regression", "sfz-instrument-build", "music-model-colab-run", "audio-licence-guard"]
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def licences(self) -> dict:
+        import re
+
+        text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        section = text[text.index("## 8. Audio-dev pack sources"):]
+        out = {}
+        for m in re.finditer(r"^### (\S+) \((?:Unlicense|MIT)\)\n\n```\n(.*?)```", section, re.S | re.M):
+            out[m.group(1)] = m.group(2)
+        return out
+
+    def run_tool(self, skill: str, script: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return _run_py(self.SKILLS / skill / "scripts" / script, list(args), cwd=str(self.tmp))
+
+    # packaging ----------------------------------------------------------------
+    def test_pack_lists_every_audio_skill_once(self) -> None:
+        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["packs"]
+        self.assertEqual(sorted(packs["audio-dev"]["skills"]), sorted([*self.ADAPTED, *self.OWN]))
+        self.assertFalse(packs["audio-dev"]["default"])
+        self.assertIsNone(packs["audio-dev"]["hosts"])
+        for skill in packs["audio-dev"]["skills"]:
+            head = (self.SKILLS / skill / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
+            self.assertIn("pack: audio-dev", head, skill)
+
+    def test_each_adapted_skill_carries_every_source_licence_and_names_its_commit(self) -> None:
+        lic = self.licences()
+        self.assertEqual(set(lic), {"sonic-skills", "audio-dsp-skills", "clap-ai-skills", "audio-skills"})
+        self.assertIn("released into the public domain", lic["sonic-skills"])
+        for name in ("audio-dsp-skills", "clap-ai-skills", "audio-skills"):
+            self.assertIn("Permission is hereby granted", lic[name], name)
+        for skill, sources in self.ADAPTED.items():
+            notice = (self.SKILLS / skill / "NOTICE.md").read_text(encoding="utf-8")
+            for src in sources:
+                self.assertIn(lic[src], notice, f"{skill}: {src} licence text")
+                self.assertRegex(notice, rf"adapted from {src}, \S+ at commit [0-9a-f]{{40}}", f"{skill}: {src} pin")
+            for f in (self.SKILLS / skill).rglob("*"):
+                if f.is_file() and f.suffix in (".md", ".py") and f.name != "NOTICE.md":
+                    for src in __import__("re").findall(r"Adapted from ([a-z0-9-]+) \(", f.read_text(encoding="utf-8")):
+                        self.assertIn(src, sources, f"{f}: names {src}, which its NOTICE.md does not carry")
+        for skill in self.OWN:
+            self.assertFalse((self.SKILLS / skill / "NOTICE.md").exists(), f"{skill} is pawstack's own text")
+
+    def test_notices_ship_in_every_bundle_and_hark_export(self) -> None:
+        paw_build = _paw_build()
+        for host in paw_build.HARNESS_IDS:
+            manifest, _ = paw_build.load_adapter(self.ROOT, host)
+            subdir = manifest["paths"]["skills_subdir"].strip("/")
+            bundle = paw_build.build_host_bundle(self.ROOT, host, "audio-dev")
+            for skill in self.ADAPTED:
+                src = (self.SKILLS / skill / "NOTICE.md").read_bytes()
+                self.assertEqual(bundle.get(f"{subdir}/{skill}/NOTICE.md"), src, f"{host}: {skill}")
+            self.assertIn(f"{subdir}/dsp-verify/scripts/dsp_harness.py", bundle, host)
+            if "hark-skills.json" in bundle:
+                payload = {s["name"]: s["content"] for s in json.loads(bundle["hark-skills.json"])["custom_skills"]}
+                for skill in self.ADAPTED:
+                    self.assertIn((self.SKILLS / skill / "NOTICE.md").read_text(encoding="utf-8"), payload[skill], skill)
+
+    def test_audio_pack_names_the_pack_of_every_skill_it_does_not_ship(self) -> None:
+        import re
+
+        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["packs"]
+        home = {s: name for name, pack in packs.items() for s in pack["skills"]}
+        shipped = set(packs["core"]["skills"]) | set(packs["audio-dev"]["skills"])
+        missing = []
+        for skill in packs["audio-dev"]["skills"]:
+            for f in sorted((self.SKILLS / skill).rglob("*.md")):
+                text = f.read_text(encoding="utf-8")
+                for name, pack in home.items():
+                    if name in shipped:
+                        continue
+                    for m in re.finditer(r"`" + re.escape(name) + r"`", text):
+                        if not re.match(r"(?: \(|, )" + re.escape(pack) + r" pack", text[m.end():]):
+                            missing.append(f"{f.relative_to(self.ROOT)}: `{name}` needs '({pack} pack)'")
+        self.assertEqual(missing, [])
+
+    def test_no_upstream_skill_names_or_harness_specific_tooling_leak_in(self) -> None:
+        stale = ("audio-dsp-review", "audio-numerics-review", "audio-performance-debug", "audio-artifacts-debug",
+                 "webaudio-review", "clap-review", "vst3-review", "au-review", ".claude", "CLAUDE.md", "$ARGUMENTS")
+        for skill in [*self.ADAPTED, *self.OWN]:
+            for f in (self.SKILLS / skill).rglob("*"):
+                if not f.is_file() or f.name == "NOTICE.md":
+                    continue
+                text = f.read_text(encoding="utf-8")
+                body = "\n".join(line for line in text.splitlines() if "Adapted from" not in line)
+                for word in stale:
+                    self.assertNotIn(word, body, f"{f.relative_to(self.ROOT)}: {word}")
+
+    # render-regression ----------------------------------------------------------
+    def _sine(self, n: int = 2400, gain: float = 0.5) -> list[float]:
+        import math
+
+        return [gain * math.sin(2 * math.pi * 997 * i / 48000) for i in range(n)]
+
+    def test_null_check_passes_identical_and_lagged_renders_and_fails_planted_faults(self) -> None:
+        x = self._sine()
+        golden, same = self.tmp / "golden.wav", self.tmp / "same.wav"
+        _write_wav(golden, [x])
+        _write_wav(same, [x])
+        r = self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(same))
+        self.assertEqual(r.returncode, 1, r.stdout)  # unblessed golden is refused
+        self.assertIn("bless --reason", r.stdout)
+        r = self.run_tool("render-regression", "null_check.py", "bless", str(same), str(golden), "--reason", "short")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        r = self.run_tool("render-regression", "null_check.py", "bless", str(same), str(golden), "--reason", "first reference render")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(same))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        lagged = self.tmp / "lagged.wav"
+        _write_wav(lagged, [[0.0] * 32 + x])
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(lagged), "--lag", "32").returncode, 0)
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(lagged)).returncode, 1)
+        faults = {
+            "drift": [[v * 1.001 for v in x]],
+            "nan": [x[:5] + [float("nan")] + x[6:]],
+            "short": [x[:-1]],
+            "stereo": [x, x],
+        }
+        for name, chans in faults.items():
+            f = self.tmp / f"{name}.wav"
+            _write_wav(f, chans)
+            r = self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(f))
+            self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}")
+            self.assertIn("FAIL", r.stdout, name)
+        pcm = self.tmp / "pcm16.wav"
+        _write_wav(pcm, [x], float32=False)
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(pcm), "--tolerance-dbfs", "-80").returncode, 0)
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(pcm), "--tolerance-dbfs", "-110").returncode, 1)
+        _write_wav(golden, [[v * 0.5 for v in x]])  # edited without bless
+        r = self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(same))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("changed since it was blessed", r.stdout)
+
+    def test_null_check_suite_reports_each_case_and_fails_if_any_fails(self) -> None:
+        x = self._sine()
+        _write_wav(self.tmp / "g.wav", [x])
+        _write_wav(self.tmp / "ok.wav", [x])
+        _write_wav(self.tmp / "bad.wav", [[v * 1.01 for v in x]])
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "bless", "ok.wav", "g.wav", "--reason", "fixture reference").returncode, 0)
+        man = self.tmp / "regress.json"
+        man.write_text(json.dumps({"tolerance_dbfs": -90, "cases": [{"name": "a", "golden": "g.wav", "render": "ok.wav"}]}), encoding="utf-8")
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "suite", str(man)).returncode, 0)
+        man.write_text(json.dumps({"cases": [{"name": "a", "golden": "g.wav", "render": "ok.wav"},
+                                             {"name": "b", "golden": "g.wav", "render": "bad.wav"}]}), encoding="utf-8")
+        r = self.run_tool("render-regression", "null_check.py", "suite", str(man), "--json", str(self.tmp / "out.json"))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("1/2 cases pass", r.stdout)
+        self.assertEqual([c["ok"] for c in json.loads((self.tmp / "out.json").read_text(encoding="utf-8"))["cases"]], [True, False])
+        man.write_text(json.dumps({"cases": []}), encoding="utf-8")
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "suite", str(man)).returncode, 2)
+
+    # sfz-instrument-build -------------------------------------------------------------
+    def test_sfz_lint_accepts_a_clean_map_and_rejects_each_planted_fault(self) -> None:
+        inst = self.tmp / "inst"
+        (inst / "samples").mkdir(parents=True)
+        for name in ("c4 soft.wav", "c4_rr2.wav"):
+            _write_wav(inst / "samples" / name, [self._sine(4800)])
+        good = ("<control> default_path=samples/\n<group> seq_length=2 key=c4\n"
+                "<region> sample=c4 soft.wav seq_position=1 loop_mode=loop_continuous loop_start=100 loop_end=4000\n"
+                "<region> sample=c4_rr2.wav seq_position=2\n<group> trigger=release\n<region> sample=c4_rr2.wav key=60\n")
+        (inst / "good.sfz").write_text(good, encoding="utf-8")
+        r = self.run_tool("sfz-instrument-build", "sfz_lint.py", str(inst / "good.sfz"), "--keys", "60-60")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        faults = {
+            "missing": ("<region> sample=samples/nope.wav key=60\n", "not found"),
+            "outside": ("<region> sample=../escape.wav key=60\n", "outside the instrument folder"),
+            "range": ("<region> sample=samples/c4_rr2.wav lokey=70 hikey=60\n", "outside 0-127 or reversed"),
+            "rr-gap": ("<region> sample=samples/c4_rr2.wav key=60 seq_length=3 seq_position=1\n", "lacks seq_position"),
+            "loop": ("<region> sample=samples/c4_rr2.wav key=60 loop_mode=loop_continuous loop_start=10 loop_end=9000\n", "beyond the sample"),
+            "overlap": ("<region> sample=samples/c4_rr2.wav key=60 lovel=1 hivel=100\n<region> sample=samples/c4 soft.wav key=60 lovel=90 hivel=127\n",
+                        "nothing to tell them apart"),
+        }
+        for name, (text, needle) in faults.items():
+            f = inst / f"{name}.sfz"
+            f.write_text(text, encoding="utf-8")
+            r = self.run_tool("sfz-instrument-build", "sfz_lint.py", str(f))
+            self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}")
+            self.assertIn(needle, r.stdout, name)
+        self.assertEqual(self.run_tool("sfz-instrument-build", "sfz_lint.py", str(inst / "absent.sfz")).returncode, 2)
+
+    # music-model-colab-run ------------------------------------------------------------
+    def _manifest(self, **model) -> Path:
+        import hashlib
+
+        song = self.tmp / "song"
+        song.mkdir(exist_ok=True)
+        _write_wav(song / "song.wav", [self._sine()])
+        (song / "prompt.txt").write_text("warm piano ballad", encoding="utf-8")
+        sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+        data = {
+            "song": {"id": "s1", "intended_use": model.pop("use", "personal")},
+            "model": {"name": "m", "repo": "https://example.invalid/m", "revision": "8f24312f187763b9854adeec87e437e2b03bbff1",
+                      "code_licence": "Apache-2.0", "weights_licence": "MIT", "weights_licence_url": "https://example.invalid/l",
+                      "weights_licence_checked": "2026-12-20", **model},
+            "run": {"platform": "colab", "gpu": "T4", "tier": "free", "started_at": "2026-12-20T10:00:00+01:00",
+                    "wall_seconds": 197, "cost": "0", "seed": 42},
+            "prompt": {"text_sha256": sha(song / "prompt.txt")},
+            "outputs": [{"path": "song.wav", "sha256": sha(song / "song.wav")}],
+        }
+        path = song / "provenance.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_provenance_check_passes_a_complete_manifest_and_fails_planted_gaps(self) -> None:
+        skel = self.tmp / "skel.json"
+        self.assertEqual(self.run_tool("music-model-colab-run", "provenance.py", "init", str(skel)).returncode, 0)
+        self.assertEqual(self.run_tool("music-model-colab-run", "provenance.py", "init", str(skel)).returncode, 2)
+        r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(skel))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("run.seed is empty", r.stdout)
+        good = self._manifest()
+        r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(good))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("| s1 | m |", r.stdout)
+        cases = {
+            "unpinned": ({"revision": "main"}, "not a commit sha"),
+            "nc-commercial": ({"weights_licence": "CC BY-NC 4.0", "use": "commercial"}, "non-commercial"),
+        }
+        for name, (over, needle) in cases.items():
+            r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(self._manifest(**over)))
+            self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}")
+            self.assertIn(needle, r.stdout, name)
+        basis = self._manifest(weights_licence="CC BY-NC 4.0", use="commercial",
+                               commercial_use_basis="creator permission in MODEL_LICENSE, read by the owner")
+        self.assertEqual(self.run_tool("music-model-colab-run", "provenance.py", "check", str(basis)).returncode, 0)
+        _write_wav(good.parent / "song.wav", [self._sine(gain=0.4)])
+        r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(good))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sha256 differs", r.stdout)
+
+    # audio-licence-guard ---------------------------------------------------------------
+    def test_licence_scan_flags_linked_copyleft_and_allows_separate_programs(self) -> None:
+        proj = self.tmp / "proj"
+        for d in ("src", "ci", "JUCE/modules"):
+            (proj / d).mkdir(parents=True)
+        (proj / "src" / "ok.py").write_text("import numpy\nimport subprocess\nsubprocess.run(['pluginval', '--validate', 'x.vst3'])\n", encoding="utf-8")
+        (proj / "ci" / "validate.sh").write_text("pluginval --strictness-level 5 build/x.vst3\n", encoding="utf-8")
+        (proj / "JUCE" / "CMakeLists.txt").write_text("juce_add_plugin(Inner)\n", encoding="utf-8")
+        r = self.run_tool("audio-licence-guard", "licence_scan.py", str(proj), "--json", str(self.tmp / "o.json"))
+        self.assertEqual(r.returncode, 1, r.stdout)  # vendored JUCE folder
+        self.assertEqual([e["where"] for e in json.loads((self.tmp / "o.json").read_text(encoding="utf-8"))["errors"]], ["JUCE"])
+        shutil.rmtree(proj / "JUCE")
+        r = self.run_tool("audio-licence-guard", "licence_scan.py", str(proj))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.count("INFO:"), 2)
+        planted = {
+            "requirements.txt": ("numpy\npedalboard>=0.9\n", "pedalboard"),
+            "pyproject.toml": ('[project]\ndependencies = ["matchering==2.0.6"]\n', "matchering"),
+            "src/master.py": ("from matchering import process\n", "matchering"),
+            "CMakeLists.txt": ("juce_add_plugin(Foo)\n", "juce"),
+            "src/proc.cpp": ("#include <JuceHeader.h>\n", "juce"),
+            ".gitmodules": ('[submodule "v"]\n\turl = https://github.com/Tracktion/pluginval.git\n', "pluginval"),
+        }
+        for rel, (text, family) in planted.items():
+            target = proj / rel
+            before = target.read_text(encoding="utf-8") if target.exists() else None
+            target.write_text(text, encoding="utf-8")
+            r = self.run_tool("audio-licence-guard", "licence_scan.py", str(proj))
+            self.assertEqual(r.returncode, 1, f"{rel}: {r.stdout}")
+            self.assertIn(f"{family} (", r.stdout, rel)
+            if before is None:
+                target.unlink()
+            else:
+                target.write_text(before, encoding="utf-8")
+        (proj / "CMakeLists.txt").write_text("juce_add_plugin(Foo)\n", encoding="utf-8")
+        r = self.run_tool("audio-licence-guard", "licence_scan.py", str(proj), "--allow", "juce=owner holds a JUCE commercial licence")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("ACCEPTED", r.stdout)
+        self.assertEqual(self.run_tool("audio-licence-guard", "licence_scan.py", str(proj), "--allow", "juce=ok").returncode, 2)
+
+    # dsp-verify ---------------------------------------------------------------------
+    def test_dsp_harness_is_valid_python_and_names_its_source(self) -> None:
+        import py_compile
+
+        script = self.SKILLS / "dsp-verify" / "scripts" / "dsp_harness.py"
+        py_compile.compile(str(script), doraise=True, cfile=str(self.tmp / "h.pyc"))
+        self.assertIn("Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73", script.read_text(encoding="utf-8").splitlines()[1])
+
+    def test_dsp_harness_passes_identity_and_fails_a_planted_block_bug(self) -> None:
+        h = ("dsp-verify", "dsp_harness.py")
+        stim = self.tmp / "bb.wav"
+        if __import__("importlib").util.find_spec("numpy") is None:
+            # Without NumPy the measurements cannot run here; the harness must say so and fail, never pass.
+            r = self.run_tool(*h, "gen", "broadband", str(stim))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("numpy", r.stderr)
+            print("NOTE: NumPy not installed; dsp_harness.py measurements were not exercised", file=sys.stderr)
+            return
+        self.assertEqual(self.run_tool(*h, "gen", "broadband", str(stim), "--seconds", "1").returncode, 0)
+        r = self.run_tool(*h, "measure", "null", str(stim), str(stim), "--expect-lag", "0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("RESULT: PASS", r.stdout)
+        import struct
+
+        raw = stim.read_bytes()
+        pos = raw.index(b"data") + 8
+        broken = bytearray(raw)
+        broken[pos + 4 * 1000:pos + 4 * 1001] = struct.pack("<f", 0.0)  # one dropped sample at a block edge
+        bad = self.tmp / "bad.wav"
+        bad.write_bytes(bytes(broken))
+        r = self.run_tool(*h, "measure", "blocksize", str(stim), str(bad))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("RESULT: FAIL", r.stdout)
