@@ -3364,7 +3364,11 @@ class TestMediaQaMotionReview(unittest.TestCase):
         self.assertTrue(first.startswith("<!-- Adapted from MengTo/Skills (MIT)"), first)
         self.assertIn("NOTICE.md in this skill's folder", first)
         self.assertNotIn("Meng", body)
-        self.assertRegex(film, r"ffmpeg -ss [^`]*-fps_mode passthrough [^`]*%03d\.png")
+        self.assertRegex(film, r"ffmpeg -ss [^`]*-fps_mode passthrough -vf showinfo [^`]*%03d\.png 2> [^`]*frames\.log")
+        seam = film.split("## Check it on the delivered file")[1]
+        for needed in ("pts_time", "elapsed time", "widen", "unverified"):
+            self.assertIn(needed, seam)
+        self.assertIn("nearest", [row for row in film.splitlines() if row.startswith("| Beat grid")][0])
 
     def test_skill_routes_to_references_and_template(self) -> None:
         skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
@@ -3375,6 +3379,7 @@ class TestMediaQaMotionReview(unittest.TestCase):
         self.assertIn("| ID · range | Evidence and effect | Proposed fix · protect | Decision |", template)
         self.assertRegex(template, r"\| S1\.1 · \d\d:\d\d\.\d{3}-\d\d:\d\d\.\d{3} \|")
         self.assertIn("Coverage", template)
+        self.assertNotRegex(template.partition("\n")[2], r"<[^>]*>", "angle-bracket placeholders vanish when the Markdown renders")
 
     def test_every_host_ships_the_files_and_hark_carries_the_notice(self) -> None:
         paw_build = _paw_build()
@@ -3389,6 +3394,8 @@ class TestMediaQaMotionReview(unittest.TestCase):
                 self.assertIn("hark-skills.json", bundle)
                 skills = {s["name"]: s for s in json.loads(bundle["hark-skills.json"].decode("utf-8"))["custom_skills"]}
                 self.assertIn("Apache License", skills["media-qa"]["content"])
+                notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8").rstrip("\n")
+                self.assertIn(notice, skills["media-qa"]["content"])
                 self.assertIn("templates/cut-review.md", skills["media-qa"]["files"])
 
 
