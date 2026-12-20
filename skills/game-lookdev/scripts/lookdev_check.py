@@ -529,10 +529,13 @@ def box_indices(w: int, box):
         yield from range(y * w + x0, y * w + x1)
 
 
-def load_frames(paths):
+def load_frames(paths, exact: bool = False):
     size, frames = None, []
     for p in paths:
-        w, h, rgb = read_png_rgb(Path(p))
+        buf = array("I") if exact else None
+        w, h, rgb = read_png_rgb(Path(p), buf)
+        if exact:
+            rgb = (rgb, buf)
         if size and (w, h) != size:
             raise InputError(f"size mismatch: {paths[0]} is {size[0]}x{size[1]}, {p} is {w}x{h}; capture every frame at one resolution")
         size = (w, h)
@@ -567,38 +570,58 @@ def region_stats(w: int, rgb, lum, box) -> dict:
             m = sum(vals) / len(vals)
             stds.append(math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals)))
     p = {f"p{int(q * 100):02d}": percentile(hist, n, q) for q in (0.01, 0.05, 0.95, 0.99)}
-    return {"mean_luma_255": round(sum(v * c for v, c in enumerate(hist)) / n, 2), **p,
-            "range_p95_p05": p["p95"] - p["p05"], "saturation": round(sat / n, 3),
-            "local_contrast_8x8": round(statistics.median(stds), 2) if stds else 0.0}
+    return {"mean_luma_255": sum(v * c for v, c in enumerate(hist)) / n, **p,
+            "range_p95_p05": p["p95"] - p["p05"], "saturation": sat / n,
+            "local_contrast_8x8": statistics.median(stds) if stds else 0.0}
+
+
+def shown(stats: dict) -> dict:
+    """Round region statistics for output only; checks use the unrounded values."""
+    return {k: round(v, 3) if isinstance(v, float) else v for k, v in stats.items()}
+
+
+def _overlaps(src: int, dst: int):
+    """For each destination pixel, (source index, weight) pairs by the overlap of its footprint, weights summing to 1."""
+    scale = src / dst
+    out = []
+    for d in range(dst):
+        lo, hi = d * scale, (d + 1) * scale
+        pairs = []
+        for i in range(int(lo), min(src, math.ceil(hi))):
+            cover = min(hi, i + 1) - max(lo, i)
+            if cover > 1e-12:
+                pairs.append((i, cover / scale))
+        out.append(pairs)
+    return out
 
 
 def box_resample(w: int, h: int, rgb, tw: int, th: int) -> bytearray:
-    """Area-average RGB8 down to tw x th so two captures are judged at one spatial scale."""
+    """Area-average RGB8 down to tw x th, weighting partly covered source pixels, so two captures are judged at one scale."""
+    xs, ys = _overlaps(w, tw), _overlaps(h, th)
     out = bytearray(tw * th * 3)
-    for ty in range(th):
-        y0, y1 = ty * h // th, max(ty * h // th + 1, (ty + 1) * h // th)
-        for tx in range(tw):
-            x0, x1 = tx * w // tw, max(tx * w // tw + 1, (tx + 1) * w // tw)
-            acc = [0, 0, 0]
-            for y in range(y0, y1):
-                for x in range(x0, x1):
-                    k = (y * w + x) * 3
-                    acc[0] += rgb[k]
-                    acc[1] += rgb[k + 1]
-                    acc[2] += rgb[k + 2]
-            area = (y1 - y0) * (x1 - x0)
+    for ty, yw in enumerate(ys):
+        for tx, xw in enumerate(xs):
+            acc = [0.0, 0.0, 0.0]
+            for y, wy in yw:
+                row = y * w
+                for x, wx in xw:
+                    k, f = (row + x) * 3, wy * wx
+                    acc[0] += rgb[k] * f
+                    acc[1] += rgb[k + 1] * f
+                    acc[2] += rgb[k + 2] * f
             o = (ty * tw + tx) * 3
-            out[o:o + 3] = bytes((c + area // 2) // area for c in acc)
+            out[o:o + 3] = bytes(min(255, int(round(c))) for c in acc)
     return out
 
 
 def mean_abs_rgb(a, b, w: int, box) -> float:
+    """Mean |RGB| difference on the 0..255 scale from read_png_rgb's exact buffers (keeps 16-bit precision)."""
     s = n = 0
     for i in box_indices(w, box):
         k = i * 3
         s += abs(a[k] - b[k]) + abs(a[k + 1] - b[k + 1]) + abs(a[k + 2] - b[k + 2])
         n += 3
-    return s / n
+    return s * 255.0 / (n * EXACT_ONE)
 
 
 def cmd_flicker(args) -> int:
@@ -677,38 +700,30 @@ def cmd_attribute(args) -> int:
             raise InputError(f"--off {name} given twice")
         layers.append((name, path))
     paths = [args.base] + [p for _, p in layers] + ([args.ref] if args.ref else [])
-    w, h, frames = load_frames(paths)
-    base, offs, ref = frames[0], frames[1:1 + len(layers)], frames[-1] if args.ref else None
+    w, h, frames = load_frames(paths, exact=True)
+    (base, base_x), offs = frames[0], frames[1:1 + len(layers)]
+    ref_x = frames[-1][1] if args.ref else None
     box = parse_box(args.region, w, h, "--region") if args.region else [0, 0, w, h]
     n = w * h
     base_lum = luma_plane(base, n)
     base_stats = region_stats(w, base, base_lum, box)
-    gap = mean_abs_rgb(base, ref, w, box) if ref is not None else None
+    gap = mean_abs_rgb(base_x, ref_x, w, box) if ref_x is not None else None
     rows, failures = [], []
-    exact_base = None
-    for (name, path), off in zip(layers, offs):
-        if changed_pixels(base, off, 0) == 0:
-            if exact_base is None:
-                exact_base = array("I")
-                read_png_rgb(Path(args.base), exact_base)
-            exact_off = array("I")
-            read_png_rgb(Path(path), exact_off)
-            dead = exact_off == exact_base
-        else:
-            dead = False
-        if dead:
+    for (name, path), (off, off_x) in zip(layers, offs):
+        if off_x == base_x:
             failures.append(f"{name}: dead switch, {path} is identical to the base frame; a switch that changes nothing proves nothing")
         off_stats = region_stats(w, off, luma_plane(off, n), box)
-        row = {"layer": name, "frame": path, "contribution_255": round(mean_abs_rgb(base, off, w, box), 3),
-               "luma_added_255": round(base_stats["mean_luma_255"] - off_stats["mean_luma_255"], 2),
+        row = {"layer": name, "frame": path, "contribution_255": mean_abs_rgb(base_x, off_x, w, box),
+               "luma_added_255": base_stats["mean_luma_255"] - off_stats["mean_luma_255"],
                "black_floor_added_255": base_stats["p01"] - off_stats["p01"],
-               "saturation_added": round(base_stats["saturation"] - off_stats["saturation"], 3)}
-        if ref is not None:
-            gap_off = mean_abs_rgb(off, ref, w, box)
-            row["gap_to_ref_when_off_255"] = round(gap_off, 3)
-            row["gap_closed_pct"] = round(100.0 * (gap - gap_off) / gap, 1) if gap else 0.0
+               "saturation_added": base_stats["saturation"] - off_stats["saturation"]}
+        if ref_x is not None:
+            gap_off = mean_abs_rgb(off_x, ref_x, w, box)
+            row["gap_to_ref_when_off_255"] = gap_off
+            row["gap_closed_pct"] = 100.0 * (gap - gap_off) / gap if gap else 0.0
         rows.append(row)
-    rows.sort(key=lambda r: -(r["gap_closed_pct"] if ref is not None else r["contribution_255"]))
+    rows.sort(key=lambda r: -(r["gap_closed_pct"] if ref_x is not None else r["contribution_255"]))
+    rows = [shown(r) for r in rows]
     result = {"note": "Ranks layers by what switching each one off does to this region; confirm by opening the frames.",
               "base": str(args.base), "ref": str(args.ref) if args.ref else None, "size": [w, h], "region_px": box,
               "gap_to_ref_255": round(gap, 3) if gap is not None else None, "ranking": rows, "failures": failures}
@@ -716,7 +731,7 @@ def cmd_attribute(args) -> int:
     head = f"attribute {w}x{h} region {box}" + (f", gap to ref {gap:.2f}/255 (mean |RGB|)" if gap is not None else ", no --ref: ranked by contribution")
     print(head)
     for k, r in enumerate(rows, 1):
-        closed = f"closes {r['gap_closed_pct']:6.1f}% of the gap, " if ref is not None else ""
+        closed = f"closes {r['gap_closed_pct']:6.1f}% of the gap, " if ref_x is not None else ""
         print(f"{k:2d}. {r['layer']:<14} {closed}contribution {r['contribution_255']:.2f}/255, "
               f"adds luma {r['luma_added_255']:+.1f}, black floor {r['black_floor_added_255']:+d}, saturation {r['saturation_added']:+.3f}")
     for m in failures:
@@ -733,6 +748,9 @@ def cmd_ref(args) -> int:
     if abs(wr / hr - wn / hn) > 0.01 * (wr / hr):
         raise InputError(f"aspect mismatch: ref {wr}x{hr}, render {wn}x{hn}; frame both with the same aspect ratio")
     cw, ch = min((wr, hr), (wn, hn))
+    gw, gh = math.gcd(wr, wn), math.gcd(hr, hn)
+    if (wr, hr) != (wn, hn) and 4 * gw >= cw and 4 * gh >= ch:
+        cw, ch = gw, gh  # both grids tile this one exactly, so each cell averages the same scene area in both captures
     if (wr, hr) != (cw, ch):
         rref = box_resample(wr, hr, rref, cw, ch)
     if (wn, hn) != (cw, ch):
@@ -753,13 +771,13 @@ def cmd_ref(args) -> int:
             flags.append(f"highlights {'hotter' if b['p99'] > a['p99'] else 'dulled'} {a['p99']} -> {b['p99']}")
         ds = b["saturation"] - a["saturation"]
         if abs(ds) > args.sat_tol:
-            flags.append(f"{'oversaturated' if ds > 0 else 'desaturated'} {a['saturation']} -> {b['saturation']} saturation")
+            flags.append(f"{'oversaturated' if ds > 0 else 'desaturated'} {a['saturation']:.3f} -> {b['saturation']:.3f} saturation")
         la, lb = a["local_contrast_8x8"], b["local_contrast_8x8"]
         if la > args.min_local and lb < args.flat_ratio * la:
-            flags.append(f"flat: 8x8 local contrast {la} -> {lb}")
+            flags.append(f"flat: 8x8 local contrast {la:.2f} -> {lb:.2f}")
         elif lb > args.min_local and lb * args.flat_ratio > la:
-            flags.append(f"busier: 8x8 local contrast {la} -> {lb} (noise, grain or over-sharpening)")
-        cells.append({"cell": name, "box_px": box, "ref": a, "render": b, "flags": flags})
+            flags.append(f"busier: 8x8 local contrast {la:.2f} -> {lb:.2f} (noise, grain or over-sharpening)")
+        cells.append({"cell": name, "box_px": box, "ref": shown(a), "render": shown(b), "flags": flags})
     flagged = [c for c in cells if c["flags"]]
     result = {"note": "Per-cell gaps rank where to look; read both images side by side before acting.",
               "ref": str(args.ref), "render": str(args.render), "compared_at": [cw, ch], "grid": [cols, rows], "cells": cells,

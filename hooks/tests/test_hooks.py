@@ -3661,6 +3661,65 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertAlmostEqual(json.loads(out.read_text(encoding="utf-8"))["lit_over_shade_ev"], 2.0, delta=0.01)
 
+    @staticmethod
+    def stripes(x: int, y: int, w: int, h: int) -> tuple:
+        """Unit-wide stripes at 64 px, each pixel the area average of its footprint: the same scene at any resolution."""
+        import math
+
+        u0, u1 = x * 64 / w, (x + 1) * 64 / w
+        lit, u = 0.0, u0
+        while u < u1 - 1e-12:
+            nxt = min(u1, math.floor(u) + 1)
+            if int(math.floor(u)) % 2:
+                lit += nxt - u
+            u = nxt
+        v = int(round(40 + 180 * lit / (u1 - u0)))
+        return (v, v, v)
+
+    def test_ref_weights_fractional_pixels_at_non_integer_ratios(self) -> None:
+        small = self.png("s64.png", lambda x, y: self.stripes(x, y, 64, 48))
+        large = self.png("s96.png", lambda x, y: self.stripes(x, y, 96, 72), w=96, h=72)
+        for a, b in ((small, large), (large, small)):
+            r = self.run_tool("ref", "--ref", a, "--render", b, "--strict")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("compared at 32x24", r.stdout)
+        import math
+
+        def wave(x, y, w, h):
+            v = int(round(128 + 90 * math.sin(2 * math.pi * (x + 0.5) * 64 / w / 12)))
+            return (v, v, 120)
+
+        odd = self.png("w97.png", lambda x, y: wave(x, y, 97, 73), w=97, h=73)
+        even = self.png("w64.png", lambda x, y: wave(x, y, 64, 48))
+        for a, b in ((even, odd), (odd, even)):
+            r = self.run_tool("ref", "--ref", a, "--render", b, "--strict")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("compared at 64x48", r.stdout)
+
+    def test_ref_tolerances_apply_before_rounding(self) -> None:
+        ref = self.png("pink.png", lambda x, y: (255, 204, 204))
+        render = self.png("paler.png", lambda x, y: (211, 190, 190))
+        r = self.run_tool("ref", "--ref", ref, "--render", render, "--grid", "1x1", "--luma-tol", "50", "--floor-tol", "50", "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("desaturated", r.stdout)
+
+    def test_attribute_ranks_by_unrounded_exact_scores(self) -> None:
+        base = self.png("b.png", lambda x, y: (100, 100, 100))
+        ref = self.png("r.png", lambda x, y: (150, 150, 150))
+        near = self.png("near.png", lambda x, y: (149, 149, 149) if (x, y) == (5, 5) else (150, 150, 150))
+        out = self.tmp / "tie.json"
+        r = self.run_tool("attribute", "--base", base, "--off", f"almost={near}", "--off", f"exact={ref}", "--ref", ref, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([row["layer"] for row in json.loads(out.read_text(encoding="utf-8"))["ranking"]], ["exact", "almost"])
+        base16 = self.png16("b16.png", lambda x, y: (32768, 32768, 32768), 16, 8)
+        ref16 = self.png16("r16.png", lambda x, y: (32800, 32800, 32800), 16, 8)
+        part16 = self.png16("p16.png", lambda x, y: (32770, 32770, 32770), 16, 8)
+        r = self.run_tool("attribute", "--base", base16, "--off", f"part={part16}", "--off", f"full={ref16}", "--ref", ref16, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["full", "part"])
+        self.assertGreater(data["gap_to_ref_255"], 0.1)
+
 
 class TestZStackNotice(unittest.TestCase):
     """Every skill adapted from z-stack carries the complete MIT notice in every package, Hark's text export included."""
