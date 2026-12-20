@@ -3368,7 +3368,10 @@ class TestMediaQaMotionReview(unittest.TestCase):
         seam = film.split("## Check it on the delivered file")[1]
         for needed in ("pts_time", "elapsed time", "widen", "unverified"):
             self.assertIn(needed, seam)
-        self.assertIn("nearest", [row for row in film.splitlines() if row.startswith("| Beat grid")][0])
+        beat = [row for row in film.splitlines() if row.startswith("| Beat grid")][0]
+        self.assertIn("nearest", beat)
+        self.assertIn("round((origin + index x 60 / BPM) x fps)", beat)
+        self.assertIn("neighbouring cut", seam)
 
     def test_skill_routes_to_references_and_template(self) -> None:
         skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
