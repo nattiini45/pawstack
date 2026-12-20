@@ -3559,7 +3559,7 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         wide = self.png("wide.png", self.scene, w=96)
         r = self.run_tool("ref", "--ref", ref, "--render", wide)
         self.assertEqual(r.returncode, 2)
-        self.assertIn("aspect", r.stderr)
+        self.assertIn("size mismatch", r.stderr)
 
     def split(self, lit: int, shade: int, warm: bool = True) -> str:
         def px(x, y):
@@ -3640,14 +3640,6 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         short, long = peak(frames[:3]), peak(frames)
         self.assertLess(long, 1.5 * short, f"3 frames peak {short} B, 12 frames peak {long} B")
 
-    def test_ref_judges_local_contrast_at_one_scale_across_resolutions(self) -> None:
-        ramp = self.png("ramp.png", lambda x, y: ((x % 16) * 12, (x % 16) * 12, 60 + (y % 8) * 4))
-        big = self.png("ramp2x.png", lambda x, y: (((x // 2) % 16) * 12, ((x // 2) % 16) * 12, 60 + ((y // 2) % 8) * 4), w=128, h=96)
-        r = self.run_tool("ref", "--ref", ramp, "--render", big, "--strict")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        r = self.run_tool("ref", "--ref", big, "--render", ramp, "--strict")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
     def test_sunsky_boxes_scale_decimal_edges_exactly(self) -> None:
         img = self.png("edge.png", lambda x, y: (200, 200, 184) if x < 29 else (81, 90, 103), w=100, h=10)
         out = self.tmp / "edge.json"
@@ -3670,57 +3662,41 @@ class TestLookdevLayerAttribution(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertAlmostEqual(json.loads(out.read_text(encoding="utf-8"))["lit_over_shade_ev"], 2.0, delta=0.01)
 
-    @staticmethod
-    def stripes(x: int, y: int, w: int, h: int) -> tuple:
-        """Unit-wide stripes at 64 px, each pixel the area average of its footprint: the same scene at any resolution."""
-        import math
+    def test_ref_refuses_captures_at_different_resolutions(self) -> None:
+        small = self.png("s64.png", lambda x, y: (x * 3, y * 4, 90))
+        for w, h in ((128, 96), (96, 72), (97, 73)):
+            big = self.png(f"s{w}.png", lambda x, y: (x * 2 % 256, y * 3 % 256, 90), w=w, h=h)
+            for a, b in ((small, big), (big, small)):
+                r = self.run_tool("ref", "--ref", a, "--render", b)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("size mismatch", r.stderr)
 
-        u0, u1 = x * 64 / w, (x + 1) * 64 / w
-        lit, u = 0.0, u0
-        while u < u1 - 1e-12:
-            nxt = min(u1, math.floor(u) + 1)
-            if int(math.floor(u)) % 2:
-                lit += nxt - u
-            u = nxt
-        v = int(round(40 + 180 * lit / (u1 - u0)))
-        return (v, v, v)
+    def test_ref_flags_lost_texture_and_colour_that_averages_to_grey(self) -> None:
+        stripes = self.png("t64.png", lambda x, y: (220, 220, 220) if x % 2 else (40, 40, 40))
+        flat = self.png("f64.png", lambda x, y: (130, 130, 130))
+        r = self.run_tool("ref", "--ref", stripes, "--render", flat, "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("flat: 8x8 local contrast", r.stdout)
+        complementary = self.png("mg.png", lambda x, y: (230, 90, 230) if x % 2 else (90, 150, 90))
+        grey = self.png("grey.png", lambda x, y: (131, 131, 131))
+        out = self.tmp / "mg.json"
+        r = self.run_tool("ref", "--ref", complementary, "--render", grey, "--strict", "--json-out", str(out))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        flags = {f for c in json.loads(out.read_text(encoding="utf-8"))["cells"] for f in c["flags"]}
+        self.assertTrue(flags and all("desaturated" in f for f in flags), flags)
 
-    def test_ref_weights_fractional_pixels_at_non_integer_ratios(self) -> None:
-        small = self.png("s64.png", lambda x, y: self.stripes(x, y, 64, 48))
-        large = self.png("s96.png", lambda x, y: self.stripes(x, y, 96, 72), w=96, h=72)
-        for a, b in ((small, large), (large, small)):
-            r = self.run_tool("ref", "--ref", a, "--render", b, "--strict")
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("compared at 32x24", r.stdout)
-        import math
-
-        def wave(x, y, w, h, period=12.0, samples=1):
-            """Sine stripes of a period in 64-px units, each pixel the mean of samples x samples points in its footprint."""
-            acc = 0.0
-            for j in range(samples):
-                for i in range(samples):
-                    acc += math.sin(2 * math.pi * (x + (i + 0.5) / samples) * 64 / w / period)
-            v = int(round(128 + 90 * acc / samples / samples))
-            return (v, v, 120)
-
-        odd = self.png("w97.png", lambda x, y: wave(x, y, 97, 73), w=97, h=73)
-        even = self.png("w64.png", lambda x, y: wave(x, y, 64, 48))
-        fine97 = self.png("v97.png", lambda x, y: wave(x, y, 97, 73, 2.5, 4), w=97, h=73)
-        fine64 = self.png("v64.png", lambda x, y: wave(x, y, 64, 48, 2.5, 4))
-        for a, b in ((even, odd), (odd, even), (fine64, fine97), (fine97, fine64)):
-            r = self.run_tool("ref", "--ref", a, "--render", b, "--strict")
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("compared at 32x24 (local contrast at 64x48)", r.stdout)
-
-    def test_ref_flags_texture_the_shared_grid_would_average_away(self) -> None:
-        stripes64 = self.png("t64.png", lambda x, y: self.stripes(x, y, 64, 48))
-        stripes96 = self.png("t96.png", lambda x, y: self.stripes(x, y, 96, 72), w=96, h=72)
-        flat64 = self.png("f64.png", lambda x, y: (130, 130, 130))
-        flat96 = self.png("f96.png", lambda x, y: (130, 130, 130), w=96, h=72)
-        for ref, render in ((stripes64, flat96), (stripes96, flat64)):
-            r = self.run_tool("ref", "--ref", ref, "--render", render, "--strict")
-            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-            self.assertIn("flat: 8x8 local contrast", r.stdout)
+    def test_attribute_reports_a_region_that_already_matches(self) -> None:
+        base = self.png("same.png", lambda x, y: (90, 90, 90))
+        far = self.png("far.png", lambda x, y: (150, 150, 150))
+        close = self.png("close.png", lambda x, y: (95, 95, 95))
+        out = self.tmp / "match.json"
+        r = self.run_tool("attribute", "--base", base, "--off", f"far={far}", "--off", f"close={close}", "--ref", base, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("already matches", r.stdout)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(data["gap_to_ref_255"], 0.0)
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["close", "far"])
+        self.assertEqual([row["gap_closed_pct"] for row in data["ranking"]], [None, None])
 
     def test_ref_tolerances_apply_before_rounding(self) -> None:
         ref = self.png("pink.png", lambda x, y: (255, 204, 204))

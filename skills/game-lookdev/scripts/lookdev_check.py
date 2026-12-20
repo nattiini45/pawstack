@@ -582,40 +582,6 @@ def shown(stats: dict) -> dict:
     return {k: round(v, 3) if isinstance(v, float) else v for k, v in stats.items()}
 
 
-def _overlaps(src: int, dst: int):
-    """For each destination pixel, (source index, weight) pairs by the overlap of its footprint, weights summing to 1."""
-    scale = src / dst
-    out = []
-    for d in range(dst):
-        lo, hi = d * scale, (d + 1) * scale
-        pairs = []
-        for i in range(int(lo), min(src, math.ceil(hi))):
-            cover = min(hi, i + 1) - max(lo, i)
-            if cover > 1e-12:
-                pairs.append((i, cover / scale))
-        out.append(pairs)
-    return out
-
-
-def box_resample(w: int, h: int, rgb, tw: int, th: int) -> bytearray:
-    """Area-average RGB8 down to tw x th, weighting partly covered source pixels, so two captures are judged at one scale."""
-    xs, ys = _overlaps(w, tw), _overlaps(h, th)
-    out = bytearray(tw * th * 3)
-    for ty, yw in enumerate(ys):
-        for tx, xw in enumerate(xs):
-            acc = [0.0, 0.0, 0.0]
-            for y, wy in yw:
-                row = y * w
-                for x, wx in xw:
-                    k, f = (row + x) * 3, wy * wx
-                    acc[0] += rgb[k] * f
-                    acc[1] += rgb[k + 1] * f
-                    acc[2] += rgb[k + 2] * f
-            o = (ty * tw + tx) * 3
-            out[o:o + 3] = bytes(min(255, int(round(c))) for c in acc)
-    return out
-
-
 def mean_abs_rgb(a, b, w: int, box) -> float:
     """Mean |RGB| difference on the 0..255 scale from read_png_rgb's exact buffers (keeps 16-bit precision)."""
     s = n = 0
@@ -722,18 +688,31 @@ def cmd_attribute(args) -> int:
         if ref_x is not None:
             gap_off = mean_abs_rgb(off_x, ref_x, w, box)
             row["gap_to_ref_when_off_255"] = gap_off
-            row["gap_closed_pct"] = 100.0 * (gap - gap_off) / gap if gap else 0.0
+            row["gap_closed_pct"] = 100.0 * (gap - gap_off) / gap if gap else None
         rows.append(row)
-    rows.sort(key=lambda r: -(r["gap_closed_pct"] if ref_x is not None else r["contribution_255"]))
+    if ref_x is None:
+        rows.sort(key=lambda r: -r["contribution_255"])
+    elif gap:
+        rows.sort(key=lambda r: -r["gap_closed_pct"])
+    else:
+        rows.sort(key=lambda r: r["gap_to_ref_when_off_255"])
     rows = [shown(r) for r in rows]
     result = {"note": "Ranks layers by what switching each one off does to this region; confirm by opening the frames.",
               "base": str(args.base), "ref": str(args.ref) if args.ref else None, "size": [w, h], "region_px": box,
               "gap_to_ref_255": round(gap, 3) if gap is not None else None, "ranking": rows, "failures": failures}
     write_json(args.json_out, result)
-    head = f"attribute {w}x{h} region {box}" + (f", gap to ref {gap:.2f}/255 (mean |RGB|)" if gap is not None else ", no --ref: ranked by contribution")
+    if gap is None:
+        head = ", no --ref: ranked by contribution"
+    elif gap:
+        head = f", gap to ref {gap:.2f}/255 (mean |RGB|)"
+    else:
+        head = ", region already matches the reference exactly: ranked by how far each switch-off moves it away"
+    head = f"attribute {w}x{h} region {box}" + head
     print(head)
     for k, r in enumerate(rows, 1):
-        closed = f"closes {r['gap_closed_pct']:6.1f}% of the gap, " if ref_x is not None else ""
+        closed = ""
+        if ref_x is not None:
+            closed = f"closes {r['gap_closed_pct']:6.1f}% of the gap, " if gap else f"off gap {r['gap_to_ref_when_off_255']:.2f}/255, "
         print(f"{k:2d}. {r['layer']:<14} {closed}contribution {r['contribution_255']:.2f}/255, "
               f"adds luma {r['luma_added_255']:+.1f}, black floor {r['black_floor_added_255']:+d}, saturation {r['saturation_added']:+.3f}")
     for m in failures:
@@ -747,30 +726,13 @@ def cmd_ref(args) -> int:
         raise InputError("--luma-tol, --floor-tol and --sat-tol must be positive, --min-local not negative and --flat-ratio between 0 and 1")
     wr, hr, rref = read_png_rgb(Path(args.ref))
     wn, hn, rren = read_png_rgb(Path(args.render))
-    if abs(wr / hr - wn / hn) > 0.01 * (wr / hr):
-        raise InputError(f"aspect mismatch: ref {wr}x{hr}, render {wn}x{hn}; frame both with the same aspect ratio")
-    # Texture is judged at the smaller capture's resolution (the larger one overlap-averaged onto it); tone, floors
-    # and saturation on a grid both captures tile exactly when one exists, so each cell averages the same scene area.
-    fw, fh = min((wr, hr), (wn, hn))
-    cw, ch = fw, fh
-    gw, gh = math.gcd(wr, wn), math.gcd(hr, hn)
     if (wr, hr) != (wn, hn):
-        if 4 * gw >= fw and 4 * gh >= fh:
-            cw, ch = gw, gh
-        else:
-            cw, ch = max(1, fw // 2), max(1, fh // 2)  # no shared grid: average both, so neither keeps finer detail
-
-    def at(w, h, rgb, tw, th):
-        out = rgb if (w, h) == (tw, th) else box_resample(w, h, rgb, tw, th)
-        return out, luma_plane(out, tw * th)
-
-    fine = at(wr, hr, rref, fw, fh), at(wn, hn, rren, fw, fh)
-    coarse = fine if (cw, ch) == (fw, fh) else (at(wr, hr, rref, cw, ch), at(wn, hn, rren, cw, ch))
+        raise InputError(f"size mismatch: ref {wr}x{hr}, render {wn}x{hn}; resize the reference once to the render size "
+                         f"(e.g. ffmpeg -i ref.png -vf scale={wn}:{hn}:flags=area ref-{wn}x{hn}.png) and compare every render against it")
+    lref, lren = luma_plane(rref, wr * hr), luma_plane(rren, wn * hn)
     cells = []
-    for (name, box), (_, fbox) in zip(grid_boxes(cw, ch, cols, rows), grid_boxes(fw, fh, cols, rows)):
-        a, b = (region_stats(cw, rgb, lum, box) for rgb, lum in coarse)
-        if coarse is not fine:
-            a["local_contrast_8x8"], b["local_contrast_8x8"] = (region_stats(fw, rgb, lum, fbox)["local_contrast_8x8"] for rgb, lum in fine)
+    for name, box in grid_boxes(wr, hr, cols, rows):
+        a, b = region_stats(wr, rref, lref, box), region_stats(wn, rren, lren, box)
         flags = []
         dl = b["mean_luma_255"] - a["mean_luma_255"]
         if abs(dl) > args.luma_tol + TOL_EPS:
@@ -789,13 +751,13 @@ def cmd_ref(args) -> int:
             flags.append(f"flat: 8x8 local contrast {la:.2f} -> {lb:.2f}")
         elif lb > args.min_local and lb * args.flat_ratio > la:
             flags.append(f"busier: 8x8 local contrast {la:.2f} -> {lb:.2f} (noise, grain or over-sharpening)")
-        cells.append({"cell": name, "box_px": box, "local_contrast_box_px": fbox, "ref": shown(a), "render": shown(b), "flags": flags})
+        cells.append({"cell": name, "box_px": box, "ref": shown(a), "render": shown(b), "flags": flags})
     flagged = [c for c in cells if c["flags"]]
     result = {"note": "Per-cell gaps rank where to look; read both images side by side before acting.",
-              "ref": str(args.ref), "render": str(args.render), "compared_at": [cw, ch], "local_contrast_at": [fw, fh], "grid": [cols, rows], "cells": cells,
+              "ref": str(args.ref), "render": str(args.render), "size": [wr, hr], "grid": [cols, rows], "cells": cells,
               "flagged": [c["cell"] for c in flagged]}
     write_json(args.json_out, result)
-    print(f"ref {wr}x{hr} vs render {wn}x{hn}, compared at {cw}x{ch} (local contrast at {fw}x{fh}), grid {cols}x{rows}: {len(flagged)} of {len(cells)} cells differ beyond tolerance")
+    print(f"ref vs render {wr}x{hr}, grid {cols}x{rows}: {len(flagged)} of {len(cells)} cells differ beyond tolerance")
     for c in flagged:
         print(f"WARN: {c['cell']}: " + "; ".join(c["flags"]))
     if args.strict and flagged:
@@ -893,7 +855,7 @@ def main(argv=None) -> int:
     t.add_argument("--region", help="Normalised x0,y0,x1,y1 box to judge (default whole frame)")
     t.add_argument("--json-out", help="Write the full diagnostics as JSON")
     g = sub.add_parser("ref", help="Reference-vs-render metrics per grid cell: luma, black/white floor, saturation, local contrast")
-    g.add_argument("--ref", required=True)
+    g.add_argument("--ref", required=True, help="Reference PNG at the render's exact size")
     g.add_argument("--render", required=True)
     g.add_argument("--grid", default="4x3", help="COLSxROWS (default 4x3)")
     g.add_argument("--luma-tol", type=float, default=12.0, help="Mean luma difference /255 that flags a cell (default 12)")
