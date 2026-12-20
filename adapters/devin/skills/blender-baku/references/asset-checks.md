@@ -24,7 +24,7 @@ Launcher options anywhere on the line: `--blender <path>`, `--timeout <seconds>`
 |---|---|
 | 0 | every error-severity check passed (warnings may be listed) |
 | 1 | at least one check failed or was skipped |
-| 2 | no verdict: bad arguments, Blender missing, crash, timeout, exporter missing, or a report that is absent, is for the other check, or breaks the schema (it needs at least one check, unique check ids, `error` null, and each check's `pass` must follow from its `count` and `limit`; `failed`, `warnings`, `pass` and `exit_code` must agree with `checks` and with Blender's exit code) |
+| 2 | no verdict: bad arguments, Blender missing, crash, timeout, exporter missing, or a report that is absent, is for the other check, or breaks the schema (it needs at least one check, unique check ids, an explicit null `error`, skipped checks with null `count` and `limit`, and each check's `pass` must follow from its `count` and `limit`; `failed`, `warnings`, `pass` and `exit_code` must agree with `checks` and with Blender's exit code) |
 
 The report is JSON with `"schema": "pawstack-blender-check/1"`: `check` (`mesh` or `roundtrip`), `ok` (false only with exit 2, then `error` says why and `log_tail` holds Blender's last lines), `pass`, `exit_code`, `failed` and `warnings` (check ids), `checks` (one entry per check: `id`, `pass`, `severity`, `count`, `limit`, `detail`, `where`, `skipped`), `stats`, `blender` (version) and `command`. `run_check.py` exits 2 when Blender's own exit code disagrees with the report. Quote `failed`, `warnings` and the exit code; never summarise a report you did not read.
 
@@ -45,7 +45,7 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 | `uv_overlap` | gate over `--max-uv-overlap` (5%) | used UV area covered twice, 128x128 cells per tile over every UDIM tile; faces filled as polygons, so concave faces keep their notches, and shared edges count once; a UV face whose bounding box covers more than 65,536 sample cells (four tiles' worth) makes the check skipped (fail); 100 turns it off for mirrored, stacked or tiling UVs |
 | `unweighted_verts` | gate | skinned vertices without a deform-bone weight above 1e-4 |
 | `negative_scale` | gate | mirrored objects (flip normals on export) |
-| `z_fighting` | gate | coplanar overlapping triangles facing the same way within `--eps` (0.001) |
+| `z_fighting` | gate | coplanar overlapping triangles facing the same way within `--eps` (0.001), including faces that share a vertex or edge; neighbours that only touch along an edge or at a corner do not count |
 | `floating_parts` | gate | parts not touching anything connected to the largest part (a vertex near a face or an edge near an edge within `--contact-tol`, 0.002, or an edge piercing a face), unless a closed part they do not touch encloses them |
 | `open_boundary` | contextual: `--watertight` | edges with one face |
 | `weight_influences` | warning | more than `--max-influences` (4) bones on a vertex |

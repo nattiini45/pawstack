@@ -5350,6 +5350,37 @@ class TestBlenderAssetChecks(unittest.TestCase):
         self.assertNotIn("Body:LOD", report["stats"]["objects"])
         self.assertIn("uv_missing", report["failed"])
 
+    # review round 7 regressions ------------------------------------------------------
+    def test_z_fighting_counts_overlapping_faces_that_share_a_vertex(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 0.2, 0.0], [0.2, 1.0, 0.0]]
+        ob = {"name": "Decal", "verts": verts, "faces": [[0, 1, 2], [0, 3, 4]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+        self.assertEqual(check["count"], 1)
+
+    def test_coplanar_neighbours_that_only_touch_do_not_z_fight(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 1.0, 0.0], [2.0, 2.0, 0.0],
+                 [1.0, 2.0, 0.0]]
+        ob = {"name": "Tiles", "verts": verts, "faces": [[0, 1, 2, 3], [2, 4, 5, 6]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.4, 0.4], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.9, 0.9], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        checks = self.by_id(self.mesh_report([ob]))
+        self.assertTrue(checks["z_fighting"]["pass"], checks["z_fighting"])
+        self.assertTrue(checks["back_to_back_faces"]["pass"], checks["back_to_back_faces"])
+
+    def test_reports_need_an_explicit_null_error_and_well_formed_skips(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("a", 0), core.skipped("b", "too big")])
+        self.assertEqual(core.exit_code(good), 1)
+        a, b = good["checks"]
+        for broken in ({k: v for k, v in good.items() if k != "error"}, {**good, "checks": [a, {**b, "limit": 5}]},
+                       {**good, "checks": [a, {**b, "severity": "warning"}], "failed": [], "warnings": ["b"],
+                        "pass": True, "exit_code": 0},
+                       {**good, "checks": [a, {**b, "detail": "fine"}]}):
+            self.assertEqual(core.exit_code(broken), 2, broken)
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"

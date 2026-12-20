@@ -68,7 +68,8 @@ def _check_keeps_contract(c):
             and isinstance(c.get("detail"), str) and isinstance(c.get("where"), list)):
         return False
     if c["skipped"]:
-        return c["pass"] is False and c.get("count") is None
+        return (c["pass"] is False and c["severity"] == "error" and c.get("count") is None and c.get("limit") is None
+                and c["detail"].startswith("skipped: "))
     count, limit = c.get("count"), c.get("limit")
     if not all(type(v) is int or (type(v) is float and math.isfinite(v)) for v in (count, limit)):
         return False
@@ -84,7 +85,7 @@ def exit_code(report):
         return EXIT_ERROR
     if not all(isinstance(x, list) for x in (failed, warnings, checks)) or not checks:
         return EXIT_ERROR
-    if report.get("error") is not None or not isinstance(report.get("stats"), dict):
+    if "error" not in report or report["error"] is not None or not isinstance(report.get("stats"), dict):
         return EXIT_ERROR
     if not all(_check_keeps_contract(c) for c in checks) or len({c["id"] for c in checks}) != len(checks):
         return EXIT_ERROR
@@ -580,10 +581,10 @@ def _contact_and_zfight(objs, opts):
         ln = _length(n)
         normals.append(tuple(x / ln for x in n) if ln > 1e-15 else None)
 
-    def inside(p, ti):
+    def inside(p, ti, slack=1e-12):
         a, b, c = (pts[i] for i in tris[ti])
         n = normals[ti]
-        return all(_dot(_cross(_sub(v, u), _sub(p, u)), n) >= -1e-12 for u, v in ((a, b), (b, c), (c, a)))
+        return all(_dot(_cross(_sub(v, u), _sub(p, u)), n) >= -slack for u, v in ((a, b), (b, c), (c, a)))
 
     zf, back = Counter(), Counter()
     seen = set()
@@ -595,14 +596,17 @@ def _contact_and_zfight(objs, opts):
         mine = {a, b, c}
         for p in (cen, _lerp(cen, pts[a], 0.6), _lerp(cen, pts[b], 0.6), _lerp(cen, pts[c], 0.6)):
             for tj in grid.near(p):
-                if tj == ti or normals[tj] is None or mine & set(tris[tj]):
+                if tj == ti or normals[tj] is None:
+                    continue
+                shared = len(mine & set(tris[tj]))
+                if shared == 3:
                     continue
                 d = _dot(n, normals[tj])
                 if abs(d) < 0.999 or abs(_dot(normals[tj], _sub(p, pts[tris[tj][0]]))) > eps:
                     continue
                 q = _sub(p, tuple(x * _dot(normals[tj], _sub(p, pts[tris[tj][0]])) for x in normals[tj]))
                 pair = (min(ti, tj), max(ti, tj))
-                if pair in seen or not inside(q, tj):
+                if pair in seen or not inside(q, tj, -1e-12 if shared else 1e-12):
                     continue
                 seen.add(pair)
                 where = "<->".join(sorted({objs[islands[tri_island[t]]["object"]]["name"] for t in pair}))
