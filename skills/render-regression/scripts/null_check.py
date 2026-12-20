@@ -103,6 +103,8 @@ def sidecar_for(golden: Path) -> Path:
 
 def compare(golden: Path, render: Path, tolerance: float, lag: int, slack: int) -> dict:
     """Null one render against its golden; returns a result dict with 'ok' and 'errors'."""
+    if not math.isfinite(tolerance):
+        raise UsageError(f"tolerance must be a finite dBFS value, got {tolerance}")
     errors: list[str] = []
     side = sidecar_for(golden)
     if not side.is_file():

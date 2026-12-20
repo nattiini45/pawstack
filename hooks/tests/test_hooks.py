@@ -4815,6 +4815,14 @@ class TestAudioDevSkills(unittest.TestCase):
         rate = self.tmp / "rate.wav"
         _write_wav(rate, [x], rate=44100)
         self.assertEqual(self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(rate)).returncode, 1)
+        for tol in ("nan", "inf"):
+            with self.subTest(f"tolerance-{tol}"):
+                r = self.run_tool("render-regression", "null_check.py", "compare", str(golden), str(self.tmp / "dc.wav"), "--tolerance-dbfs", tol)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        man = self.tmp / "nan.json"
+        man.write_text('{"tolerance_dbfs": NaN, "cases": [{"name": "a", "golden": "g.wav", "render": "dc.wav"}]}', encoding="utf-8")
+        with self.subTest("suite-tolerance-nan"):
+            self.assertEqual(self.run_tool("render-regression", "null_check.py", "suite", str(man)).returncode, 2)
         quiet = self.tmp / "quiet.wav"
         _write_wav(quiet, [[0.0] * len(x)])
         self.assertEqual(self.run_tool("render-regression", "null_check.py", "bless", str(quiet), str(self.tmp / "q.wav"), "--reason", "silent reference").returncode, 0)
@@ -4862,7 +4870,15 @@ class TestAudioDevSkills(unittest.TestCase):
             with self.subTest(f"{cmd}-silent-reference"):
                 r = self.run_tool(*h, "measure", cmd, str(silent), str(silent))
                 self.assertNotEqual(r.returncode, 0, r.stdout)
-        for extra, out in ((["--expect-lag", str(L)], [[0.0] * L + x]), (["--expect-lag", str(L)], [[0.0] * L + x[:-L]]), ([], [x])):
+        with self.subTest("threshold-nan"):
+            r = self.run_tool(*h, "measure", "null", str(ref), str(self.tmp / "null-dc.wav"), "--threshold", "nan")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        trunc = self.tmp / "lag-truncated.wav"
+        _write_wav(trunc, [[0.0] * L + x[:-L]])
+        with self.subTest("null-lag-truncated"):
+            r = self.run_tool(*h, "measure", "null", str(ref), str(trunc), "--expect-lag", str(L))
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+        for extra, out in ((["--expect-lag", str(L)], [[0.0] * L + x]), ([], [x])):
             f = self.tmp / "ok.wav"
             _write_wav(f, out)
             r = self.run_tool(*h, "measure", "null", str(ref), str(f), *extra)
@@ -4936,7 +4952,7 @@ class TestAudioDevSkills(unittest.TestCase):
         r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(self.tmp / "song" / "badsha.json"))
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("text_sha256", r.stdout)
-        for shape in ("[]", '{"song": [], "model": "x"}'):
+        for shape in ("[]", '{"song": [], "model": "x"}', '{"outputs": [{"path": 5, "sha256": "x"}]}'):
             bad = self.tmp / "shape.json"
             bad.write_text(shape, encoding="utf-8")
             r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(bad))

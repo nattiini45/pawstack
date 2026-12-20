@@ -80,7 +80,7 @@ for state updated once per block (smoothing, LFO phase, envelope, framing).
 Use for: neutral settings vs dry input, bypass vs dry input, STFT identity, oversampling round-trip, dry/wet at 0 %
 wet. The harness finds the best-fit lag, checks it equals the latency the processor reports, and measures the
 residual at that lag (gate ≤ −120 dBFS). Use the broadband stimulus — a pure sine is periodic, so its lag is
-ambiguous. A fractional best-fit lag (e.g. 37.5) means a non-integer latency such as ADAA1's half sample.
+ambiguous. Render the latency tail: with `--expect-lag L` the output must be exactly L frames longer than the reference, and its first L frames count against silence. A fractional best-fit lag (e.g. 37.5) means a non-integer latency such as ADAA1's half sample.
 
 ### 7. Chaos — `gen chaos` / `measure chaos`
 A 0 dBFS single-sample impulse then 10 s of silence: zero NaN/Inf, peak ≤ +12 dBFS, no growth after the impulse,

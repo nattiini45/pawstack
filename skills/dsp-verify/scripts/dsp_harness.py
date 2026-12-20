@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches on empty overlaps, unchecked heads and tails under a lag and silent references, the lag search fits short renders; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
+# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches on non-finite options, empty overlaps, unchecked heads and tails under a lag and silent references, the lag search fits short renders; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
 """dsp_harness.py - adversarial stimuli and black-box measurements for audio DSP.
 
   1. gen <kind> stim.wav [...]      write a stimulus (float32 WAV, raw .f32 or .npy) plus stim.wav.json (its params)
@@ -842,9 +842,9 @@ def measure_null(a) -> int:
         rep.fail(f"sample rates differ: {sr} vs {sr2}")
         return rep.finish()
     extra = len(b) - len(ref)
-    if extra not in (0, int(a.expect_lag or 0)):
-        rep.fail(f"lengths differ ({len(ref)} vs {len(b)} frames); a null covers every frame (an output may be "
-                 f"longer only by --expect-lag)")
+    if extra != max(0, int(a.expect_lag or 0)):
+        rep.fail(f"lengths differ ({len(ref)} vs {len(b)} frames); a null covers every reference frame, so the "
+                 f"output must be exactly --expect-lag frames longer (render the latency tail)")
     if check_finite(ref, rep) and check_finite(b, rep):
         print(f"gate: residual peak <= {a.threshold:.1f} dBFS"
               + (f", latency == {a.expect_lag} samples" if a.expect_lag is not None else ""))
@@ -1207,6 +1207,9 @@ MEASURES = dict(alias=measure_alias, imd=measure_imd, steps=measure_steps, null=
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     try:
+        for k, v in vars(a).items():
+            if isinstance(v, float) and not math.isfinite(v):
+                raise ValueError(f"--{k.replace('_', '-')} must be a finite number, got {v}")
         if a.cmd == "gen":
             return cmd_gen_blocks(a) if a.kind == "blocks" else cmd_gen(a)
         return MEASURES[a.kind](a)

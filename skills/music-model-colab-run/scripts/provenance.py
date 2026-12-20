@@ -103,6 +103,9 @@ def check(path: Path) -> tuple[list[str], dict]:
         errors.append("outputs is empty")
     for out in outputs:
         rel = out.get("path") or ""
+        if not isinstance(rel, str):
+            errors.append(f"output path {rel!r} must be a string")
+            continue
         target = path.parent / rel
         if empty(rel) or not target.is_file():
             errors.append(f"output {rel!r} not found next to the manifest")
