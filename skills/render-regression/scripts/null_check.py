@@ -198,18 +198,31 @@ def cmd_suite(a) -> int:
         spec = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise UsageError(f"{manifest}: unreadable manifest ({exc})") from None
+    if not isinstance(spec, dict):
+        raise UsageError(f"{manifest}: the manifest must be a JSON object with a cases list")
     cases = spec.get("cases") or []
+    if not isinstance(cases, list) or not all(isinstance(c, dict) for c in cases):
+        raise UsageError(f"{manifest}: cases must be a list of objects")
     if not cases:
         raise UsageError(f"{manifest}: no cases")
     base = manifest.parent
-    default_tol = float(spec.get("tolerance_dbfs", -90.0))
+
+    def number(value, kind, label):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind is int and value != int(value)):
+            raise UsageError(f"{manifest}: {label} must be {'an integer' if kind is int else 'a number'}, got {value!r}")
+        return kind(value)
+
+    default_tol = number(spec.get("tolerance_dbfs", -90.0), float, "tolerance_dbfs")
     results = []
     for case in cases:
         name = case.get("name") or case.get("render")
-        if not case.get("golden") or not case.get("render"):
-            raise UsageError(f"{manifest}: case {name!r} needs golden and render")
-        res = compare(base / case["golden"], base / case["render"], float(case.get("tolerance_dbfs", default_tol)),
-                      int(case.get("lag", 0)), int(case.get("length_slack", 0)))
+        if not isinstance(case.get("golden"), str) or not isinstance(case.get("render"), str) \
+                or not case["golden"] or not case["render"]:
+            raise UsageError(f"{manifest}: case {name!r} needs golden and render paths")
+        res = compare(base / case["golden"], base / case["render"],
+                      number(case.get("tolerance_dbfs", default_tol), float, f"case {name!r} tolerance_dbfs"),
+                      number(case.get("lag", 0), int, f"case {name!r} lag"),
+                      number(case.get("length_slack", 0), int, f"case {name!r} length_slack"))
         res["name"] = name
         print_result(name, res)
         results.append(res)

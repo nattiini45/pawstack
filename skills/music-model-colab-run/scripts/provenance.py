@@ -28,7 +28,9 @@ REQUIRED = [
     ("run", "cost"), ("run", "seed"), ("prompt", "text_sha256"),
 ]
 USES = {"personal", "non-commercial", "commercial", "research"}
-NONCOMMERCIAL = re.compile(r"(\bnc\b|-nc-|non-?commercial|research[- ]only)", re.I)
+NONCOMMERCIAL = re.compile(r"(\bnc\b|-nc-|non[- ]?commercial|research[- ]only|\bno[- ]commercial|not for commercial"
+                           r"|commercial (use|purposes?)? ?(is |are )?(not (permitted|allowed)|prohibited|forbidden|restricted))", re.I)
+COMMERCIAL_CLASSES = {"permitted", "permitted-with-conditions", "not-permitted"}
 PINNED = re.compile(r"^[0-9a-f]{7,64}$")
 SKELETON = {
     "schema_version": 1,
@@ -36,6 +38,7 @@ SKELETON = {
     "model": {"name": "TODO", "repo": "TODO: https://... model page", "revision": "TODO: commit sha of the weights",
               "code_licence": "TODO: SPDX id", "weights_licence": "TODO: as written on the model card",
               "weights_licence_url": "TODO", "weights_licence_checked": "TODO: YYYY-MM-DD",
+              "weights_commercial_use": "TODO: permitted | permitted-with-conditions | not-permitted (read from the licence)",
               "commercial_use_basis": ""},
     "run": {"platform": "colab", "gpu": "TODO: T4 | L4 | A100 | ...", "tier": "TODO: free | pay-as-you-go | Pro | Pro+",
             "started_at": "TODO: ISO 8601 with zone", "wall_seconds": "TODO", "cost": "TODO: e.g. 1.9 compute units or 0 (free)",
@@ -93,9 +96,21 @@ def check(path: Path) -> tuple[list[str], dict]:
     if not empty(run.get("seed")) and not re.fullmatch(r"-?\d+", str(run.get("seed")).strip()):
         errors.append("run.seed must be an integer")
     lic = str(model.get("weights_licence", ""))
-    if use == "commercial" and NONCOMMERCIAL.search(lic) and empty(model.get("commercial_use_basis")):
-        errors.append(f"weights licence {lic!r} is non-commercial but song.intended_use is commercial; record the "
-                      "licence's own extra permission the owner relies on in model.commercial_use_basis, or change the use")
+    basis = model.get("commercial_use_basis")
+    has_basis = isinstance(basis, str) and len(basis.strip()) >= 10 and not empty(basis)
+    if basis not in (None, "") and not has_basis:
+        errors.append("model.commercial_use_basis must name the licence's extra permission in words (10+ characters)")
+    if use == "commercial":
+        cls = str(model.get("weights_commercial_use") or "").strip().lower()
+        if cls not in COMMERCIAL_CLASSES:
+            errors.append("song.intended_use is commercial but model.weights_commercial_use is "
+                          f"{cls or 'empty'!r}; read the weights licence and record one of {sorted(COMMERCIAL_CLASSES)}")
+        restricted = cls == "not-permitted" or NONCOMMERCIAL.search(lic)
+        if restricted and not has_basis:
+            errors.append(f"weights licence {lic!r} is non-commercial (no commercial use without an extra permission) but "
+                          "song.intended_use is commercial; "
+                          "record the licence's own extra permission the owner relies on in model.commercial_use_basis, "
+                          "or change the use")
     if not empty(model.get("weights_licence_checked")) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(model["weights_licence_checked"])):
         errors.append("model.weights_licence_checked must be a YYYY-MM-DD date")
     outputs = data.get("outputs") or []

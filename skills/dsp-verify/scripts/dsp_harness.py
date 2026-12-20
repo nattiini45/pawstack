@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches on non-finite options, empty overlaps, unchecked heads and tails under a lag and silent references, the lag search fits short renders; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
+# Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp/scripts/dsp_harness.py. Modified by pawstack: explicit UTF-8 encodings on four open() calls; null and blocksize fail on channel-count, length and sample-rate mismatches on non-finite options, empty overlaps, unchecked heads and tails under a lag and silent references, the lag search fits short renders; a malformed --blocks file exits 2; --flat fails on silent or incoherent output; gen blocks rejects --max-block < 1. Licence notice: NOTICE.md in this skill's folder.
 """dsp_harness.py - adversarial stimuli and black-box measurements for audio DSP.
 
   1. gen <kind> stim.wav [...]      write a stimulus (float32 WAV, raw .f32 or .npy) plus stim.wav.json (its params)
@@ -863,6 +863,8 @@ def measure_blocksize(a) -> int:
     if a.blocks:
         with open(a.blocks, encoding="utf-8") as f:
             blocks = json.load(f)
+        if not isinstance(blocks, list) or not all(isinstance(s, int) and not isinstance(s, bool) and s > 0 for s in blocks):
+            raise ValueError(f"{a.blocks}: expected a JSON list of positive block sizes (from `gen blocks`)")
     if len(ref) != len(b):
         rep.fail(f"lengths differ ({len(ref)} vs {len(b)} frames); both renders must cover the same frames")
     if check_finite(ref, rep) and check_finite(b, rep):

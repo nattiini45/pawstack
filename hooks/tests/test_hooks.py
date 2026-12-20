@@ -4970,13 +4970,79 @@ class TestAudioDevSkills(unittest.TestCase):
             r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(self._manifest(**over)))
             self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}")
             self.assertIn(needle, r.stdout, name)
-        basis = self._manifest(weights_licence="CC BY-NC 4.0", use="commercial",
+        basis = self._manifest(weights_licence="CC BY-NC 4.0", use="commercial", weights_commercial_use="not-permitted",
                                commercial_use_basis="creator permission in MODEL_LICENSE, read by the owner")
         self.assertEqual(self.run_tool("music-model-colab-run", "provenance.py", "check", str(basis)).returncode, 0)
         _write_wav(good.parent / "song.wav", [self._sine(gain=0.4)])
         r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(good))
         self.assertEqual(r.returncode, 1)
         self.assertIn("sha256 differs", r.stdout)
+
+    def test_provenance_commercial_gate_sweep(self) -> None:
+        refused = {
+            "no-commercial": dict(weights_licence="Model License: no commercial use", weights_commercial_use="permitted"),
+            "prohibited": dict(weights_licence="Commercial use is prohibited", weights_commercial_use="permitted"),
+            "not-permitted-text": dict(weights_licence="commercial use not permitted", weights_commercial_use="permitted"),
+            "not-for": dict(weights_licence="Not for commercial use", weights_commercial_use="permitted"),
+            "noncommercial": dict(weights_licence="Noncommercial licence v1", weights_commercial_use="permitted"),
+            "nc-sa": dict(weights_licence="CC-BY-NC-SA-4.0", weights_commercial_use="permitted"),
+            "research-only": dict(weights_licence="research only", weights_commercial_use="permitted"),
+            "unclassified-mit": dict(weights_licence="MIT"),
+            "unclassified-community": dict(weights_licence="ACE Music v1 Flash Community License"),
+            "classified-not-permitted": dict(weights_licence="Some Custom License", weights_commercial_use="not-permitted"),
+            "unknown-class": dict(weights_licence="MIT", weights_commercial_use="yes"),
+            "basis-not-text": dict(weights_licence="CC BY-NC 4.0", weights_commercial_use="not-permitted", commercial_use_basis=True),
+            "basis-too-short": dict(weights_licence="CC BY-NC 4.0", weights_commercial_use="not-permitted", commercial_use_basis="ok"),
+        }
+        for name, model in refused.items():
+            with self.subTest(name):
+                r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(self._manifest(use="commercial", **model)))
+                self.assertEqual(r.returncode, 1, f"{name}: {r.stdout}{r.stderr}")
+                self.assertNotIn("Traceback", r.stderr)
+        allowed = {
+            "mit-permitted": dict(weights_licence="MIT", weights_commercial_use="permitted"),
+            "community-conditions": dict(weights_licence="ACE Music v1 Flash Community License",
+                                         weights_commercial_use="permitted-with-conditions"),
+            "nc-with-basis": dict(weights_licence="CC BY-NC 4.0", weights_commercial_use="not-permitted",
+                                  commercial_use_basis="individual creator permission in MODEL_LICENSE, read by the owner"),
+        }
+        for name, model in allowed.items():
+            with self.subTest(name):
+                r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(self._manifest(use="commercial", **model)))
+                self.assertEqual(r.returncode, 0, f"{name}: {r.stdout}{r.stderr}")
+        r = self.run_tool("music-model-colab-run", "provenance.py", "check", str(self._manifest()))
+        self.assertEqual(r.returncode, 0, r.stdout)  # personal use needs no commercial classification
+
+    def test_json_inputs_of_the_wrong_shape_are_usage_errors(self) -> None:
+        x = self._sine()
+        _write_wav(self.tmp / "g.wav", [x])
+        _write_wav(self.tmp / "r.wav", [x])
+        self.assertEqual(self.run_tool("render-regression", "null_check.py", "bless", "r.wav", "g.wav", "--reason", "shape reference").returncode, 0)
+        suites = {
+            "root-list": "[]",
+            "cases-object": '{"cases": {"a": 1}}',
+            "case-string": '{"cases": ["g.wav"]}',
+            "lag-text": '{"cases": [{"name": "a", "golden": "g.wav", "render": "r.wav", "lag": "x"}]}',
+            "tolerance-text": '{"tolerance_dbfs": "loud", "cases": [{"name": "a", "golden": "g.wav", "render": "r.wav"}]}',
+            "path-number": '{"cases": [{"name": "a", "golden": 5, "render": "r.wav"}]}',
+        }
+        for name, text in suites.items():
+            man = self.tmp / f"{name}.json"
+            man.write_text(text, encoding="utf-8")
+            with self.subTest(name):
+                r = self.run_tool("render-regression", "null_check.py", "suite", str(man))
+                self.assertEqual(r.returncode, 2, f"{name}: {r.stdout}{r.stderr}")
+                self.assertNotIn("Traceback", r.stderr)
+        if not self._harness_or_numpy_note():
+            return
+        for name, text in {"blocks-object": '{"a": 1}', "blocks-text": '["x"]', "blocks-negative": "[-4, 8]"}.items():
+            blocks = self.tmp / f"{name}.json"
+            blocks.write_text(text, encoding="utf-8")
+            with self.subTest(name):
+                r = self.run_tool("dsp-verify", "dsp_harness.py", "measure", "blocksize", str(self.tmp / "g.wav"),
+                                  str(self.tmp / "r.wav"), "--blocks", str(blocks))
+                self.assertEqual(r.returncode, 2, f"{name}: {r.stdout}{r.stderr}")
+                self.assertNotIn("Traceback", r.stderr)
 
     # audio-licence-guard ---------------------------------------------------------------
     def test_licence_scan_flags_linked_copyleft_and_allows_separate_programs(self) -> None:
