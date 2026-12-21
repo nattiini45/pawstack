@@ -384,9 +384,16 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "status":
             bad = 0
             for fam, pin in PINS.items():
-                if pin.get("kind") == "link" and not ((base / fam / pin["rev"]).exists() or (base / fam / pin["rev"]).is_symlink()):
-                    print(f"{fam}: link, not fetched {pin['url']}@{pin['rev']} ({pin['licence']})")
-                    continue
+                if pin.get("kind") == "link":
+                    try:
+                        os.lstat(base / fam / pin["rev"])
+                    except FileNotFoundError:
+                        print(f"{fam}: link, not fetched {pin['url']}@{pin['rev']} ({pin['licence']})")
+                        continue
+                    except OSError as exc:
+                        bad += 1
+                        print(f"{fam}: UNAVAILABLE - {fam}: cache path cannot be inspected ({exc.strerror or exc})")
+                        continue
                 try:
                     verified_root(fam, base)
                     print(f"{fam}: verified {pin['url']}@{pin['rev']} ({pin['licence']})")

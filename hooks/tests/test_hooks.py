@@ -2016,6 +2016,15 @@ class TestUpstreamRefsResolver(unittest.TestCase):
             self.assertEqual(self.refs.main(["--dir", str(self.base), "fetch", "lx"]), 0)
             self.refs.guidance_path("lx", "SKILL.md", self.base)
 
+    def test_status_reports_an_obstructed_link_cache_path_as_unavailable(self) -> None:
+        self.refs.fetch("fx", self.base)
+        with self._with_link():
+            (self.base / "lx").write_text("not a directory\n", encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 1)
+            self.assertIn("lx: UNAVAILABLE", out.getvalue())
+
     def test_status_lists_an_unfetched_link_without_failing_and_flags_a_tampered_one(self) -> None:
         self.refs.fetch("fx", self.base)
         with self._with_link():
@@ -8874,7 +8883,7 @@ class TestUpstreamLinks(unittest.TestCase):
     def test_bridges_stay_as_they_were_and_links_are_marked(self) -> None:
         self.assertEqual(set(self.refs.PINS) - set(self.links), self.BRIDGES)
         self.assertGreaterEqual(len(self.links), 20)
-        self.assertEqual(self.links["unreal-engine-skills"]["root"], "skills", "the plugin's hooks folder is never fetched")
+        self.assertEqual(self.links["unreal-engine-skills"]["root"], "skills", "the plugin's hook folder is outside the sparse checkout and never served")
         for fam, pin in self.refs.PINS.items():
             self.assertIn(pin.get("kind", "bridge"), ("bridge", "link"), fam)
 
@@ -8904,9 +8913,26 @@ class TestUpstreamLinks(unittest.TestCase):
             for held in self.HELD:
                 self.assertNotIn(held, pin["url"])
 
+    def _routing_hits(self, text: str) -> list:
+        """Link family names or URLs that a skill text routes to through the resolver."""
+        import re
+
+        hits = []
+        for fam, pin in self.links.items():
+            if pin["url"].removeprefix("https://") in text:
+                hits.append({"kind": "url", "family": fam})
+            for cmd in ("list", "path", "fetch"):
+                script = r"upstream_refs\.py[^\n]*\b" + re.escape(cmd) + r"\s+" + re.escape(fam) + r"\b"
+                token = r"\{\{UPSTREAM_REFS\}\}\s+" + re.escape(cmd) + r"\s+" + re.escape(fam) + r"\b"
+                if re.search(script, text) or re.search(token, text):
+                    hits.append({"kind": "command", "family": fam})
+        return hits
+
     def test_links_carry_no_skill_text(self) -> None:
-        coords = [p["url"].removeprefix("https://") for p in self.links.values()]
+        self.assertEqual(self._routing_hits("run {{UPSTREAM_REFS}} list godot-skill"), [{"kind": "command", "family": "godot-skill"}],
+                         "a URL-free resolver command naming a link must be caught")
+        self.assertEqual(self._routing_hits("see github.com/haxqer/godot-skill"), [{"kind": "url", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} path ui-sdk SKILL.md"), [])
         for f in sorted((self.ROOT / "skills").rglob("*.md")):
-            text = f.read_text(encoding="utf-8")
-            for c in coords:
-                self.assertNotIn(c, text, f"{f.relative_to(self.ROOT)} names link {c}")
+            hits = self._routing_hits(f.read_text(encoding="utf-8"))
+            self.assertEqual(hits, [], f"{f.relative_to(self.ROOT)} routes to a link family")
