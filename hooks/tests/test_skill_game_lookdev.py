@@ -1,6 +1,9 @@
 """game-lookdev skill tests: the premium/target reference, evidence byte floors and the scorecard gates."""
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _HOOKS_ROOT = Path(__file__).resolve().parents[1]
 if str(_HOOKS_ROOT) not in sys.path:
@@ -162,3 +166,67 @@ class TestGameLookdevPremium(unittest.TestCase):
         third = (self.ROOT / "third_party" / "threejs-game-skills-and-dream-loop.md").read_text(encoding="utf-8")
         for repo in ("majidmanzarpour/threejs-game-skills", "achimala/dream-loop"):
             self.assertIn(repo, third)
+
+    def test_scorecard_requires_text_diagnostics_and_performance_evidence(self) -> None:
+        keys = ["art_direction", "hero", "obstacles", "interactables", "world", "materials", "lighting", "vfx_motion", "ui_hud", "performance"]
+        premium = dict.fromkeys(keys, 2.5)
+        for bad in (None, "", "   ", False, 0, ["r2/info.json"]):
+            code, v = self.score(self.card(premium, renderer_diagnostics=bad), "--claim", "premium")
+            self.assertEqual(code, 1, (bad, v))
+            self.assertIn("no renderer diagnostics after the graphics work", v["blockers"]["premium"])
+        showcase = {**dict.fromkeys(keys[:6], 3), **dict.fromkeys(keys[6:], 2.5)}
+        for bad in (None, "", False, 0, {"before": 60, "after": 50}):
+            code, v = self.score(self.card(showcase, perf_before_after=bad), "--claim", "showcase")
+            self.assertEqual(code, 1, (bad, v))
+            self.assertIn("no before/after performance evidence", v["blockers"]["showcase"])
+        code, v = self.score(self.card(premium, renderer_diagnostics="r2/info.json"), "--claim", "premium")
+        self.assertEqual((code, v["level"]), (0, "premium"))
+
+    def test_evidence_refuses_a_still_image_brand_renamed_to_mp4(self) -> None:
+        for ext in (".mp4", ".mov"):
+            still = self.tmp / f"still{ext}"
+            still.write_bytes(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf" + b"\0" * 2048)
+            heic = self.tmp / f"photo{ext}"
+            heic.write_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\0" * 2048)
+            for path in (still, heic):
+                r = _run_py(self.LOOK, ["evidence", str(path)])
+                self.assertEqual(r.returncode, 1, (path.name, r.stdout + r.stderr))
+                self.assertIn("still image", r.stdout, path.name)
+        real = self.tmp / "clip.mp4"
+        real.write_bytes(b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\0" * 2048)
+        self.assertEqual(_run_py(self.LOOK, ["evidence", str(real)]).returncode, 0)
+
+    def load(self):
+        spec = importlib.util.spec_from_file_location("lookdev_check_under_test", self.LOOK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_evidence_reports_an_unreadable_capture_and_checks_the_rest(self) -> None:
+        mod = self.load()
+        good = self.tmp / "shot.png"
+        _write_png(good, 64, 64, lambda x, y: ((x * 37) % 256, (y * 91) % 256, (x * y) % 256))
+        locked = self.tmp / "locked.png"
+        locked.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 2048)
+        out = self.tmp / "e.json"
+        real_open = Path.open
+
+        def opener(self, *args, **kwargs):
+            if self.name == "locked.png":
+                raise PermissionError(13, "Permission denied")
+            return real_open(self, *args, **kwargs)
+
+        buf = io.StringIO()
+        with mock.patch.object(Path, "open", opener), contextlib.redirect_stdout(buf):
+            rc = mod.main(["evidence", str(good), str(locked), "--json-out", str(out)])
+        self.assertEqual(rc, 1, buf.getvalue())
+        rows = {Path(r["path"]).name: r["problem"] for r in json.loads(out.read_text(encoding="utf-8"))["rows"]}
+        self.assertEqual(rows["shot.png"], "")
+        self.assertIn("cannot read", rows["locked.png"])
+
+    def test_evidence_list_that_is_not_utf8_is_bad_input(self) -> None:
+        lst = self.tmp / "cited.txt"
+        lst.write_bytes(b"shot.png\n\xff\xfe broken\n")
+        r = _run_py(self.LOOK, ["evidence", "--list", str(lst)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--list", r.stderr)

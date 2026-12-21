@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -45,9 +46,15 @@ def load(path: str) -> dict:
 
 def number(data: dict, key: str, where: str) -> float:
     v = data.get(key)
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise BadInput(f"{where}: '{key}' must be a number >= 0")
-    return float(v)
+    try:
+        f = float(v)
+    except OverflowError:
+        raise BadInput(f"{where}: '{key}' is too large to be a finite measurement") from None
+    if not math.isfinite(f) or f < 0:
+        raise BadInput(f"{where}: '{key}' must be a finite number >= 0")
+    return f
 
 
 def cmd_timing(a) -> dict:
@@ -77,6 +84,8 @@ def cmd_timing(a) -> dict:
     if "impact" in ms and ms["impact"] > 0:
         if ms["impact"] < frame:
             fails.append(f"impact {ms['impact']:g} ms is shorter than one frame at {fps:g} fps ({frame:.1f} ms): it may never show")
+        elif ms["impact"] > 3 * frame:
+            fails.append(f"impact {ms['impact']:g} ms is {ms['impact'] / frame:.1f} frames at {fps:g} fps: the peak must snap open within 3 frames")
         elif ms["impact"] > max(70.0, frame):
             fails.append(f"impact {ms['impact']:g} ms: the peak must snap open within 70 ms, not swell")
     if "hold" in ms and ms["hold"] > 0 and not 50 <= ms["hold"] <= 110:

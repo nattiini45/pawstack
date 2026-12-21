@@ -849,13 +849,33 @@ def cmd_sunsky(args) -> int:
 # ---------------------------------------------------------------- evidence files and the premium scorecard
 # Byte floors and the scorecard thresholds are adapted from threejs-game-skills (MIT); NOTICE.md in this skill's folder.
 
+STILL_BRANDS = {b"avif", b"avis", b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
+                b"mif1", b"msf1", b"miaf", b"jxl ", b"jp2 "}
+
+
+def ftyp_brands(head: bytes) -> list[bytes]:
+    """The major brand and the listed compatible brands of an ISO-BMFF `ftyp` box."""
+    if head[4:8] != b"ftyp":
+        return []
+    brands = [head[8:12]]
+    rest = head[16:64]
+    brands += [rest[i:i + 4] for i in range(0, len(rest) - 3, 4)]
+    return [b for b in brands if len(b) == 4]
+
+
+def is_video_ftyp(head: bytes) -> bool:
+    """An MP4/MOV file-type box, refusing still-image brands (AVIF, HEIC, JPEG XL) renamed to a video."""
+    brands = ftyp_brands(head)
+    return bool(brands) and not any(b in STILL_BRANDS for b in brands)
+
+
 EVIDENCE = {  # extension -> (byte floor, magic test)
     ".png": (1024, lambda b: b.startswith(b"\x89PNG\r\n\x1a\n")),
     ".jpg": (1024, lambda b: b.startswith(b"\xff\xd8\xff")),
     ".jpeg": (1024, lambda b: b.startswith(b"\xff\xd8\xff")),
     ".webp": (512, lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP"),
-    ".mp4": (1024, lambda b: b[4:8] == b"ftyp"),
-    ".mov": (1024, lambda b: b[4:8] in (b"ftyp", b"moov", b"wide", b"mdat")),
+    ".mp4": (1024, is_video_ftyp),
+    ".mov": (1024, lambda b: is_video_ftyp(b) or b[4:8] in (b"moov", b"wide", b"mdat")),
     ".webm": (1024, lambda b: b.startswith(b"\x1a\x45\xdf\xa3")),
     ".mkv": (1024, lambda b: b.startswith(b"\x1a\x45\xdf\xa3")),
     ".wav": (512, lambda b: b[:4] == b"RIFF" and b[8:12] == b"WAVE"),
@@ -873,20 +893,27 @@ def check_evidence_file(p: Path) -> str:
         return "GIF is never review evidence (banding, dropped frames): capture PNG or real-fps MP4"
     if ext not in EVIDENCE:
         return f"{ext or 'no extension'} is not an evidence format here ({', '.join(sorted(EVIDENCE))})"
-    if p.is_symlink() or not p.is_file():
-        return "missing or not a regular file"
-    floor, magic = EVIDENCE[ext]
-    size = p.stat().st_size
-    if size < floor:
-        return f"{size} bytes, under the {floor}-byte floor: a stub or truncated write, not evidence"
-    with p.open("rb") as fh:
-        head = fh.read(16)
+    try:
+        if p.is_symlink() or not p.is_file():
+            return "missing or not a regular file"
+        floor, magic = EVIDENCE[ext]
+        size = p.stat().st_size
+        if size < floor:
+            return f"{size} bytes, under the {floor}-byte floor: a stub or truncated write, not evidence"
+        with p.open("rb") as fh:
+            head = fh.read(64)
+    except OSError as exc:
+        return f"cannot read: {exc.strerror or exc}"
     if magic is not None and not magic(head):
+        if ext in (".mp4", ".mov") and any(b in STILL_BRANDS for b in ftyp_brands(head)):
+            return f"a still image renamed {ext} (ftyp brand {head[8:12].decode('latin-1')}): a still is not motion evidence"
         return f"content is not {ext[1:].upper()} (header does not match the extension)"
     if ext == ".json":
         try:
             if json.loads(p.read_text(encoding="utf-8")) in ({}, [], None, ""):
                 return "empty JSON"
+        except OSError as exc:
+            return f"cannot read: {exc.strerror or exc}"
         except (UnicodeDecodeError, ValueError):
             return "not valid UTF-8 JSON"
     return ""
@@ -898,7 +925,7 @@ def cmd_evidence(args) -> int:
         lst = Path(args.list)
         try:
             lines = lst.read_text(encoding="utf-8").splitlines()
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             raise InputError(f"cannot read --list {lst}: {exc}") from None
         paths += [(lst.parent / ln.strip()) for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
     if not paths:
@@ -936,8 +963,12 @@ def cmd_scorecard(args) -> int:
     auto = card.get("automatic_failures", [])
     if not isinstance(auto, list) or not all(isinstance(a, str) for a in auto):
         raise InputError("'automatic_failures' must be a list of the failures still standing")
-    diag = bool(str(card.get("renderer_diagnostics", "")).strip())
-    perf = bool(str(card.get("perf_before_after", "")).strip())
+    def evidence_text(key: str) -> str:
+        value = card.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    diag = bool(evidence_text("renderer_diagnostics"))
+    perf = bool(evidence_text("perf_before_after"))
     avg = math.fsum(scores.values()) / len(scores)
     low = sorted(n for n, s in scores.items() if s < 2)
     threes = sum(1 for s in scores.values() if s >= 3)

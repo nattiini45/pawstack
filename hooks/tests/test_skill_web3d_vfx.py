@@ -135,3 +135,30 @@ class TestWeb3dVfx(unittest.TestCase):
         third = (self.ROOT / "third_party" / "threejs-game-skills-and-dream-loop.md").read_text(encoding="utf-8")
         for repo in ("majidmanzarpour/threejs-game-skills", "achimala/dream-loop"):
             self.assertIn(repo, third)
+
+    def test_timing_rejects_an_impact_longer_than_three_frames_at_high_refresh(self) -> None:
+        for ms in (33, 50):
+            code, v = self.vfx("timing", self.brief([("impact", ms), ("linger", 500)], fps=120), "--kind", "hit")
+            self.assertEqual(code, 1, (ms, v))
+            self.assertTrue(any("3 frames" in f for f in v["fails"]), (ms, v))
+        for ms in (20, 25):
+            code, v = self.vfx("timing", self.brief([("impact", ms), ("linger", 500)], fps=120), "--kind", "hit")
+            self.assertEqual(code, 0, (ms, v))
+        code, v = self.vfx("timing", self.brief([("impact", 8), ("linger", 500)], fps=120), "--kind", "hit")
+        self.assertEqual(code, 1, v)
+        self.assertIn("shorter than one frame", v["fails"][0])
+
+    def test_timing_and_budget_reject_non_finite_measurements(self) -> None:
+        infinite = self.tmp / "infinite.json"
+        infinite.write_text('{"fps": 60, "beats": [{"name": "impact", "ms": 1e400}, {"name": "linger", "ms": 500}]}', encoding="utf-8")
+        huge = self.tmp / "huge.json"
+        huge.write_text('{"fps": 60, "beats": [{"name": "impact", "ms": ' + "9" * 400 + '}, {"name": "linger", "ms": 500}]}', encoding="utf-8")
+        for path in (str(infinite), str(huge)):
+            r = _run_py(self.VFX, ["timing", path])
+            self.assertEqual(r.returncode, 2, (path, r.stdout + r.stderr))
+            self.assertIn("impact", r.stderr)
+        peak = self.tmp / "peak_infinite.json"
+        peak.write_text('{"draw_calls": 1e400, "textures": 4, "texture_px": 256, "lights": 1, "fullscreen_layers": 2}', encoding="utf-8")
+        r = _run_py(self.VFX, ["budget", "--tier", "desktop", str(peak)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("draw_calls", r.stderr)
