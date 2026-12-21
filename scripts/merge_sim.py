@@ -59,14 +59,20 @@ def py(repo: Path, script: str, *args: str, timeout: int = 1800) -> subprocess.C
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
-def safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
-    """Extract regular files and directories only, all inside dest (for Pythons without tarfile filters)."""
+def _validate_archive_members(tar: tarfile.TarFile, dest: Path) -> list[tarfile.TarInfo]:
+    """Ensure every archive member is a regular file or directory inside dest."""
     base = dest.resolve()
     members = tar.getmembers()
     for m in members:
         target = (dest / m.name).resolve()
         if not (m.isfile() or m.isdir()) or m.name.startswith(("/", "\\")) or not target.is_relative_to(base):
             raise ValueError(f"refusing archive member {m.name!r}")
+    return members
+
+
+def safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
+    """Extract regular files and directories only, all inside dest (for Pythons without tarfile filters)."""
+    members = _validate_archive_members(tar, dest)
     for m in members:
         target = dest / m.name
         if m.isdir():
@@ -88,6 +94,7 @@ def materialize(root: Path, base: str | None, dest: Path) -> None:
         data = subprocess.run(["git", "archive", "--format=tar", base], cwd=root, env=_env(), capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             if HAS_DATA_FILTER:
+                _validate_archive_members(tar, dest)
                 tar.extractall(dest, filter="data")
             else:
                 safe_extract(tar, dest)
@@ -121,11 +128,13 @@ def write(repo: Path, rel: str, text: str) -> None:
 
 def edit(repo: Path, rel: str, fn) -> None:
     path = repo / rel
-    old = path.read_text(encoding="utf-8")
+    raw = path.read_bytes()
+    eol = "\r\n" if b"\r\n" in raw else "\n"
+    old = raw.decode("utf-8").replace("\r\n", "\n")
     new = fn(old)
     if new == old:
         raise RuntimeError(f"{rel}: simulated edit changed nothing")
-    path.write_text(new, encoding="utf-8", newline="\n")
+    path.write_text(new, encoding="utf-8", newline=eol)
 
 
 def camel(name: str) -> str:

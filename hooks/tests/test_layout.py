@@ -960,7 +960,7 @@ class TestThirdPartyCredits(_TempRepo):
     def test_each_credit_file_is_one_source_with_a_licence_heading(self) -> None:
         for label, raw in paw_build.per_change_files(ROOT, "third_party"):
             self.assertEqual(label, f"third_party/{Path(label).name}")
-            self.assertRegex(raw.decode("utf-8").split("\n", 1)[0], r"^# .+ \(.+\)$", label)
+            self.assertRegex(raw.decode("utf-8").split("\n", 1)[0].removesuffix("\r"), r"^# .+ \(.+\)$", label)
         root = self.copy_repo()
         _write(root / "third_party" / ".DS_Store", "metadata\n")
         self.assertEqual(paw_build.build_host_bundle(root, "codex", "core")["THIRD_PARTY.md"],
@@ -1265,6 +1265,20 @@ class TestTwoSkillPullRequestsMerge(_TempRepo):
         with self.assertRaisesRegex(ValueError, "third_party/example.md"):
             merge_sim.materialize(repo, None, dest)
         self.assertFalse((dest / "third_party" / "example.md").exists())
+        dest_head = self.tmp / "snap-head"
+        dest_head.mkdir()
+        with self.assertRaisesRegex(ValueError, "third_party/example.md"):
+            merge_sim.materialize(repo, "HEAD", dest_head)
+        self.assertFalse((dest_head / "third_party" / "example.md").exists())
+
+    def test_crlf_packs_json_merges_without_conflict(self) -> None:
+        root = self.copy_repo()
+        shutil.copy2(ROOT / ".gitignore", root / ".gitignore")
+        packs = root / "packs.json"
+        packs.write_bytes(packs.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        r = _run(ROOT / "scripts" / "merge_sim.py", "--root", str(root), "--gates", "none")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("merge: both PRs merged with no conflict", r.stdout)
 
     def test_relative_keep_directory_works(self) -> None:
         r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "merge_sim.py"), "--root", str(ROOT), "--gates", "none", "--keep", "kept"],
