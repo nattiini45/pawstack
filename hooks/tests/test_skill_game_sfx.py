@@ -199,3 +199,38 @@ class TestGameSfxPointer(unittest.TestCase):
             r = _run_py(self.TOOL, [str(p)])
             self.assertEqual(r.returncode, 2, (change, r.stdout + r.stderr))
             self.assertIn(says, r.stderr)
+
+    def test_frame_sized_gaps_overlaps_and_picture_overruns_fail(self) -> None:
+        gap = json.loads(json.dumps(self.GOOD))
+        gap["segments"] = [
+            {"start": 0, "end": 1.0, "sound": "leather boots on wet flagstone"},
+            {"start": 1.0 + 2 / 240, "end": 6.0, "sound": "shield dropped onto wet stone, rattling to rest"},
+        ]
+        code, v = self.run_map(gap, "--fps", "240")
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any(f.startswith("gap 1-") for f in v["fails"]), v)
+        overlap = json.loads(json.dumps(self.GOOD))
+        overlap["segments"] = [
+            {"start": 0, "end": 1.0 + 2 / 240, "sound": "leather boots on wet flagstone"},
+            {"start": 1.0, "end": 6.0, "sound": "shield dropped onto wet stone, rattling to rest"},
+        ]
+        code, v = self.run_map(overlap, "--fps", "240")
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("overlaps" in f for f in v["fails"]), v)
+        overrun = json.loads(json.dumps(self.GOOD))
+        overrun["segments"][-1]["end"] = 6.04
+        code, v = self.run_map(overrun)
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("past the 6 s picture" in f for f in v["fails"]), v)
+        exact = json.loads(json.dumps(self.GOOD))
+        exact["segments"][-1]["end"] = 6.0 + 1e-12
+        code, v = self.run_map(exact)
+        self.assertEqual(code, 0, v)
+
+    def test_blank_entries_in_explicit_cut_lists_are_bad_input(self) -> None:
+        for value in (",", "1.5,", "", "1.5,,3.0"):
+            p = self.tmp / "map.json"
+            p.write_text(json.dumps(self.GOOD), encoding="utf-8")
+            r = _run_py(self.TOOL, [str(p), "--cuts", value])
+            self.assertEqual(r.returncode, 2, (value, r.stdout + r.stderr))
+            self.assertIn("--cuts must be seconds", r.stderr)

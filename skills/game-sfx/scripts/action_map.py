@@ -20,7 +20,6 @@ import re
 import sys
 from pathlib import Path
 
-TOL = 0.01
 EPS = 1e-9
 MIX_WORDS = re.compile(r"\b(loud(?:er)?|quiet(?:er)?|punchy|epic|exciting|awesome|cinematic|dramatic|powerful|intense|"
                        r"amazing|cool|nice|satisfying|impactful|mixed|boosted|volume)\b", re.I)
@@ -61,15 +60,15 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
         if not isinstance(s, dict):
             raise BadInput(f"{where}: expected an object")
         start, end = num(s, "start", where), num(s, "end", where)
-        if i == 0 and abs(start) > TOL:
+        if i == 0 and abs(start) > EPS:
             fails.append(f"{where} starts at {start:g} s; the map starts at 0")
-        elif i and start > prev_end + TOL:
+        elif i and start > prev_end + EPS:
             fails.append(f"gap {prev_end:g}-{start:g} s: decide that beat (a sound or \"silent\": true)")
-        elif i and start < prev_end - TOL:
+        elif i and start < prev_end - EPS:
             fails.append(f"{where} overlaps the one before ({start:g} < {prev_end:g} s): one event per window")
         if end <= start:
             fails.append(f"{where} ends at {end:g} s, not after its start {start:g} s")
-        if end > duration + 0.05:
+        if end > duration + EPS:
             fails.append(f"{where} ends at {end:g} s, past the {duration:g} s picture")
         prev_end = end
         for flag in ("silent", "hero"):
@@ -116,7 +115,7 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="action_map.py", description=__doc__.split("\n")[0])
     ap.add_argument("map")
-    ap.add_argument("--cuts", default="", help="Picture cut times in seconds, comma-separated")
+    ap.add_argument("--cuts", default=None, help="Picture cut times in seconds, comma-separated")
     ap.add_argument("--fps", type=float, default=30.0, help="Picture frame rate; a boundary within one frame of a cut counts")
     try:
         a = ap.parse_args(argv)
@@ -126,7 +125,7 @@ def main(argv=None) -> int:
         if not math.isfinite(a.fps) or a.fps <= 0:
             raise BadInput("--fps must be a finite number above 0")
         try:
-            cuts = [float(c) for c in a.cuts.split(",") if c.strip()]
+            cuts = [] if a.cuts is None else [float(c) for c in a.cuts.split(",")]
         except ValueError:
             raise BadInput(f"--cuts must be seconds separated by commas, got {a.cuts!r}") from None
         try:
