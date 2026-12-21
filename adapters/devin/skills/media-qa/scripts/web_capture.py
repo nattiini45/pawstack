@@ -67,6 +67,19 @@ CLOCK = r"""
 
   let rec0 = null;
   const vids = new Set();
+  const owned = new WeakSet();
+  const nativeAnimPause = Animation.prototype.pause;
+  const nativeAnimPlay = Animation.prototype.play;
+  Animation.prototype.pause = function () { owned.delete(this); nativeAnimPause.call(this); };
+  Animation.prototype.play = function () { owned.delete(this); nativeAnimPlay.call(this); };
+  const cssHeld = a => {
+    if (typeof CSSAnimation === 'undefined' || !(a instanceof CSSAnimation) || !a.effect || !a.effect.target) return false;
+    const cs = getComputedStyle(a.effect.target, a.effect.pseudoElement || null);
+    const names = cs.animationName.split(', ');
+    const states = cs.animationPlayState.split(', ');
+    const i = Math.max(0, names.indexOf(a.animationName));
+    return states[i % states.length] === 'paused';
+  };
   const touched = new Set();
   const proto = HTMLMediaElement.prototype;
   const nativePause = proto.pause;
@@ -204,11 +217,20 @@ CLOCK = r"""
       try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
     }
     stalls.push(...await sync());
-    const cbs = [...queue.values()];
-    queue.clear();
-    for (const cb of cbs) { try { cb(vt); } catch (e) { console.error(e); } }
+    for (const id of [...queue.keys()]) {
+      const cb = queue.get(id);
+      if (!cb) continue;
+      queue.delete(id);
+      try { cb(vt); } catch (e) { console.error(e); }
+    }
     for (const a of document.getAnimations()) {
-      if (a.__v0 === undefined) { a.__v0 = vt; a.pause(); }
+      if (owned.has(a) && (a.playState === 'running' || cssHeld(a))) owned.delete(a);
+      if (!owned.has(a)) {
+        if (a.playState === 'paused') continue;
+        a.__v0 = vt - (a.currentTime || 0);
+        nativeAnimPause.call(a);
+        owned.add(a);
+      }
       const t = vt - a.__v0;
       const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
       if (end !== Infinity && t >= end) a.finish(); else a.currentTime = t;
@@ -387,8 +409,8 @@ def probe(path: Path) -> dict:
         raise UsageError(f"no such file: {path}")
     need_tool("ffprobe")
     cmd = ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-           "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt:format=format_name,duration"
-           ":format_tags=major_brand,compatible_brands",
+           "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt,time_base:format=format_name,duration"
+           ":format_tags=major_brand,compatible_brands:frame=best_effort_timestamp",
            "-of", "json", str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -417,7 +439,23 @@ def probe(path: Path) -> dict:
         "r_rate": frac(s.get("r_frame_rate")),
         "frames": int(s.get("nb_read_frames") or 0),
         "duration": float(fmt.get("duration") or 0),
+        "time_base": frac(s.get("time_base")),
+        "ticks": [f.get("best_effort_timestamp") for f in data.get("frames") or []],
     }
+
+
+def spacing_failure(p: dict, rate: Fraction) -> str | None:
+    """Each frame must sit at its index / rate from the first, within one time-base tick."""
+    tick, ticks = p["time_base"], p["ticks"]
+    if not tick or not ticks or not rate:
+        return None
+    for i, t in enumerate(ticks):
+        if t is None:
+            return f"frame {i} has no timestamp: uneven frame spacing cannot be ruled out"
+        at, want = (t - ticks[0]) * tick, Fraction(i) / rate
+        if abs(at - want) > tick:
+            return f"frame {i} at {float(at):.4f} s, expected {float(want):.4f} s: uneven frame spacing"
+    return None
 
 
 def verify_clip(path: Path, rate: Fraction, frames: int | None) -> dict:
@@ -431,6 +469,8 @@ def verify_clip(path: Path, rate: Fraction, frames: int | None) -> dict:
     measured = p["avg_rate"] or p["r_rate"]
     if measured != rate:
         failures.append(f"frame rate {rate_text(measured) if measured else 'unknown'}, expected {rate_text(rate)}")
+    elif spacing := spacing_failure(p, rate):
+        failures.append(spacing)
     if frames is not None and p["frames"] != frames:
         failures.append(f"{p['frames']} frames, expected {frames}")
     if p["frames"] < 1:
@@ -470,6 +510,9 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
     ra, rb = pa["avg_rate"] or pa["r_rate"], pb["avg_rate"] or pb["r_rate"]
     if not ra or ra != rb:
         return {}, [f"frame rate differs ({rate_text(ra)} vs {rate_text(rb)}): record both sides at the same rate"]
+    uneven = [f"{p['path']}: {why}" for p in (pa, pb) if (why := spacing_failure(p, ra))]
+    if uneven:
+        return {}, uneven
     if frame_hashes(a) == frame_hashes(b):
         return {}, ["before and after are identical frame for frame: fix the cause, the change did not reach the build"]
     pw = max(2, width // 2 * 2)
