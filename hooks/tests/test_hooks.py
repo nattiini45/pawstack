@@ -935,7 +935,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             hooks = json.loads((plugin_dir / "hooks" / "hooks.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"], "pawstack")
             self.assertEqual(manifest["author"], "pawstack contributors")
-            self.assertEqual(len(manifest["skills"]), 55)
+            self.assertEqual(len(manifest["skills"]), _host_skill_count("mcode"))
             self.assertEqual(
                 set(hooks["hooks"]),
                 {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"},
@@ -1392,7 +1392,7 @@ class CodexAdapterBuildTests(unittest.TestCase):
             self.assertIn("skills/pickup/SKILL.md", bundle)
             self.assertEqual(bundle["skills/ship-deploy/agents/openai.yaml"], b"policy:\n  allow_implicit_invocation: false\n")
             self.assertNotIn("skills/pickup/agents/openai.yaml", bundle)
-            self.assertEqual(sum(name.endswith("/SKILL.md") for name in bundle), 12)
+            self.assertEqual(sum(name.endswith("/SKILL.md") for name in bundle), _host_skill_count("codex", "core"))
             hook_path = plugin["hooks"].removeprefix("./")
             hooks = json.loads(bundle[hook_path])["hooks"]
             self.assertEqual(set(hooks), {"SessionStart"})
@@ -1453,7 +1453,7 @@ class DevinRepoPluginTests(unittest.TestCase):
             manifest = json.loads((root / ".devin-plugin" / "plugin.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["skills"], "adapters/devin/skills")
             skills = sorted(p.parent.name for p in (root / "adapters" / "devin" / "skills").glob("*/SKILL.md"))
-            self.assertEqual(len(skills), 55)
+            self.assertEqual(len(skills), _host_skill_count("devin"))
             rule = (root / "rules" / "pawstack-core.md").read_text(encoding="utf-8")
             self.assertTrue(rule.startswith("---\ntrigger: always_on\n---\n<!-- PAWSTACK:START -->\n"
                                             "Don't settle for functional when exceptional is an option.\n"), rule[:200])
@@ -1620,7 +1620,7 @@ class HarkAdapterBuildTests(unittest.TestCase):
         payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
         self.assertEqual(payload["project_skill"]["content"], rules)
         names = [s["name"] for s in payload["custom_skills"]]
-        self.assertEqual(len(names), 55)
+        self.assertEqual(len(names), _host_skill_count("hark"))
         self.assertIn("tear-model-test", names)
         self.assertNotIn("gateway-lifecycle-safety", names)  # hermes-only pack stays out
         for skill in payload["custom_skills"]:
@@ -1703,7 +1703,7 @@ class TestNativeSkillBridges(unittest.TestCase):
 
     def setUp(self) -> None:
         self.root = _HOOKS_ROOT.parent
-        self.packs = json.loads((self.root / "packs.json").read_text(encoding="utf-8"))
+        self.packs = _paw_build().load_packs(self.root)
         self.refs = _load_upstream_refs()
 
     def _body(self, skill: str) -> str:
@@ -3341,9 +3341,9 @@ class TestMediaQaMotionReview(unittest.TestCase):
         import hashlib
 
         notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8")
-        third = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        third = (self.ROOT / "third_party" / "hyperframes-and-mengto-skills.md").read_text(encoding="utf-8")
         for name, (rev, digest) in self.LICENCES.items():
-            for label, text in (("NOTICE.md", notice), ("THIRD_PARTY.md", third)):
+            for label, text in (("NOTICE.md", notice), ("third_party/hyperframes-and-mengto-skills.md", third)):
                 self.assertIn(rev, text, (label, name))
                 block = self.fenced_after(text, f"### {name}")
                 self.assertEqual(hashlib.sha256(block.encode("utf-8")).hexdigest(), digest, (label, name))
@@ -3494,6 +3494,12 @@ def _paw_build():
     finally:
         sys.path.pop(0)
     return paw_build
+
+
+def _host_skill_count(host: str, pack: str = "all") -> int:
+    """Skills a host gets for a pack, derived from packs.json, never a literal."""
+    paw_build = _paw_build()
+    return len(paw_build.resolve_pack_skills(paw_build.load_packs(_HOOKS_ROOT.parent), pack, host=host))
 
 
 class TestLookdevLayerAttribution(unittest.TestCase):
@@ -3917,9 +3923,9 @@ class TestZStackNotice(unittest.TestCase):
             notices = {k for k in bundle if k.endswith("/NOTICE.md")}
             pixel = {"pixel-character-craft", "pixel-scene-craft", "pixel-water-and-25d-layers"}
             audio = set(TestAudioDevSkills.ADAPTED)
-            media = {"media-qa"}
-            blender = {"blender-baku"}
-            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel | audio | media | blender) & shipped}, host)
+            with_notice = {s for s in shipped if (self.ROOT / "skills" / s / "NOTICE.md").is_file()}
+            self.assertLessEqual((adapted | pixel | audio | {"media-qa", "blender-baku"}) & shipped, with_notice, host)
+            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in with_notice}, host)
             core = paw_build.build_host_bundle(self.ROOT, host, "core")
             self.assertFalse([k for k in core if k.endswith("NOTICE.md")], f"{host}: core bundle carries a z-stack notice")
             if "hark-skills.json" in bundle:
@@ -3989,7 +3995,7 @@ class TestSkillSupportFiles(unittest.TestCase):
         import re
 
         root = _HOOKS_ROOT.parent
-        packs = json.loads((root / "packs.json").read_text(encoding="utf-8"))["packs"]
+        packs = _paw_build().load_packs(root)["packs"]
         home = {s: name for name, pack in packs.items() for s in pack["skills"]}
         shipped = set(packs["core"]["skills"]) | set(packs["game-and-media"]["skills"])
         missing = []
@@ -4724,8 +4730,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
 
     # packaging -----------------------------------------------------------------
     def test_adapted_scripts_name_their_source_and_the_notice_carries_the_licence(self) -> None:
-        text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
-        section = text[text.index("## 11. Blender asset-check sources (MIT)"):]
+        section = (self.ROOT / "third_party" / "blender-asset-check-sources.md").read_text(encoding="utf-8")
         notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8")
         for repo, holder in self.SOURCES.items():
             sub = section[section.index(f"### {repo} licence (MIT)\n"):]
@@ -6258,7 +6263,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
         skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("scripts/web_capture.py", skill)
         self.assertIn("references/virtual-clock-capture.md", skill)
-        third = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        third = (self.ROOT / "third_party" / "open-3d-skills.md").read_text(encoding="utf-8")
         self.assertIn("open-3d-skills (MIT)", third)
         self.assertIn("Copyright (c) 2026 exploraX", third)
 
@@ -8094,7 +8099,7 @@ class TestAudioDevSkills(unittest.TestCase):
 
     # packaging ----------------------------------------------------------------
     def test_pack_lists_every_audio_skill_once(self) -> None:
-        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["packs"]
+        packs = _paw_build().load_packs(self.ROOT)["packs"]
         self.assertEqual(sorted(packs["audio-dev"]["skills"]), sorted([*self.ADAPTED, *self.OWN]))
         self.assertFalse(packs["audio-dev"]["default"])
         self.assertIsNone(packs["audio-dev"]["hosts"])
@@ -8138,7 +8143,7 @@ class TestAudioDevSkills(unittest.TestCase):
     def test_audio_pack_names_the_pack_of_every_skill_it_does_not_ship(self) -> None:
         import re
 
-        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["packs"]
+        packs = _paw_build().load_packs(self.ROOT)["packs"]
         home = {s: name for name, pack in packs.items() for s in pack["skills"]}
         shipped = set(packs["core"]["skills"]) | set(packs["audio-dev"]["skills"])
         missing = []
@@ -8648,7 +8653,7 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
         return self.build().parse_frontmatter(text, "t")[0]
 
     def test_fix1_pack_recommends_are_valid_and_warned_on_install(self) -> None:
-        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["packs"]
+        packs = _paw_build().load_packs(self.ROOT)["packs"]
         for name, info in packs.items():
             for rec in info.get("recommends", []):
                 self.assertIn(rec, packs, f"{name} recommends unknown pack {rec}")
@@ -8674,7 +8679,7 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
             self.assertNotIn("recommends", allp.stderr)
 
     def test_fix2_paid_spend_is_model_invocable_and_still_asks_with_numbers(self) -> None:
-        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))
+        packs = _paw_build().load_packs(self.ROOT)
         self.assertNotIn("paid-spend", packs["manual_only"])
         for host in ("claude-code", "workbuddy", "devin", "qoder"):
             fm = self._skill(host, "paid-spend").split("---")[1]
@@ -8767,7 +8772,7 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
         self.assertTrue(ctx.rstrip().endswith("<!-- PAWSTACK:END -->"))
 
     def test_fix9_explicit_only_matches_each_host(self) -> None:
-        manual = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))["manual_only"]
+        manual = _paw_build().load_packs(self.ROOT)["manual_only"]
         fm = self._skill("qoder", "ship-deploy").split("---")[1]
         self.assertIn("disable-model-invocation: true", fm)
         self.assertNotIn("Manual-only", self._fields(self._skill("qoder", "ship-deploy"))["description"])

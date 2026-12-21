@@ -3,20 +3,22 @@
 Public repo: everything committed, pushed or written in a PR is published. No personal names, device names, home paths, internal hosts or IPs, private repo URLs or session ids. Exception: README or CHANGELOG may credit an upstream author already named in `THIRD_PARTY.md`.
 
 ## Layout
-- Source: `core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `scripts/`, `packs.json`. Keep `README.md`, `CHANGELOG.md` (one line under `## Unreleased`) and the enforcer row in `core/rules-table.md` in sync with what you change.
+- Source: `core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `scripts/`, `packs.json`. Keep `README.md` and the rules table true for what you change.
+- Per-change files, so parallel PRs never edit the same lines: one bullet in a new `changelog.d/<slug>.md` (never `CHANGELOG.md`); a new source's credit in a new `third_party/<slug>.md` (never a numbered `THIRD_PARTY.md` section); a new rule row in a new `core/rules.d/<slug>.md`.
 - `dist/` is generated and gitignored. Never edit it; rebuild.
-- `.devin-plugin/`, `rules/` and `adapters/devin/skills/` are the committed Devin plugin, generated from source. Never hand-edit; the Build command rewrites them, then commit them.
-- A skill is `skills/<name>/SKILL.md` plus its entry in `packs.json`. Adding one changes the totals, pack lists and per-host install comments in `README.md`. A skill that reaches non-Hermes hosts also changes the skill-count assertions in `hooks/tests/test_hooks.py`; a Core skill also changes the `Core (12)` label in `scripts/check_budgets.py`.
+- `.devin-plugin/`, `rules/` and `adapters/devin/skills/` are the committed Devin plugin, generated from source. Never hand-edit; the Build command rewrites them, then commit them. Resolve a conflict there by rebuilding, not by hand-merging.
+- A skill is `skills/<name>/SKILL.md` plus its entry in `packs.json` (and `manual_only` where it applies). Skill counts and host totals are derived from `packs.json` (`build.py --list-packs`); never write a literal count into `README.md`, a test or `check_budgets.py`. Its tests go in a new `hooks/tests/test_skill_<name_with_underscores>.py` (hyphens become underscores, or `unittest discover` skips the file).
 - A harness is `adapters/<id>/manifest.json` plus `quirks.md`; scripts discover it, so `scripts/` needs no edit.
 
 ## Commands (Python 3.10+, stdlib only)
 - Build: `python -B scripts/build.py --host all --pack all --write-repo-files`
 - Determinism check, only after a build (without `dist/` every host reports DRIFT): `python -B scripts/build.py --host all --pack all --check`
 - Budgets: `python -B scripts/check_budgets.py`
+- Changelog entries: `python -B scripts/changelog.py check`
 - Tests: `python -B -m unittest discover -s hooks/tests -v`
 - Before a PR: `python -B hooks/shims/cli_gate.py pre-pr`
 
 ## Invariants
-- Every new hook, script or bug fix gets a regression test under `hooks/tests/` (`test_hooks.py`, or `test_sources.py` for pack sources), shown failing before the fix.
+- Every new hook, script or bug fix gets a regression test under `hooks/tests/` (`test_hooks.py`, `test_sources.py` for pack sources, `test_skill_<name_with_underscores>.py` for one skill), shown failing before the fix.
 - Always-on text is budgeted. Prefer a hook, a check or an on-demand skill over a new always-on line, and report the bytes a change adds.
 - A change to core rules, skills, hooks or the installer names the adapters it covers and the ones it does not.

@@ -1,0 +1,1 @@
+- **Native Codex plugin:** package the selected Pawstack playbooks with a local marketplace, preserve explicit-only invocation for manual skills, and load the compiled contracts through a reviewable SessionStart hook. The hook opens each session id with the session-start line (`session_start: hook`, `TestSessionStartLine`). Codex pre-tool guards remain advisory.

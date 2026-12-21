@@ -174,7 +174,7 @@ def _run(argv: list[str] | None) -> int:
         print("# pawstack Context Bill\n")
         print(f"- **Raw canonical core (`core/contracts/*` + `core/worker.md`):** {raw_core_b:,} B (~{approx_tokens(raw_core_b):,} tok) — target <= {RAW_CORE_TARGET_B:,} B")
         print(f"- **Skills checked:** {len(all_skills)} total ({len(core_skills)} Core Pack, {len(packs_data['packs'])} packs)\n")
-        print("| Harness | Always-On (cap 10 KB) | Core (12) Passive FM (cap 4 KB) | Host-All Passive FM | Heaviest Skill Body (cap 8 KB) | Status |")
+        print(f"| Harness | Always-On (cap 10 KB) | Core ({len(core_skills)}) Passive FM (cap 4 KB) | Host-All Passive FM | Heaviest Skill Body (cap 8 KB) | Status |")
         print("|---|---:|---:|---:|---:|---|")
         for r in host_rows:
             ok_row = (
