@@ -275,13 +275,16 @@ def load_packs(root: Path) -> dict[str, Any]:
 
 def render_rules_table(root: Path) -> str | None:
     """core/rules-table.md with each core/rules.d/<slug>.md row (ID `E-<slug>`) added after the last numbered row."""
+    fragments = per_change_files(root, "core/rules.d")
     path = root / "core" / "rules-table.md"
     if not path.is_file():
+        if fragments:
+            raise ValueError("core/rules-table.md: missing base table for core/rules.d fragments")
         return None
     lines = read_utf8(path).strip().split("\n")
     numbered = [i for i, line in enumerate(lines) if RULE_ROW_RE.match(line)]
     rows: list[str] = []
-    for label, raw in per_change_files(root, "core/rules.d"):
+    for label, raw in fragments:
         slug = label.rsplit("/", 1)[1][:-3]
         try:
             row = normalize_lf(raw.decode("utf-8-sig")).strip()
@@ -320,8 +323,11 @@ def render_pack_list(root: Path) -> str:
         out += ["", f"## `{name}`", "", info.get("description", ""), ""]
         for skill in info["skills"]:
             fields, _, _ = parse_frontmatter(read_utf8(root / "skills" / skill / "SKILL.md"), f"skills/{skill}/SKILL.md")
+            if isinstance(fields.get("manual_only"), NestedMapping):
+                raise ValueError(f"skills/{skill}/SKILL.md: frontmatter 'manual_only' must be a plain value, not a nested mapping")
             desc = re.sub(r"\s+", " ", str(fields.get("description", "")).strip())
-            out.append(f"- `{skill}`{' (manual-only)' if skill in manual else ''}: {desc}")
+            is_manual = bool(fields.get("manual_only", False)) or (skill in manual)
+            out.append(f"- `{skill}`{' (manual-only)' if is_manual else ''}: {desc}")
     return "\n".join(out) + "\n"
 
 
@@ -691,7 +697,10 @@ def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills
     if manifest.get("bundle_notices"):
         for notice in ("LICENSE", "THIRD_PARTY.md"):
             out[notice] = (root / notice).read_bytes()
-        for label, raw in per_change_files(root, "third_party"):
+        credits = per_change_files(root, "third_party")
+        if not credits:
+            raise ValueError("third_party: missing or empty; expected credit files beside THIRD_PARTY.md")
+        for label, raw in credits:
             out[label] = raw
     adapter_dir = root / "adapters" / manifest["id"]
     for src_rel, dest_rel in sorted((manifest.get("bundle_assets") or {}).items()):

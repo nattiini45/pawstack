@@ -155,6 +155,13 @@ class TestPackCountsAndListing(_TempRepo):
             n = len(paw_build.resolve_pack_skills(data, "all", host))
             self.assertRegex(r.stdout, rf"{n} on [a-z, -]*\b{re.escape(host)}\b")
 
+    def test_list_packs_marks_frontmatter_only_manual_skills(self) -> None:
+        root = self.copy_repo()
+        self.add_skill(root, "fixture-fm-manual", "core", extra="manual_only: true\n", manual=False)
+        listed = _run(root / "scripts" / "build.py", "--root", str(root), "--list-packs")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("- `fixture-fm-manual` (manual-only): Load to check a fixture.", listed.stdout)
+
 
 class TestChangelogEntries(_TempRepo):
     def fixture(self, name: str = "") -> Path:
@@ -1030,6 +1037,25 @@ class TestThirdPartyCredits(_TempRepo):
                     with self.assertRaisesRegex(ValueError, "name it <slug>.md"):
                         call(root)
 
+    def test_codex_reinstall_without_third_party_fails_and_leaves_target_unchanged(self) -> None:
+        root = self.copy_repo()
+        target = self.tmp / "codex-install"
+        cmd = ["--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target)]
+        first = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before = {p.relative_to(target).as_posix(): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        self.assertTrue(any(k.startswith("third_party/") for k in before))
+        shutil.rmtree(root / "third_party")
+        second = _run(root / "scripts" / "install.py", *cmd)
+        self.assertNotEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("third_party", second.stderr + second.stdout)
+        after = {p.relative_to(target).as_posix(): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        self.assertEqual(after, before)
+        (root / "third_party").mkdir()
+        _write(root / "third_party" / ".DS_Store", "metadata\n")
+        with self.assertRaisesRegex(ValueError, "third_party"):
+            paw_build.build_host_bundle(root, "codex", "core")
+
 
 class TestRulesRows(_TempRepo):
     ROW = "| `E-fixture-rule` | Fixture rule | [`skills/pickup/SKILL.md`](../skills/pickup/SKILL.md) | skill | `core` | in-repo | none |"
@@ -1100,6 +1126,15 @@ class TestRulesRows(_TempRepo):
         root = self.copy_repo()
         shutil.rmtree(root / "core" / "rules.d", ignore_errors=True)
         self.assertEqual(paw_build.render_rules_table(root), (root / "core" / "rules-table.md").read_text(encoding="utf-8").strip())
+
+    def test_rules_d_fragments_without_base_table_fail(self) -> None:
+        root = self.copy_repo()
+        (root / "core" / "rules-table.md").unlink()
+        shutil.rmtree(root / "core" / "rules.d", ignore_errors=True)
+        self.assertIsNone(paw_build.render_rules_table(root))
+        _write(root / "core" / "rules.d" / "fixture-rule.md", self.ROW + "\n")
+        with self.assertRaisesRegex(ValueError, "core/rules-table.md"):
+            paw_build.render_rules_table(root)
 
 
 class TestSharedDocs(unittest.TestCase):
@@ -1217,6 +1252,19 @@ class TestTwoSkillPullRequestsMerge(_TempRepo):
         with self.assertRaisesRegex(ValueError, "tool/run.py"):
             _merge_sim().materialize(repo, None, dest)
         self.assertFalse((dest / "tool" / "run.py").exists())
+
+    def test_snapshot_refuses_a_tracked_symlink(self) -> None:
+        repo = self.git_fixture()
+        (repo / "third_party").mkdir()
+        _symlink(self, Path("../tracked.md"), repo / "third_party" / "example.md")
+        merge_sim = _merge_sim()
+        merge_sim.git(repo, "add", "third_party/example.md")
+        merge_sim.git(repo, "commit", "-q", "-m", "tracked symlink")
+        dest = self.tmp / "snap"
+        dest.mkdir()
+        with self.assertRaisesRegex(ValueError, "third_party/example.md"):
+            merge_sim.materialize(repo, None, dest)
+        self.assertFalse((dest / "third_party" / "example.md").exists())
 
     def test_relative_keep_directory_works(self) -> None:
         r = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "merge_sim.py"), "--root", str(ROOT), "--gates", "none", "--keep", "kept"],

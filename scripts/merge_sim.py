@@ -98,11 +98,13 @@ def materialize(root: Path, base: str | None, dest: Path) -> None:
     else:
         skip = {".git", "dist", "__pycache__"}
         listed = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*"))
-                  if p.is_file() and not skip & set(p.relative_to(root).parts) and p.suffix != ".pyc"]
+                  if (p.is_file() or p.is_symlink()) and not skip & set(p.relative_to(root).parts) and p.suffix != ".pyc"]
     inside = root.resolve()
     for rel in filter(None, listed):
         src = root / rel
-        if src.is_symlink() or not src.exists():
+        if src.is_symlink():
+            raise ValueError(f"{rel}: tracked symlink is refused")
+        if not src.exists():
             continue
         if not src.resolve().is_relative_to(inside):
             raise ValueError(f"{rel}: resolves outside the checkout through a linked directory")
