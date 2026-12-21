@@ -864,6 +864,18 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         self.assertIn("asks for engine 5.8", v["fails"][0])
         r = _run_py(self.GATE, ["pin", "--engine", str(self.tmp / "nowhere"), "--expect", "5.9.0"])
         self.assertEqual((r.returncode, "cannot read the engine version" in r.stderr), (2, True), r.stderr)
+        for bad_json in ("[]", "123", '"text"'):
+            bad_proj = self.tmp / "BadProj.uproject"
+            bad_proj.write_text(bad_json, encoding="utf-8")
+            rp = _run_py(self.GATE, ["pin", "--engine", self.engine(), "--expect", "5.9.0", "--project", str(bad_proj)])
+            self.assertEqual(rp.returncode, 2, (bad_json, rp.stdout + rp.stderr))
+            self.assertNotIn("Traceback", rp.stderr)
+        bad_eng = self.tmp / "BadUE"
+        (bad_eng / "Engine" / "Build").mkdir(parents=True, exist_ok=True)
+        (bad_eng / "Engine" / "Build" / "Build.version").write_text("[]", encoding="utf-8")
+        re_bad = _run_py(self.GATE, ["pin", "--engine", str(bad_eng), "--expect", "5.9.0"])
+        self.assertEqual(re_bad.returncode, 2, re_bad.stdout + re_bad.stderr)
+        self.assertNotIn("Traceback", re_bad.stderr)
 
     def test_material_compile_failure_with_exit_0_and_a_marker_still_fails(self) -> None:
         code, v = self.gate("run", "--timeout", "10", "--marker", "Screenshot taken with size: 1280 x 720", "--",
@@ -889,6 +901,18 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         out.unlink()
         code, v = self.gate("run", "--timeout", "10", "--result-file", str(out), "--", *self.ue("LogInit: done\n", 0))
         self.assertIn("missing or empty", v["fails"][0])
+        res_dir = self.tmp / "result_dir"
+        res_dir.mkdir()
+        ran_flag = self.tmp / "should_not_run.txt"
+        r_dir = _run_py(self.GATE, ["run", "--timeout", "10", "--result-file", str(res_dir), "--",
+                                    sys.executable, "-c", f"from pathlib import Path; Path({str(ran_flag)!r}).write_text('ran')"])
+        self.assertEqual(r_dir.returncode, 2, r_dir.stdout + r_dir.stderr)
+        self.assertFalse(ran_flag.exists(), "existing non-regular --result-file must be refused before launch")
+        created_dir = self.tmp / "created_dir"
+        code, v = self.gate("run", "--timeout", "10", "--result-file", str(created_dir), "--",
+                            sys.executable, "-c", f"from pathlib import Path; Path({str(created_dir)!r}).mkdir()")
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("regular" in f for f in v["fails"]), v)
 
     def test_empty_and_failed_automation_runs_fail(self) -> None:
         code, v = self.gate("run", "--timeout", "10", "--min-tests", "1", "--", *self.ue(self.EMPTY_TESTS_LOG, 0))
@@ -1003,6 +1027,22 @@ class TestUnrealHeadlessGate(unittest.TestCase):
                             *self.ue("SCRATCH_JOB_OK\n", 0, append=(str(project_log), "LogInit: fresh run line\n")))
         self.assertEqual(code, 0, v)
         self.assertEqual(v["material_failures"], [], "the old material error from the previous run is not re-read")
+        # F9: a longer in-place rewrite with an early error before old_len must scan the full replacement.
+        rewriter = self.tmp / "rewrite_log.py"
+        rewriter.write_text(
+            "import pathlib, sys\n"
+            "p = pathlib.Path(sys.argv[1])\n"
+            "with p.open('r+b') as fh:\n"
+            "    fh.seek(0)\n"
+            "    fh.write(b'LogMaterial: Warning: Failed to compile Material for platform PCD3D_SM5.\\n' + b'LogInit: ok\\n' * 40)\n"
+            "    fh.truncate()\n"
+            "print('SCRATCH_JOB_OK', flush=True)\n",
+            encoding="utf-8",
+        )
+        code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--read-log", str(project_log), "--",
+                            sys.executable, "-B", str(rewriter), str(project_log))
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("Failed to compile Material" in f for f in v["fails"]), v)
 
     def test_log_path_must_not_alias_an_evidence_path(self) -> None:
         shared = self.tmp / "shared.log"
@@ -1024,14 +1064,15 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             self.assertIn("aliases", r.stderr)
 
     def test_timeout_bounds_draining_when_a_detached_child_holds_stdout(self) -> None:
+        if os.name != "posix":
+            self.skipTest("detached-session partial drain fixture is POSIX only")
         pids = self.tmp / "pids"
         pids.mkdir()
         script = self.tmp / "spawner.py"
         script.write_text(
             "import subprocess, sys\n"
-            "kw = {'start_new_session': True} if sys.platform != 'win32' else {}\n"
             "subprocess.Popen([sys.executable, '-c', 'import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)', sys.argv[1]],\n"
-            "                 stdout=sys.stdout, stderr=subprocess.STDOUT, **kw)\n"
+            "                 stdout=sys.stdout, stderr=subprocess.STDOUT, start_new_session=True)\n"
             "print('PARTIAL_UE_LINE', flush=True)\n"
             "import time; time.sleep(60)\n",
             encoding="utf-8",
@@ -1052,11 +1093,82 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             for pidfile in sorted(pids.glob("*.pid")):
                 pid = int(pidfile.read_text(encoding="utf-8") or 0)
                 if pid:
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, 9)
+
+    def test_successful_wrapper_with_incomplete_output_fails_and_cleans_up(self) -> None:
+        pids = self.tmp / "wrap-pids"
+        pids.mkdir()
+        script = self.tmp / "wrapper_exit0.py"
+        script.write_text(
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-c', 'import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)', sys.argv[1]],\n"
+            "                 stdout=sys.stdout, stderr=subprocess.STDOUT)\n"
+            "print('SCRATCH_JOB_OK', flush=True)\n",
+            encoding="utf-8",
+        )
+        try:
+            r = _run_py(self.GATE, ["run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--",
+                                    sys.executable, "-B", str(script), str(pids / "child.pid")], cwd=str(self.tmp))
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            v = json.loads(r.stdout)
+            self.assertFalse(v["output_complete"], v)
+            self.assertTrue(any("incomplete" in f or "closed its output" in f for f in v["fails"]), v)
+        finally:
+            for pidfile in sorted(pids.glob("*.pid")):
+                pid = int(pidfile.read_text(encoding="utf-8") or 0)
+                if pid:
                     if os.name == "posix":
                         with contextlib.suppress(OSError):
                             os.kill(pid, 9)
                     else:
                         subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+
+    def test_windows_process_tree_timeout_reaches_eof_after_cleanup(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("unreal_gate_win_test", self.GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        r_fd, w_fd = os.pipe()
+        os.write(w_fd, b"PARTIAL_UE_LINE\n")
+
+        class FakeProc:
+            pid = 8001
+            _handle = 555
+            stdout = os.fdopen(r_fd, "rb")
+
+            def wait(proc_self, timeout=None):
+                if timeout == 1.0:
+                    raise subprocess.TimeoutExpired(["UnrealEditor"], timeout)
+                return 1
+
+            def kill(proc_self):
+                pass
+
+        kills = []
+
+        def fake_kill(proc, job=None):
+            kills.append((proc.pid, job))
+            with contextlib.suppress(OSError):
+                os.close(w_fd)
+
+        try:
+            with (mock.patch.object(mod, "WINDOWS", True),
+                  mock.patch.object(mod, "DRAIN_TIMEOUT", 0.5),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=FakeProc()),
+                  mock.patch.object(mod, "_win_attach_job", return_value=7777),
+                  mock.patch.object(mod, "_win_resume"),
+                  mock.patch.object(mod, "_win_close_job"),
+                  mock.patch.object(mod, "_kill_tree", side_effect=fake_kill)):
+                code, out, complete = mod.run_bounded(["UnrealEditor"], 1.0)
+            self.assertIsNone(code)
+            self.assertIn("PARTIAL_UE_LINE", out)
+            self.assertTrue(complete, "Windows process tree cleanup should close the pipe and reach EOF")
+            self.assertEqual(kills, [(8001, 7777)])
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(w_fd)
 
     def test_earlier_nonzero_uat_and_test_exit_records_are_not_hidden(self) -> None:
         for log, says in (
@@ -1098,6 +1210,28 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         self.assertEqual(code, 1, v)
         self.assertIsNone(v["tests_performed"])
         self.assertTrue(any("no completion evidence" in f for f in v["fails"]), v)
+        # F13: skipped / not-run tests must not count as executed.
+        skipped_only = (
+            "Found 2 automation tests based on 'Game.*'\n"
+            "LogAutomationController: Display: Test Completed. Result={Skipped} Name={A} Path={Game.A}\n"
+            "LogAutomationController: Display: Test Completed. Result={NotRun} Name={B} Path={Game.B}\n"
+            "**** TEST COMPLETE. EXIT CODE: 0 ****\n"
+        )
+        code, v = self.gate("run", "--timeout", "10", "--min-tests", "1", "--", *self.ue(skipped_only, 0))
+        self.assertEqual((code, v["tests_performed"]), (1, 0), v)
+        mixed_skip = (
+            "Found 5 automation tests based on 'Game.*'\n"
+            "LogAutomationController: Display: Test Completed. Result={Success} Name={A} Path={Game.A}\n"
+            "LogAutomationController: Display: Test Completed. Result={Success} Name={B} Path={Game.B}\n"
+            "LogAutomationController: Display: Test Completed. Result={Skipped} Name={C} Path={Game.C}\n"
+            "LogAutomationController: Display: Test Completed. Result={NotRun} Name={D} Path={Game.D}\n"
+            "LogAutomationController: Display: Test Completed. Result={Skipped} Name={E} Path={Game.E}\n"
+            "**** TEST COMPLETE. EXIT CODE: 0 ****\n"
+        )
+        code, v = self.gate("run", "--timeout", "10", "--min-tests", "3", "--", *self.ue(mixed_skip, 0))
+        self.assertEqual((code, v["tests_performed"]), (1, 2), v)
+        code, v = self.gate("run", "--timeout", "10", "--min-tests", "2", "--", *self.ue(mixed_skip, 0))
+        self.assertEqual((code, v["tests_performed"]), (0, 2), v)
 
     def test_non_positive_min_tests_is_bad_input(self) -> None:
         for value in ("0", "-3"):
@@ -1123,12 +1257,67 @@ class TestUnrealHeadlessGate(unittest.TestCase):
                 p.kill()
                 p.wait()
 
+    def test_busy_handles_spaces_quoted_assignments_and_relative_paths(self) -> None:
+        import importlib.util
+
+        spaced_dir = self.tmp / "My Games"
+        spaced_dir.mkdir()
+        spaced_proj = spaced_dir / "Game.uproject"
+        spaced_proj.write_text(json.dumps({"FileVersion": 3, "EngineAssociation": "5.9"}), encoding="utf-8")
+        other_dir = self.tmp / "Other Games"
+        other_dir.mkdir()
+        other_proj = other_dir / "Game.uproject"
+        other_proj.write_text("{}", encoding="utf-8")
+
+        p_spaced = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "UnrealEditor", str(spaced_proj)])
+        p_rel_same = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", "UnrealEditor", "My Games/Game.uproject"],
+            cwd=str(self.tmp),
+        )
+        p_rel_other = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", "UnrealEditor", "Other Games/Game.uproject"],
+            cwd=str(self.tmp),
+        )
+        try:
+            time.sleep(0.3)
+            code, v = self.gate("busy", "--project", str(spaced_proj))
+            self.assertEqual(code, 1, v)
+            found_pids = sorted(e["pid"] for e in v["editors"])
+            self.assertIn(p_spaced.pid, found_pids, v)
+            self.assertIn(p_rel_same.pid, found_pids, v)
+            if os.name == "posix" and Path("/proc").is_dir():
+                self.assertNotIn(p_rel_other.pid, found_pids, v)
+        finally:
+            for p in (p_spaced, p_rel_same, p_rel_other):
+                p.kill()
+                p.wait()
+
+        spec = importlib.util.spec_from_file_location("unreal_gate_busy_test", self.GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # Flattened ps output without quotes (spaces in path) and Windows quoted assignments
+        self.assertTrue(mod.opens_project(f"UnrealEditor {spaced_proj} -log", spaced_proj))
+        self.assertTrue(mod.opens_project(f'UnrealEditor -project="{spaced_proj}" -log', spaced_proj))
+        self.assertTrue(mod.opens_project(f'UnrealEditor "{spaced_proj}" -log', spaced_proj))
+        self.assertFalse(mod.opens_project(f'UnrealEditor -project="{other_proj}" -log', spaced_proj))
+        # Relative path with unknown cwd -> conservatively busy
+        self.assertTrue(mod.opens_project("UnrealEditor Sub/Game.uproject -log", spaced_proj))
+        # Relative path with known cwd resolving to target vs other existing project
+        self.assertTrue(mod.opens_project("UnrealEditor My Games/Game.uproject", spaced_proj,
+                                          argv=["UnrealEditor", "My Games/Game.uproject"], cwd=str(self.tmp)))
+        self.assertFalse(mod.opens_project("UnrealEditor Other Games/Game.uproject", spaced_proj,
+                                           argv=["UnrealEditor", "Other Games/Game.uproject"], cwd=str(self.tmp)))
+
     def test_malformed_allow_error_pattern_is_bad_input(self) -> None:
-        for pattern in ("[", "a{999999999999999999}"):
+        for pattern in ("[", "a{999999999999999999}", "", "   "):
             r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "SCRATCH_JOB_OK", "--allow-error", pattern, "--",
                                     *self.ue("SCRATCH_JOB_OK\n", 0)])
             self.assertEqual(r.returncode, 2, (pattern, r.stdout + r.stderr))
             self.assertIn("--allow-error", r.stderr)
+        for bad_t in ("inf", "nan", "-inf", "0", "-1"):
+            r = _run_py(self.GATE, ["run", "--timeout", bad_t, "--marker", "SCRATCH_JOB_OK", "--", *self.ue("SCRATCH_JOB_OK\n", 0)])
+            self.assertEqual(r.returncode, 2, (bad_t, r.stdout + r.stderr))
+            self.assertIn("--timeout", r.stderr)
 
     def test_reference_labels_its_facts_and_skill_points_to_it(self) -> None:
         body = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
