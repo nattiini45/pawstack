@@ -7973,6 +7973,30 @@ class TestMediaQaWebCapture(unittest.TestCase):
             seen.append(page.evaluate("() => window.__anim.currentTime"))
         self.assertEqual([round(t, 3) for t in seen], [250, 350, 450])
 
+    def test_a_manifest_link_to_the_clip_survives_an_interrupted_publication(self) -> None:
+        wc = self.load()
+        out = self.tmp / "o.mp4"
+        out.write_bytes(b"good clip")
+        (self.tmp / "o.json").symlink_to("o.mp4")
+        tmp = wc.partial_path(out)
+        tmp.write_bytes(b"new clip")
+        real = os.replace
+        fired: list[str] = []
+
+        def interrupt_manifest_placement(src, dst):
+            real(src, dst)
+            if not fired and Path(src).name.startswith("o.json.partial-"):
+                fired.append(str(src))
+                raise KeyboardInterrupt
+
+        with mock.patch.object(wc.os, "replace", side_effect=interrupt_manifest_placement), self.assertRaises(KeyboardInterrupt):
+            wc.publish(tmp, out, {"verdict": "pass"}, passed=True)
+        self.assertEqual(len(fired), 1)
+        self.assertTrue((self.tmp / "o.json").is_symlink())
+        self.assertEqual(os.readlink(self.tmp / "o.json"), "o.mp4")
+        self.assertEqual(out.read_bytes(), b"good clip")
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["o.json", "o.mp4"])
+
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
         self.assertIn("window.top !== window", clock.split("window.__captureClock = true")[0])

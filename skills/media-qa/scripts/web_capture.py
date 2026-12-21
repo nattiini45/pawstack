@@ -928,7 +928,7 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
         reserved.append(staged)
         staged.write_text(json.dumps({**manifest, "clip": final.name}, indent=2) + "\n", encoding="utf-8")
         for target in (final, side):
-            if target.exists():
+            if os.path.lexists(target):
                 backup = reserve(target.parent, target.name + ".prev-")
                 reserved.append(backup)
                 kept.append((backup, target))
@@ -941,7 +941,7 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
         for target in placed:
             target.unlink(missing_ok=True)
         for backup, target in kept:
-            if not target.exists():
+            if not os.path.lexists(target):
                 os.replace(backup, target)
         for path in reserved:
             if path not in placed:
