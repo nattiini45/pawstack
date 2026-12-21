@@ -7628,9 +7628,11 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertAlmostEqual(page.evaluate("() => window.__seeked.getAnimations()[0].currentTime"), 2000, delta=50)
         page.evaluate("() => window.__arm()")
         start = page.evaluate("() => window.__css().currentTime")
+        seen = []
         for n in range(3):
             page.evaluate(self.STEP, [100])
-        self.assertAlmostEqual(page.evaluate("() => window.__css().currentTime"), start + 300, delta=0.5)
+            seen.append(page.evaluate("() => window.__css().currentTime") - start)
+        self.assertEqual([round(t, 3) for t in seen], [0, 100, 200])
 
     def test_a_microtask_from_one_animation_frame_can_cancel_the_next(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
@@ -7953,6 +7955,23 @@ class TestMediaQaWebCapture(unittest.TestCase):
                     wc.publish(tmp, self.tmp / "o.mp4", {"verdict": "pass"}, passed=name != "o.failed.mp4")
                 self.assertTrue(link.is_symlink())
                 self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), [name])
+
+    def test_an_animation_resumed_between_steps_starts_on_the_next_frame_even_after_a_native_frame(self) -> None:
+        import time
+
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><div id=box style='width:10px;height:10px'></div><script>"
+                                     "window.__anim = document.getElementById('box').animate([{ transform: 'none' }, { transform: 'translateX(100px)' }],"
+                                     " { duration: 1000, iterations: Infinity }); window.__anim.currentTime = 250; window.__anim.pause();</script>")
+        page.evaluate("() => window.__arm()")
+        for n in range(2):
+            page.evaluate(self.STEP, [wc.step_ms(n, 10)])
+        page.evaluate("() => window.__anim.play()")
+        time.sleep(0.2)
+        seen = []
+        for n in range(2, 5):
+            page.evaluate(self.STEP, [wc.step_ms(n, 10)])
+            seen.append(page.evaluate("() => window.__anim.currentTime"))
+        self.assertEqual([round(t, 3) for t in seen], [250, 350, 450])
 
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK

@@ -129,7 +129,7 @@ CLOCK = r"""
     return true;
   };
   const watchAnimations = () => {
-    if (document.getAnimations) for (const a of document.getAnimations()) own(a);
+    if (document.getAnimations) for (const a of document.getAnimations()) if (!owned.has(a) && own(a)) a.__fresh = true;
     nativeFrame(watchAnimations);
   };
   nativeFrame(watchAnimations);
@@ -137,6 +137,7 @@ CLOCK = r"""
     for (const a of document.getAnimations()) {
       if (!(a.timeline instanceof DocumentTimeline)) { release(a); continue; }
       if (!own(a)) continue;
+      if (a.__fresh) { a.__fresh = false; if (!a.__held) rebase(a, a.__local); }
       if (a.playState === 'paused') { a.__held = true; continue; }
       if (a.playState === 'idle') continue;
       if (a.__held) { a.__held = false; rebase(a, animTime.get.call(a) ?? 0); }
