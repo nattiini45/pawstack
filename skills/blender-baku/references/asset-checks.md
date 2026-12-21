@@ -72,12 +72,12 @@ An exporter or importer that is not available is exit 2, not a pass. `--out` mus
 
 ## Bounds fit for a generated replacement
 
-A remeshed or generated mesh that stands in for an existing one is a different mesh of the same surface, so faces cannot be matched. Measure it by surface distance in the source mesh's local units: one uniform scale and offset taken from the axis-aligned bounding boxes, never a rotation. Sample evenly both ways (result vertices against the source surface, source vertices against the placed result), up to 20,000 vertices per side and only vertices that faces use. Distances are fractions of the source's bounding-box diagonal:
+A remeshed or generated mesh that stands in for an existing one is a different mesh of the same surface, so faces cannot be matched. Measure it by surface distance in the source mesh's local units: one uniform scale and offset taken from the axis-aligned bounding boxes, never a rotation. Sample evenly both ways (result surface against the source, source surface against the placed result), up to 20,000 points per side. Sample face interiors, not vertices alone: a hole has no vertex to sample, so vertex-only distance passes it. Distances are fractions of the source's bounding-box diagonal:
 
-- at most 5% of either side's sampled vertices may lie farther than 2%;
+- at most 5% of either side's sampled points may lie farther than 2%;
 - none may lie farther than 10%.
 
-A part inside a closed source volume passes too (its vertices behind the nearest source face): that covers copied parts closed with hidden contact or cap faces. A result outside either bound is not a replacement for that mesh: fix it, or get the owner's call before using it.
+A part inside a closed source volume passes too (its points behind the nearest source face): that covers copied parts closed with hidden contact or cap faces. A result outside either bound is not a replacement for that mesh: fix it, or get the owner's call before using it.
 
 ## Measure the reference first
 

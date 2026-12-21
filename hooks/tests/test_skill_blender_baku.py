@@ -17,7 +17,7 @@ class TestBlenderBakuBoundsFit(unittest.TestCase):
     def test_blender_baku_carries_the_bounds_fit_numbers_and_measures_the_reference_first(self) -> None:
         text = self.ref("references/asset-checks.md")
         for fact in ("5%", "2%", "10%", "both ways", "uniform scale and offset", "never a rotation",
-                     "bounding-box diagonal", "20,000"):
+                     "bounding-box diagonal", "20,000", "face interiors, not vertices alone"):
             self.assertIn(fact, text, fact)
         self.assertIn("proportions only", text)
         body = self.body()

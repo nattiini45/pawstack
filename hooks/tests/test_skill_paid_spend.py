@@ -1,4 +1,4 @@
-"""paid-spend leaves a provenance sidecar beside each generated asset."""
+"""paid-spend keeps a provenance sidecar per generated asset, out of public asset folders."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,6 +17,9 @@ class TestPaidSpendProvenance(unittest.TestCase):
         line = text.split("provenance sidecar", 1)[1].split("\n", 1)[0]
         for field in ("job id", "model", "prompt", "cost"):
             self.assertIn(field, line, field)
+        for fact in ("private store", "outside served and packaged folders", "asset path or hash",
+                     "never in a public or shipped asset folder"):
+            self.assertIn(fact, line, fact)
 
     def test_credit_file_names_its_pin(self) -> None:
         text = (ROOT / "third_party" / "scenario-godot-plugin.md").read_text(encoding="utf-8")
