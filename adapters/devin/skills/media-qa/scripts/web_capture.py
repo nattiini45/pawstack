@@ -89,13 +89,21 @@ CLOCK = r"""
       this.__rate = r;
     },
   });
+  const animTimeline = Object.getOwnPropertyDescriptor(AP, 'timeline');
+  if (animTimeline && animTimeline.set) {
+    Object.defineProperty(AP, 'timeline', {
+      configurable: true,
+      get() { return animTimeline.get.call(this); },
+      set(tl) { release(this); animTimeline.set.call(this, tl); },
+    });
+  }
   AP.updatePlaybackRate = function (r) { if (owned.has(this)) this.playbackRate = r; else nativeAnim.updatePlaybackRate.call(this, r); };
   for (const name of ['play', 'finish', 'reverse']) {
     AP[name] = function () { release(this); return nativeAnim[name].call(this); };
   }
   const stepAnimations = () => {
     for (const a of document.getAnimations()) {
-      if (a.timeline !== document.timeline) continue;
+      if (a.timeline !== document.timeline) { release(a); continue; }
       if (!owned.has(a)) {
         if (a.playState === 'finished' || a.playState === 'idle') continue;
         a.__rate = animRate.get.call(a);
@@ -238,12 +246,18 @@ CLOCK = r"""
   };
 
   window.__arm = () => { rec0 = vt; };
-  window.__step = async (dtMs, y) => {
+  let advanced = [];
+  window.__advance = async dtMs => {
     if (dtMs > 0) frameS = dtMs / 1000;
-    const stalls = await sync();
+    advanced = await sync();
     vt += dtMs;
     adopt();
     stepAnimations();
+  };
+  window.__step = async (dtMs, y) => { await window.__advance(dtMs); return window.__finish(y); };
+  window.__finish = async y => {
+    const stalls = advanced;
+    advanced = [];
     if (y !== null) {
       const before = window.scrollY;
       window.scrollTo({ top: y, left: 0, behavior: 'instant' });
@@ -437,7 +451,7 @@ def probe(path: Path) -> dict:
     need_tool("ffprobe")
     cmd = ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
            "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt,time_base:format=format_name,duration"
-           ":format_tags=major_brand,compatible_brands:frame=best_effort_timestamp",
+           ":format_tags=major_brand,compatible_brands:frame=pts",
            "-of", "json", str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -467,7 +481,7 @@ def probe(path: Path) -> dict:
         "frames": int(s.get("nb_read_frames") or 0),
         "duration": float(fmt.get("duration") or 0),
         "time_base": frac(s.get("time_base")),
-        "ticks": [f.get("best_effort_timestamp") for f in data.get("frames") or []],
+        "ticks": [f.get("pts") for f in data.get("frames") or []],
     }
 
 
@@ -637,9 +651,14 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
     return final
 
 
-def step_page(page, dt: float, y: float | None, frame, stalls: list[dict]) -> float:
-    """Advance the page clock once; every failed video seek is kept with the frame (or phase) it happened in."""
-    stepped = page.evaluate("([dt, y]) => window.__step(dt, y)", [dt, y])
+def step_page(page, dt: float, y: float | None, frame, stalls: list[dict], pointer: tuple[float, float] | None = None) -> float:
+    """Advance the page clock once; every failed video seek is kept with the frame (or phase) it happened in.
+
+    The pointer moves after the clock advances, so its handlers see this frame's time."""
+    page.evaluate("([dt]) => window.__advance(dt)", [dt])
+    if pointer:
+        page.mouse.move(*pointer)
+    stepped = page.evaluate("([y]) => window.__finish(y)", [y])
     stalls += [{**s, "frame": frame} for s in stepped["stalls"]]
     return stepped["t"]
 
@@ -718,10 +737,7 @@ def record(args: argparse.Namespace) -> int:
                 for n in range(total):
                     t = n / float(rate)
                     tick = time.monotonic()
-                    pt = pointer_at(args.pointer, t, w, h)
-                    if pt:
-                        page.mouse.move(*pt)
-                    at = step_page(page, step_ms(n, rate), scroll_at(keys, t), n, stalls)
+                    at = step_page(page, step_ms(n, rate), scroll_at(keys, t), n, stalls, pointer_at(args.pointer, t, w, h))
                     if abs(at - t) > 1e-6 and len(drift) < 3:
                         drift.append(f"frame {n} rendered at {at:.6f} s, expected {t:.6f} s")
                     png = page.screenshot(type="png", timeout=60000)

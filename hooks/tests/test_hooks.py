@@ -6425,7 +6425,8 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(wc.step_page(Page(), 100.0, None, "pre-roll", stalls), 0.25)
         wc.step_page(Page(), 100.0, 12.0, 3, stalls)
         self.assertEqual([(s["frame"], s["why"]) for s in stalls], [("pre-roll", "timeout"), (3, "timeout")])
-        self.assertEqual(self.SCRIPT.read_text(encoding="utf-8").count("window.__step("), 1)
+        source = self.SCRIPT.read_text(encoding="utf-8")
+        self.assertEqual((source.count("window.__advance(dt)\""), source.count("window.__finish(y)\"")), (1, 1))
 
     def test_encoder_args_pin_rate_codec_and_bt709(self) -> None:
         wc = self.load()
@@ -6534,6 +6535,27 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertIn("frame 2 repeats the timestamp of frame 1", dup or "")
         ntsc = [round(i * Fraction(1001, 30000) * 15360) for i in range(300)]
         self.assertIsNone(wc.spacing_failure({"time_base": Fraction(1, 15360), "ticks": ntsc}, Fraction(30000, 1001)))
+
+    def test_spacing_reads_presentation_timestamps_not_repaired_ones(self) -> None:
+        from fractions import Fraction
+
+        wc = self.load()
+        clip = self.tmp / "dup.mp4"
+        clip.write_bytes(b"stand-in")
+        probed = {"streams": [{"codec_name": "h264", "avg_frame_rate": "30/1", "r_frame_rate": "30/1", "nb_read_frames": "3",
+                               "width": 160, "height": 90, "pix_fmt": "yuv420p", "time_base": "1/30000"}],
+                  "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "0.1", "tags": {"major_brand": "isom"}},
+                  "frames": [{"pts": 0, "best_effort_timestamp": 0}, {"pts": 1000, "best_effort_timestamp": 1000},
+                             {"pts": 1000, "best_effort_timestamp": 2000}]}
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps(probed), stderr="")
+        with mock.patch.object(wc.subprocess, "run", return_value=done):
+            p = wc.probe(clip)
+        self.assertIn("frame 2 repeats the timestamp of frame 1", wc.spacing_failure(p, Fraction(30)) or "")
+        probed["frames"][2] = {"best_effort_timestamp": 2000}
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps(probed), stderr="")
+        with mock.patch.object(wc.subprocess, "run", return_value=done):
+            p = wc.probe(clip)
+        self.assertIn("frame 2 has no timestamp", wc.spacing_failure(p, Fraction(30)) or "")
 
     def test_compare_stacks_labelled_clips_and_refuses_identical_or_unfair_pairs(self) -> None:
         self.need_ffmpeg(drawtext=True)
@@ -6998,6 +7020,29 @@ class TestMediaQaWebCapture(unittest.TestCase):
             widths.append(round(float(r[:-2])))
         max_y = page.evaluate("() => document.documentElement.scrollHeight - innerHeight")
         self.assertEqual(widths, [100, round(100 + 200 * 1100 / max_y), round(100 + 200 * 2200 / max_y)])
+
+    def test_pointer_events_see_the_advanced_clock(self) -> None:
+        wc, page = self.browser_page("<body style='margin:0;height:400px'><video id=v src='v.mp4' muted></video><script>"
+                                     "window.__moves = []; addEventListener('pointermove', () => window.__moves.push(performance.now()));</script>")
+        page.evaluate("() => window.__arm()")
+        stalls = []
+        before = page.evaluate("() => performance.now()")
+        wc.step_page(page, 100, None, 0, stalls, pointer=(20, 20))
+        after = page.evaluate("() => performance.now()")
+        self.assertEqual(after - before, 100)
+        self.assertEqual(page.evaluate("window.__moves"), [after])
+
+    def test_an_animation_moved_to_a_scroll_timeline_is_released(self) -> None:
+        wc, page = self.browser_page("<style>body{margin:0;height:3000px}</style>" + self.ANIM_PAGE + "<script>"
+                                     "window.__once = document.getElementById('box').animate([{ opacity: 1 }, { opacity: 0 }], { duration: 1000 });</script>")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [100])
+        page.evaluate("() => { window.__once.timeline = new ScrollTimeline({ source: document.documentElement }); }")
+        page.evaluate("([dt, y]) => window.__step(dt, y)", [100, 1000])
+        state = page.evaluate("() => [window.__once.playbackRate, window.__once.playState,"
+                              " Math.round(window.__once.effect.getComputedTiming().progress * 1000)]")
+        max_y = page.evaluate("() => document.documentElement.scrollHeight - innerHeight")
+        self.assertEqual(state, [1, "running", round(1000 * 1000 / max_y)])
 
     def test_a_scroll_with_no_native_frame_is_a_stall(self) -> None:
         wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video>",
