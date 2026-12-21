@@ -6911,7 +6911,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
         started = _time.monotonic()
         stalls = page.evaluate(self.STEP, [0])["stalls"]
         elapsed = _time.monotonic() - started
-        self.assertEqual(len(stalls), 1, stalls)
+        self.assertEqual([(s["src"].rsplit("/", 1)[-1], s["why"]) for s in stalls], [("v.mp4", "timeout")], stalls)
         self.assertLess(elapsed, 5.8)
 
     def test_a_landing_after_the_deadline_is_a_stall(self) -> None:
