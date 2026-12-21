@@ -81,7 +81,7 @@ python3 scripts/embedded_files.py extract references/gate-*.md --out <scratch>
 
 ## gate/run.mjs
 
-<!-- embedded-file: gate/run.mjs sha256=7c6954b3c56c3af0a69311aca7f610f383bcd684767a6430748a4026ddf23ca8 -->
+<!-- embedded-file: gate/run.mjs sha256=8a592a9ad1b4320cb63e49b9fa16e889f782d10f616705de0639e8baa6adbff6 -->
 ````js
 #!/usr/bin/env node
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-runner.md.
@@ -161,7 +161,13 @@ const designPath = findDesign();
 const ignores = [], bans = [], banText = [], verbs = [], freq = [];
 let urlStates = (flag('--states', '') || '').split(/[\s,]+/).filter(Boolean);
 if (designPath) {
-  const block = readFileSync(designPath, 'utf8').replace(/\r\n?/g, '\n').match(/```gate\n([\s\S]*?)```/);
+  let rawDesign;
+  try { rawDesign = readFileSync(designPath, 'utf8'); }
+  catch (e) {
+    console.log(`cannot read --design file ${designPath}: ${e.code || e.message}`);
+    process.exit(2);
+  }
+  const block = rawDesign.replace(/\r\n?/g, '\n').match(/```gate\n([\s\S]*?)```/);
   for (const line of block ? block[1].split('\n') : []) {
     const [k, ...rest] = line.replace(/(^|\s)#(\s.*)?$/, '').trim().split(/:\s*/);
     const v = rest.join(':').trim();
@@ -292,7 +298,7 @@ process.exit(errors.length ? 1 : 0);
 
 ## gate/probe.mjs
 
-<!-- embedded-file: gate/probe.mjs sha256=6e5798cf0ab468c47945671c9cfcbba5d84d883a336f47b30b67e8be5d711cfb -->
+<!-- embedded-file: gate/probe.mjs sha256=9ad5c84daa6b25cc30206f16f2f4aa55e6aa2cdcde8ddf5bf88897777717b664 -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-runner.md.
 // Installed in every page before its own scripts run (context.addInitScript).
@@ -308,7 +314,7 @@ export function probe(scopes = []) {
   const cs = (el) => getComputedStyle(el);
   const CONTROLS = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [tabindex]:not([tabindex="-1"])';
   const PRESS = 'button, [role="button"], .btn, input[type="submit"], input[type="button"]';
-  const TRIGGERS = '[popovertarget], [commandfor], [aria-expanded], [aria-haspopup], summary, [role="tab"], [data-gate-click]';
+  const NON_ROLE_TRIGGERS = '[popovertarget], [commandfor], [aria-expanded], [aria-haspopup], summary, [data-gate-click]';
   const STABLE = 'h1, h2, nav a, header a, header button, [role="toolbar"] > *, [data-stable]';
   const BUSY = '.skeleton, .spinner, [aria-busy="true"], [role="progressbar"]';
   const ownText = (el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
@@ -318,6 +324,7 @@ export function probe(scopes = []) {
     'option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton ' +
     'status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem').split(' '));
   const roleOf = (e) => (e.getAttribute('role') || '').trim().toLowerCase().split(/\s+/).find((r) => ARIA.has(r)) || '';
+  const triggerEls = () => G.list(`${NON_ROLE_TRIGGERS}, [role]`).filter((e) => roleOf(e) === 'tab' || e.matches(NON_ROLE_TRIGGERS));
 
   const G = (window.__gate = {
     clicks,
@@ -404,15 +411,16 @@ export function probe(scopes = []) {
     open() {
       return [...document.querySelectorAll(':popover-open:not([popover="manual"]), dialog[open], [role="dialog"], [role="menu"], [role="listbox"]')].filter(G.visible);
     },
-    triggers() { return G.list(TRIGGERS).map((e) => ({ sel: G.sel(e), in: G.within(e) })); },
+    triggers() { return triggerEls().map((e) => ({ sel: G.sel(e), in: G.within(e) })); },
     arm(i) {
-      const el = G.list(TRIGGERS)[i];
+      const el = triggerEls()[i];
       if (!el) return null;
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
       if (!el.contains(document.elementFromPoint(x, y))) return null;
       G.trig = el;
       G.trigBox = G.box(el);
+      G.trigIn = G.within(el);
       G.openBefore = G.open().length;
       G.trigSelected = roleOf(el) === 'tab' && el.getAttribute('aria-selected') === 'true';
       G.armDoc = `${performance.timeOrigin}:${++G.armSeq}`;
@@ -430,14 +438,14 @@ export function probe(scopes = []) {
         if (!/^(display|overlay)$/.test(a.transitionProperty || '')) end = Math.max(end, a.effect.getComputedTiming().endTime);
         if (a.effect.target && !G.trig.contains(a.effect.target)) others++;
       }
-      const now = G.open().length, b = G.box(G.trig);
+      const now = G.open().length, connected = G.trig.isConnected, b = connected ? G.box(G.trig) : null;
       return {
         end: Math.round(end),
         responded: G.mutated || now !== G.openBefore || others > 0,
         opened: now > G.openBefore,
         selected: G.trigSelected,
-        moved: Math.abs(b[0] - G.trigBox[0]) > 1 || Math.abs(b[1] - G.trigBox[1]) > 1,
-        in: G.within(G.trig),
+        moved: !!b && (Math.abs(b[0] - G.trigBox[0]) > 1 || Math.abs(b[1] - G.trigBox[1]) > 1),
+        in: connected ? G.within(G.trig) : G.trigIn,
       };
     },
     seek(t) {
@@ -450,7 +458,7 @@ export function probe(scopes = []) {
       const r = Math.min(innerWidth, Math.max(...rects.map((q) => q.right)) + 24), b = Math.min(innerHeight, Math.max(...rects.map((q) => q.bottom)) + 24);
       return { x: l, y: t, width: Math.max(1, r - l), height: Math.max(1, b - t) };
     },
-    release() { for (const a of G.anims) { try { a.finish(); } catch { /* already gone */ } } },
+    release() { for (const a of G.anims) { G.running.add(a); try { a.finish(); } catch { /* already gone */ } } },
 
     // ---- keyboard
     focused() {
@@ -582,7 +590,8 @@ export function probe(scopes = []) {
           const named = (e) => nameOf(e, false, false).replace(/\s+/g, ' ').trim();
           const act = (e, how) => {
             const keyed = !!(e.dataset.stable || e.id), kind = `${e.tagName.toLowerCase()}${[...e.classList].map((c) => '.' + c).join('')}`, name = named(e);
-            return { id: keyed ? G.ident(e) : `${kind} "${name.slice(0, 60)}"`, keyed, place: `${G.path(e)}|${kind}|${name.replace(/[^\p{L}\s]+/gu, ' ').trim().replace(/\s+/g, ' ')}`, own: how === 'marked', sole: how === true };
+            const sameKind = `${e.tagName.toLowerCase()}:${roleOf(e)}`;
+            return { id: keyed ? G.ident(e) : `${kind} "${name.slice(0, 60)}"`, keyed, place: `${G.path(e)}|${sameKind}|${name.replace(/[^\p{L}\s]+/gu, ' ').trim().replace(/\s+/g, ' ')}`, own: how === 'marked', sole: how === true };
           };
           const visibleOwned = (v) => (v.root
             ? [...v.root.querySelectorAll('button, a[href]')].filter((e) => e.closest('[data-states]') === v.root && usable(e))

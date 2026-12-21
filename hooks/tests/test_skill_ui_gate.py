@@ -64,8 +64,9 @@ GATE_FILES = {
     "gate/fixtures/veiled.html", "gate/fixtures/collapsed.html",
     "gate/fixtures/phoneview.html", "gate/fixtures/pushstate.html", "gate/fixtures/opacity.html",
     "gate/fixtures/treeitem.html", "gate/fixtures/ignoreorder.html", "gate/fixtures/movedaction.html",
+    "gate/fixtures/fadeclose.html", "gate/fixtures/urlmuted.html",
 }
-SELF_TEST_CHECKS = 111
+SELF_TEST_CHECKS = 114
 
 
 def run_tool(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:

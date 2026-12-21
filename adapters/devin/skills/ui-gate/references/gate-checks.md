@@ -12,7 +12,7 @@ python3 scripts/embedded_files.py extract references/gate-*.md --out <scratch>
 
 ## gate/interact.mjs
 
-<!-- embedded-file: gate/interact.mjs sha256=ab9a7d7a75424ccbb03801521539ff21ef904f03b20e11f6ead9450b765dbe09 -->
+<!-- embedded-file: gate/interact.mjs sha256=2f999e6d685b874f07795935a845123b434e2a162ea5f421bfc09d6c039b96c5 -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); no behaviour change.
 // Uses the page instead of looking at it: hover, press, click, Tab, wheel.
@@ -113,11 +113,24 @@ export async function interact(page, { load, outDir, ignores = [] }) {
       if (st.opened) {
         await page.keyboard.press('Escape');
         await frame(page);
-        const back = await page.evaluate(() => { const g = window.__gate, s = g.hold(); return { ...s, stillOpen: g.open().length > g.openBefore }; });
-        if (back.stillOpen) add('B12', 'error', triggers[i].sel, 'Escape does not close what it opened', back.in);
-        else {
-          if (back.end > 0) rows.push(['close', await film(page, back.end)]);
-          if (st.end > 0 && back.end > st.end) add('M07', 'warn', triggers[i].sel, `closes in ${back.end}ms but opens in ${st.end}ms. Exits should be the shorter of the two.`, back.in);
+        if (await leftDoc()) continue;
+        const back = await page.evaluate(() => window.__gate.hold());
+        if (back.end > 0) rows.push(['close', await film(page, back.end)]);
+        await page.evaluate(() => window.__gate.release());
+        let stillOpen = true;
+        const deadline = Date.now() + Math.min(Math.max(back.end + 250, 350), 1000);
+        while (Date.now() <= deadline) {
+          await frame(page);
+          if (await leftDoc()) { stillOpen = false; break; }
+          stillOpen = await page.evaluate(() => window.__gate.open().length > window.__gate.openBefore);
+          if (!stillOpen) break;
+          await page.waitForTimeout(25);
+        }
+        if (stillOpen) {
+          if (back.end > 0 && rows.length && rows[rows.length - 1][0] === 'close') rows.pop();
+          add('B12', 'error', triggers[i].sel, 'Escape does not close what it opened', back.in);
+        } else if (st.end > 0 && back.end > st.end) {
+          add('M07', 'warn', triggers[i].sel, `closes in ${back.end}ms but opens in ${st.end}ms. Exits should be the shorter of the two.`, back.in);
         }
       }
       if (rows.length) {
@@ -319,7 +332,7 @@ export async function nocopy(page, { load, outDir }) {
 
 ## gate/test.mjs
 
-<!-- embedded-file: gate/test.mjs sha256=baa58e08764594a5987327ddccf44fd682d9b1e22360cc6fe6b3dd42d3da04c1 -->
+<!-- embedded-file: gate/test.mjs sha256=0ec2be2d41181ad23822bf100ffbcfe82c0cbbbbe47ea90bebaa70f54e29d599 -->
 ````js
 #!/usr/bin/env node
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-checks.md.
@@ -580,9 +593,9 @@ check(twoerr.errors.some((f) => f.id === 'S05' && f.sel.includes('two')) && !two
 const splitAll = await gate('split.html', 'landing', '--no-interact', '--no-break');
 const splitIgnored = await gate('split.html', 'landing', '--no-interact', '--no-break', '--design', design('ignore: R01 .pricing\nignore: R01 .footer'));
 check(has(splitAll, 'R01', 'error') && !has(splitIgnored, 'R01', 'error'), 'split.html: ignore: R01 .pricing plus ignore: R01 .footer cover one colour used in both');
-// Scoped ignores drop covered BAN, R17 and R18 matches before selecting representatives, regardless of DOM order.
-const igOrder = await gate('ignoreorder.html', 'landing', '--no-interact', '--no-break', '--design', design('ban: text-transform: uppercase\nignore: BAN .skip\nignore: R17 .skip\nignore: R18 .skip'));
-check(has(igOrder, 'BAN', 'error', 'ban-keep') && has(igOrder, 'R17', 'error', 'num-keep') && has(igOrder, 'R18', 'error', 'lorem-keep'), 'ignoreorder.html: ignored-first elements do not hide unignored-second BAN, R17 or R18 findings');
+// Scoped ignores drop covered BAN, R11, R17 and R18 matches before selecting representatives, and ban-text spans inline markup.
+const igOrder = await gate('ignoreorder.html', 'landing', '--no-interact', '--no-break', '--design', design('ban: text-transform: uppercase\nban-text: Get started\nignore: BAN .skip\nignore: R11 .skip\nignore: R17 .skip\nignore: R18 .skip'));
+check(has(igOrder, 'BAN', 'error', 'ban-keep') && has(igOrder, 'BAN', 'error', 'ban-inline') && !has(igOrder, 'BAN', 'error', 'main') && has(igOrder, 'R11', 'error', 'wide-keep') && has(igOrder, 'R17', 'error', 'num-keep') && has(igOrder, 'R18', 'error', 'lorem-keep'), 'ignoreorder.html: ignored-first elements do not hide unignored BAN, R11, R17 or R18 findings and ban-text matches across inline markup');
 // Phone-only state views are discovered at phone width even when desktop mounts none.
 const phoneApp = await gate('phoneview.html', 'app', '--no-interact', '--no-break');
 const phoneLand = await gate('phoneview.html', 'landing', '--no-interact', '--no-break');
@@ -590,15 +603,25 @@ check(phoneApp.errors.some((f) => f.id === 'S01' && f.sel.includes('mobile-sheet
 // Same-document history.pushState keeps interaction probes active (B12 catches a dialog ignoring Escape).
 const pushDlg = await gate('pushstate.html', 'landing', '--no-break');
 check(!pushDlg.crashed && has(pushDlg, 'B12', 'error', 'open-dlg'), 'pushstate.html: a history-updating dialog that ignores Escape still fails B12');
+// Animated exit dialogs close after transitionend, detached SPA triggers skip B06, and fallback role="tab button" is tested for B05.
+const fadeClose = await gate('fadeclose.html', 'landing', '--no-break');
+check(!fadeClose.crashed && !has(fadeClose, 'B12', 'error', 'open-fade') && fadeClose.extra.some((p) => p.includes('motion-')) && !has(fadeClose, 'B06', 'error', 'spa-link') && has(fadeClose, 'B05', 'error', 'fallback-tab'), 'fadeclose.html: animated Escape close passes with motion strip, detached SPA trigger skips B06, and role="tab button" is checked for B05');
 // Selected-tab exemption applies only to effective role="tab", not a selected expandable treeitem.
 const treeItem = await gate('treeitem.html', 'landing', '--no-break');
 check(!treeItem.crashed && has(treeItem, 'B05', 'error', 'folder'), 'treeitem.html: a selected expandable treeitem with no click handler fails B05');
-// Contrast composites text and background through element and ancestor opacity layers onto the backdrop.
+// Contrast composites partial opacity onto the backdrop and skips zero-opacity unpainted text and ancestors.
 const opa = await gate('opacity.html', 'landing', '--no-interact', '--no-break');
-check(has(opa, 'R09', 'error', 'muted-p') && has(opa, 'R09', 'error', 'wrapped-p') && has(opa, 'R09', 'error', 'card-p') && !has(opa, 'R09', 'error', 'solid-p'), 'opacity.html: R09 catches translucent paragraphs, wrappers and cards while passing solid black on white');
+check(has(opa, 'R09', 'error', 'muted-p') && has(opa, 'R09', 'error', 'wrapped-p') && has(opa, 'R09', 'error', 'card-p') && !has(opa, 'R09', 'error', 'solid-p') && !has(opa, 'R09', 'error', 'tip-zero') && !has(opa, 'R09', 'error', 'anc-zero'), 'opacity.html: R09 catches translucent paragraphs, wrappers and cards while skipping zero-opacity text and ancestors');
 // Moving an existing filled-view action into the error layout is not new recovery; data-recovery and nested-view exclusion stay intact.
 const movedAct = await gate('movedaction.html', 'landing', '--no-interact', '--no-break');
 check(has(movedAct, 'S05', 'error', 'view') && !has(movedAct, 'S05', 'error', 'override') && !has(movedAct, 'S05', 'error', 'outer'), 'movedaction.html: moving an existing filled-view action into error fails S05, while data-recovery and nested views stay accurate');
+// Adding a presentation class to the same unkeyed button in a URL-driven error state is not a new recovery action.
+const urlMuted = await gate('urlmuted.html', 'landing', '--no-interact', '--no-break', '--states', 'error');
+check(!urlMuted.crashed && urlMuted.errors.some((f) => f.id === 'S05'), 'urlmuted.html: adding a styling class to the same unkeyed button in ?state=error still fails S05');
+// An unreadable explicit --design path exits 2 with a diagnostic before launching the browser.
+const missingDesign = join(outRoot, 'no-such-DESIGN.md');
+const badDesignRun = await node([join(here, 'run.mjs'), join(here, 'fixtures', 'plain.html'), '--type', 'app', '--design', missingDesign]);
+check(badDesignRun.status === 2 && badDesignRun.stdout.includes(missingDesign), `an invalid explicit --design path exits 2 naming the file (exit ${badDesignRun.status})`);
 // A DESIGN.md saved with Windows line endings still applies.
 const crlf = mkdtempSync(join(outRoot, 'design-'));
 writeFileSync(join(crlf, 'DESIGN.md'), '```gate\r\nban-text: Invoices\r\n```\r\n');

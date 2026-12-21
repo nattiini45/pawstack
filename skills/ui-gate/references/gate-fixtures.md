@@ -2212,20 +2212,23 @@ verb: delete
 
 ## gate/fixtures/opacity.html
 
-<!-- embedded-file: gate/fixtures/opacity.html sha256=e7ca32d0b2758da7ddbf519d0a4d96fd599d39aa493fe3daa57dd4257462d1d6 -->
+<!-- embedded-file: gate/fixtures/opacity.html sha256=8d3514a92fdc77b59c7de524b069b1cb992c3722cfda788df9def703d73fd682 -->
 ```html
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Translucent text and wrappers lose contrast</title>
+  <title>Translucent text and wrappers lose contrast; zero opacity is unpainted</title>
   <style>
     body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #000; background: #fff; }
     #muted-p { opacity: 0.3; }
     .muted-wrap { opacity: 0.35; }
     .card-wrap { background: #000; opacity: 0.3; padding: 8px; }
     #card-p { color: #fff; }
+    #tip-zero { opacity: 0; background: #fff; color: #111; }
+    .zero-bg { background: #eee; padding: 4px; }
+    .zero-wrap { opacity: 0; }
   </style>
 </head>
 <body>
@@ -2235,6 +2238,8 @@ verb: delete
     <p id="muted-p">Translucent paragraph fails contrast.</p>
     <div class="muted-wrap"><p id="wrapped-p">Text in a translucent wrapper fails contrast.</p></div>
     <div class="card-wrap"><p id="card-p">White text on a translucent black card fails contrast.</p></div>
+    <p id="tip-zero" role="tooltip">Inactive tooltip hidden with opacity zero.</p>
+    <div class="zero-bg"><div class="zero-wrap"><p id="anc-zero">Text inside a zero-opacity ancestor.</p></div></div>
   </main>
 </body>
 </html>
@@ -2266,7 +2271,7 @@ verb: delete
 
 ## gate/fixtures/ignoreorder.html
 
-<!-- embedded-file: gate/fixtures/ignoreorder.html sha256=7dfe5a2ab6fdf967a8449e528b033ccf5ef3c863f033b33513983c70e09e61c9 -->
+<!-- embedded-file: gate/fixtures/ignoreorder.html sha256=e6ac62788e47b1f2829677f6a4ae98078a8c08a04c2b1ffef507e4eeeddc4fcc -->
 ```html
 <!doctype html>
 <html lang="en">
@@ -2278,18 +2283,28 @@ verb: delete
     body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #111; background: #fff; }
     .shout { text-transform: uppercase; }
     td { text-align: left; }
+    .wide { width: 2000px; height: 8px; }
   </style>
 </head>
 <body>
   <main>
     <h1>Reports</h1>
     <p><span class="skip shout">Ignored banner</span> <span id="ban-keep" class="shout">Real banner</span></p>
+    <p class="skip"><button type="button">Get <strong>started</strong></button></p>
+    <button type="button" id="ban-inline">Get <strong>started</strong></button>
     <table><tbody>
       <tr class="skip"><td>42</td></tr>
       <tr><td id="num-keep">99</td></tr>
     </tbody></table>
     <p class="skip">Lorem ipsum dolor sit amet.</p>
     <p id="lorem-keep">Lorem ipsum second paragraph.</p>
+    <div class="skip wide">1</div>
+    <div class="skip wide">2</div>
+    <div class="skip wide">3</div>
+    <div class="skip wide">4</div>
+    <div class="skip wide">5</div>
+    <div class="skip wide">6</div>
+    <div id="wide-keep" class="wide">7</div>
   </main>
 </body>
 </html>
@@ -2337,6 +2352,87 @@ verb: delete
       <div data-when="error"><p>The queue service did not respond in time.</p><button type="button">Retry</button></div>
     </section>
   </main>
+</body>
+</html>
+```
+
+## gate/fixtures/fadeclose.html
+
+<!-- embedded-file: gate/fixtures/fadeclose.html sha256=d78ddc0551c6d9ec26a6f0bc945f41a6ab842f9e029e8d31934b2aa82f6666a8 -->
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Animated exit dialog, SPA link removal, and fallback tab role</title>
+  <style>
+    body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #111; background: #fff; }
+    #fade-dlg { position: fixed; top: 40px; left: 40px; padding: 16px; border: 1px solid #111; background: #fff; opacity: 1; transition: opacity 150ms ease-out; }
+    #fade-dlg.leaving { opacity: 0; }
+    #spa-link { display: inline-block; margin-top: 80px; margin-left: 80px; }
+    @media (prefers-reduced-motion: reduce) { #fade-dlg { transition: none; } }
+  </style>
+</head>
+<body>
+  <main id="app">
+    <h1>Workspace</h1>
+    <button type="button" id="open-fade" aria-haspopup="dialog">Open modal</button>
+    <div id="fade-dlg" role="dialog" hidden><p>Preferences</p></div>
+    <p><a id="spa-link" href="#next" data-gate-click>Open next view</a></p>
+    <div role="tablist"><div id="fallback-tab" role="tab button" tabindex="0">Specs</div></div>
+  </main>
+  <script>
+    const dlg = document.getElementById('fade-dlg');
+    document.getElementById('open-fade').addEventListener('click', () => {
+      dlg.classList.remove('leaving');
+      dlg.hidden = false;
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !dlg.hidden) {
+        dlg.classList.add('leaving');
+        dlg.addEventListener('transitionend', () => { dlg.hidden = true; }, { once: true });
+      }
+    });
+    document.getElementById('spa-link').addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.currentTarget.remove();
+      const p = document.createElement('p');
+      p.textContent = 'Next view loaded';
+      document.getElementById('app').append(p);
+    });
+  </script>
+</body>
+</html>
+```
+
+## gate/fixtures/urlmuted.html
+
+<!-- embedded-file: gate/fixtures/urlmuted.html sha256=dc8cdcea4f0fdf33c4268b24343d9a2bec223e1efe0e275c0523f6b5a9338fa6 -->
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>URL-driven error adding a presentation class to the same Settings button is not recovery</title>
+  <style>
+    body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #111; background: #fff; }
+    .muted { color: #555; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Builds</h1>
+    <div class="tools"><button type="button" class="btn">Settings</button></div>
+    <p id="view">Twelve builds ran today.</p>
+  </main>
+  <script>
+    if (new URLSearchParams(location.search).get('state') === 'error') {
+      document.querySelector('.btn').classList.add('muted');
+      document.getElementById('view').textContent = "Couldn't load builds: the build service didn't answer in 10 seconds.";
+    }
+  </script>
 </body>
 </html>
 ```

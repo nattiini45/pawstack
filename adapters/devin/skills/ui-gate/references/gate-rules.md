@@ -12,7 +12,7 @@ python3 scripts/embedded_files.py extract references/gate-*.md --out <scratch>
 
 ## gate/rules.mjs
 
-<!-- embedded-file: gate/rules.mjs sha256=9b417fa97f0d1dacbf35428c8961cc650929ec30ea37efeae9a92c7761e6c97a -->
+<!-- embedded-file: gate/rules.mjs sha256=8741ba8703336cc8bacb18e837a031afe61a2cf72be4bb5430e300f47fe0025e -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-rules.md.
 // Runs inside the page (via page.evaluate) at one viewport width.
@@ -341,10 +341,11 @@ export function audit({ width, type, bans = [], audit: auditFlag = false, tokens
     let fg = rgba(cs(el).color), bg = [0, 0, 0, 0];
     for (let a = el; a; a = a.parentElement) {
       const s = cs(a);
+      const rawO = parseFloat(s.opacity), o = Number.isFinite(rawO) ? Math.max(0, Math.min(1, rawO)) : 1;
+      if (o <= 0) return null;
       if (s.backgroundImage !== 'none' && (bg[3] < 1 || fg[3] < 1)) return null;
       const c = rgba(s.backgroundColor);
       if (c[3] > 0) { fg = over(fg, c); bg = over(bg, c); }
-      const rawO = parseFloat(s.opacity), o = Number.isFinite(rawO) ? Math.max(0, Math.min(1, rawO)) : 1;
       if (o < 1) { fg = fade(fg, o); bg = fade(bg, o); }
     }
     const base = [255, 255, 255, 1];
@@ -390,8 +391,9 @@ export function audit({ width, type, bans = [], audit: auditFlag = false, tokens
       return false;
     };
     const culprits = els.filter((el) => el !== document.body && el.getBoundingClientRect().right > cw + 1 && !clipped(el));
-    const top = culprits.filter((el) => !culprits.includes(el.parentElement)).slice(0, 5);
-    if (!top.length) add('R11', 'error', null, `page scrollWidth ${root.scrollWidth} > ${cw}`);
+    const allTop = culprits.filter((el) => !culprits.includes(el.parentElement));
+    const top = allTop.filter((el) => !covered('R11', el)).slice(0, 5);
+    if (!allTop.length) add('R11', 'error', null, `page scrollWidth ${root.scrollWidth} > ${cw}`);
     for (const el of top) add('R11', 'error', el, `overflows viewport: right edge ${Math.round(el.getBoundingClientRect().right)}px > ${cw}px`);
   }
 
@@ -604,7 +606,18 @@ export function audit({ width, type, bans = [], audit: auditFlag = false, tokens
     }
     if ((m = t.match(reUrge))) group('C05', 'warn', 'urge', p, `"${m[0]}" pushes the reader. Say what the button does.`);
     if ((t.match(/\s·\s/g) || []).length >= 2) group('C08', 'warn', 'dots', p, 'several things chained with "·". Let layout separate them.');
-    for (const b of banText) if (t.toLowerCase().includes(b.toLowerCase())) add('BAN', 'error', p, `"${b}" is banned in DESIGN.md`);
+  }
+  if (banText.length) {
+    const rendered = (el) => (el.innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+    for (const b of banText) {
+      const needle = b.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (!needle) continue;
+      const hits = els.filter((el) => !/^(HTML|BODY|SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) && rendered(el).includes(needle));
+      for (const el of hits) {
+        if (!hits.some((o) => o !== el && el.contains(o)) && !covered('BAN', el))
+          add('BAN', 'error', el, `"${b}" is banned in DESIGN.md`);
+      }
+    }
   }
   for (const img of document.images) if (img.complete && img.naturalWidth === 0) add('R18', 'error', img, `broken image ${img.getAttribute('src') || '(no src)'}`);
   for (const a of document.querySelectorAll('a[href="#"], a[href=""], a[href^="javascript:"]')) group('R18', 'error', 'deadlink', a, 'dead link (href="#" or empty). Point it somewhere real or use a <button>.');
