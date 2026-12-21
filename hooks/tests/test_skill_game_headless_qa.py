@@ -154,7 +154,7 @@ class TestGodotHeadlessGate(unittest.TestCase):
         cmd = self.godot(self.LEAK_LOG, 0)
         code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--", *cmd)
         self.assertEqual(code, 1)
-        self.assertEqual(v["leaks"], {"objectdb": 2, "rid": 3, "resources_in_use": 0, "leaked_instances": 2, "shutdown_errors": 1})
+        self.assertEqual(v["leaks"], {"objectdb": 2, "rid": 3, "resources_in_use": 0, "string_names": 0, "leaked_instances": 2, "shutdown_errors": 1})
         self.assertEqual(v["errors"], [], "lines printed while reporting leaks are not script errors")
         base = self.tmp / "base.json"
         code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(base), "--", *cmd)
@@ -167,6 +167,17 @@ class TestGodotHeadlessGate(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(v["fails"], ["leaks above baseline: objectdb 1 -> 2"])
 
+        sn_base = self.tmp / "sn_base.json"
+        sn_one = self.godot("LEAK_DONE\nWARNING: StringName: 1 unclaimed string names at exit.\n", 0)
+        sn_many = self.godot("LEAK_DONE\nWARNING: StringName: 500 unclaimed string names at exit.\n", 0)
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(sn_base), "--", *sn_one)
+        self.assertEqual(code, 0, v)
+        self.assertEqual(v["leaks"]["string_names"], 1, v)
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(sn_base), "--", *sn_many)
+        self.assertEqual(code, 1, v)
+        self.assertEqual(v["leaks"]["string_names"], 500, v)
+        self.assertEqual(v["fails"], ["leaks above baseline: string_names 1 -> 500"])
+
     def test_bad_baseline_and_missing_command_are_input_errors(self) -> None:
         bad = self.tmp / "bad.json"
         bad.write_text('{"objectdb": 1}', encoding="utf-8")
@@ -178,7 +189,7 @@ class TestGodotHeadlessGate(unittest.TestCase):
             r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", *args])
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn(says, r.stderr)
-        keys = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "leaked_instances": 0, "shutdown_errors": 0}
+        keys = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "string_names": 0, "leaked_instances": 0, "shutdown_errors": 0}
         for label, value in (("bool", True), ("negative", -1), ("float", 1.0)):
             path = self.tmp / f"bad-{label}.json"
             path.write_text(json.dumps(dict(keys, objectdb=value)), encoding="utf-8")
@@ -254,6 +265,11 @@ class TestGodotHeadlessGate(unittest.TestCase):
         diag = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--expect-diag", "bad_test.gd:1: error", "--",
                                    *self.godot(fault, 1)])
         self.assertEqual(diag.returncode, 0, diag.stdout)
+        colored = "bad_test.gd:1: \x1b[31merror\x1b[0m: planted fault\n"
+        c_diag = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--expect-diag", "error: planted fault", "--",
+                                     *self.godot(colored, 1)])
+        self.assertEqual(c_diag.returncode, 0, c_diag.stdout + c_diag.stderr)
+        self.assertEqual(json.loads(c_diag.stdout)["tail"], ["bad_test.gd:1: error: planted fault"])
         other = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--expect-diag", "bad_test.gd:1: error", "--",
                                     *self.godot("unknown option --frobnicate\n", 2)])
         self.assertEqual(other.returncode, 1, other.stdout + other.stderr)
@@ -359,6 +375,7 @@ class TestGodotHeadlessGate(unittest.TestCase):
 
         class FakeProc:
             pid = 9001
+            _handle = 777
             stdout = os.fdopen(r_fd, "rb")
 
             def wait(proc_self, timeout=None):
@@ -367,9 +384,24 @@ class TestGodotHeadlessGate(unittest.TestCase):
             def kill(proc_self):
                 pass
 
+        events = []
         kills = []
+        popen_kwargs = {}
+
+        def fake_popen(cmd, **kw):
+            events.append("popen")
+            popen_kwargs.update(kw)
+            return FakeProc()
+
+        def fake_attach(proc):
+            events.append(("attach", proc.pid))
+            return 12345
+
+        def fake_resume(proc):
+            events.append(("resume", proc.pid))
 
         def fake_kill(proc, job=None):
+            events.append(("kill", proc.pid, job))
             kills.append((proc.pid, job))
             with contextlib.suppress(OSError):
                 os.close(w_fd)
@@ -377,17 +409,81 @@ class TestGodotHeadlessGate(unittest.TestCase):
         try:
             with (mock.patch.object(mod, "WINDOWS", True),
                   mock.patch.object(mod, "DRAIN_TIMEOUT", 0.1),
-                  mock.patch.object(mod.subprocess, "Popen", return_value=FakeProc()),
+                  mock.patch.object(mod.subprocess, "Popen", side_effect=fake_popen),
+                  mock.patch.object(mod, "_win_attach_job", side_effect=fake_attach),
+                  mock.patch.object(mod, "_win_resume", side_effect=fake_resume),
+                  mock.patch.object(mod, "_win_close_job"),
                   mock.patch.object(mod, "_kill_tree", side_effect=fake_kill)):
                 code, out, complete = mod.run_bounded(["godot"], 5.0)
+            self.assertEqual(popen_kwargs.get("creationflags"), mod.CREATE_SUSPENDED)
+            self.assertEqual(events[:3], ["popen", ("attach", 9001), ("resume", 9001)],
+                             "Windows child must start suspended and join the job object before resuming")
             self.assertEqual(code, 0)
             self.assertIn("PROBE_RUN_OK", out)
             self.assertFalse(complete, "stalled drain must keep complete=False even if cleanup closes the pipe")
-            self.assertEqual(len(kills), 1, "Windows stalled drain must terminate remaining descendants")
-            self.assertEqual(kills[0][0], 9001)
+            self.assertEqual(kills, [(9001, 12345)], "Windows stalled drain must terminate the attached job")
         finally:
             with contextlib.suppress(OSError):
                 os.close(w_fd)
+
+        r_fd2, w_fd2 = os.pipe()
+        resume_kills = []
+        closed_jobs = []
+
+        class FakeProc2:
+            pid = 9002
+            _handle = 888
+            stdout = os.fdopen(r_fd2, "rb")
+
+            def kill(proc_self):
+                pass
+
+        try:
+            with (mock.patch.object(mod, "WINDOWS", True),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=FakeProc2()),
+                  mock.patch.object(mod, "_win_attach_job", return_value=54321),
+                  mock.patch.object(mod, "_win_resume", side_effect=OSError("resume denied")),
+                  mock.patch.object(mod, "_win_close_job", side_effect=lambda j: closed_jobs.append(j)),
+                  mock.patch.object(mod, "_kill_tree", side_effect=lambda p, j=None: resume_kills.append((p.pid, j)))):
+                with self.assertRaises(SystemExit):
+                    mod.run_bounded(["godot"], 5.0)
+            self.assertEqual(resume_kills, [(9002, 54321)])
+            self.assertEqual(closed_jobs, [54321])
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(r_fd2)
+            with contextlib.suppress(OSError):
+                os.close(w_fd2)
+
+    def test_inherited_output_past_command_timeout_fails_both_modes(self) -> None:
+        import time
+
+        script = self.tmp / "late_child.py"
+        script.write_text(
+            "import subprocess, sys\n"
+            "payload = sys.argv[1]\n"
+            "code = int(sys.argv[2])\n"
+            "subprocess.Popen([sys.executable, '-c', 'import sys, time; time.sleep(2.5); print(sys.argv[1], flush=True)', payload],\n"
+            "                 stdout=sys.stdout, stderr=subprocess.STDOUT)\n"
+            "sys.exit(code)\n",
+            encoding="utf-8",
+        )
+        start = time.monotonic()
+        r = _run_py(self.GATE, ["run", "--timeout", "0.6", "--marker", "PROBE_RUN_OK", "--",
+                                sys.executable, "-B", str(script), "PROBE_RUN_OK", "0"])
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 4.0, "drain must stop at the command deadline, not wait for late output")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        v = json.loads(r.stdout)
+        self.assertIsNone(v["exit"], v)
+        self.assertTrue(any(f.startswith("timeout") for f in v["fails"]), v)
+
+        c = _run_py(self.GATE, ["canary", "--timeout", "0.6", "--expect-exit", "1", "--expect-diag", "bad_test.gd:1: error", "--",
+                                sys.executable, "-B", str(script), "bad_test.gd:1: error: planted", "1"])
+        self.assertEqual(c.returncode, 1, c.stdout + c.stderr)
+        cv = json.loads(c.stdout)
+        self.assertIsNone(cv["exit"], cv)
+        self.assertTrue(any(f.startswith("timeout") for f in cv["fails"]), cv)
 
     def test_an_unwritable_log_destination_is_bad_input(self) -> None:
         r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--log", str(self.tmp / "missing" / "run.log"), "--",
@@ -528,6 +624,9 @@ class TestGodotHeadlessGate(unittest.TestCase):
                       "ERROR: Save file leaked at exit.\n",
                       "ERROR: Worker handle still in use at exit.\n",
                       "ERROR: Cleanup failed at exit while checking memory leak.\n",
+                      "ERROR: Failed assertion: expected 1 resource still in use at exit\n",
+                      "ERROR: Failed assertion: ObjectDB cleanup found a leaked reference at exit.\n",
+                      "ERROR: Failed assertion: StringName: 1 unclaimed string names at exit.\n",
                       "USER ERROR: ObjectDB cleanup found a leaked reference at exit.\n"):
             unrelated = self.godot(head + error + tail, 0)
             code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(base), "--", *unrelated)

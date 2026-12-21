@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -29,24 +30,28 @@ SCRIPT_ERROR = re.compile(r"^\s*(?:USER )?SCRIPT ERROR:")
 ENGINE_ERROR = re.compile(r"^\s*(?:USER )?ERROR:")
 ENGINE_ONLY_ERROR = re.compile(r"^\s*ERROR:")
 USER_ERROR = re.compile(r"^\s*USER ERROR:")
+_DIAG_HEAD = r"^\s*(?:WARNING|ERROR):\s*"
 LEAK_START = re.compile(
-    r"\b(?:ObjectDB instances?|RID allocations?(?:\s+of\b[^\n]*)?)\s+(?:were |was )?leaked at exit"
-    r"|\bresources? still in use at exit"
+    _DIAG_HEAD + r"(?:(?:some\s+)?(?:ObjectDB instances?|RID allocations?(?:\s+of\b[^\n]*)?)\s+(?:were |was )?leaked at exit\b"
+    r"|(?:some\s+)?resources?\s+still in use at exit\b"
+    r"|StringName:\s*(?:some\s+)?unclaimed string names?\s+at exit\b)"
     r"|^\s*Leaked instance:",
     re.I,
 )
 LEAKS = {
-    "objectdb": re.compile(r"(\d+) ObjectDB instances? (?:were |was )?leaked at exit", re.I),
-    "rid": re.compile(r"(\d+) RID allocations? of type .*? (?:were |was )?leaked at exit", re.I),
-    "resources_in_use": re.compile(r"(\d+) resources? still in use at exit", re.I),
+    "objectdb": re.compile(_DIAG_HEAD + r"(\d+)\s+ObjectDB instances?\s+(?:were |was )?leaked at exit\b", re.I),
+    "rid": re.compile(_DIAG_HEAD + r"(\d+)\s+RID allocations?\s+of type\b[^\n]*?\s+(?:were |was )?leaked at exit\b", re.I),
+    "resources_in_use": re.compile(_DIAG_HEAD + r"(\d+)\s+resources?\s+still in use at exit\b", re.I),
+    "string_names": re.compile(_DIAG_HEAD + r"StringName:\s*(\d+)\s+unclaimed string names?\s+at exit\b", re.I),
 }
 LEAKED_INSTANCE = re.compile(r"^\s*Leaked instance:", re.I)
 SHUTDOWN_LEAK = re.compile(
-    r"\bObjectDB\b[^\n]*\bleaked\b[^\n]*\bat exit\b"
+    r"^\s*ERROR:\s*(?:"
+    r"ObjectDB\b[^\n]*\bleaked\b[^\n]*\bat exit\b"
     r"|Pages in use exist at exit in PagedAllocator:"
-    r"|There are still MemoryPool allocs in use at exit"
-    r"|StringName:\s*\d+\s+unclaimed string names at exit"
-    r"|^\s*ERROR:\s*Orphan StringName:",
+    r"|There are still MemoryPool allocs in use at exit\b"
+    r"|Orphan StringName:"
+    r")",
     re.I,
 )
 MIN_MARKER = 8
@@ -58,6 +63,7 @@ CANARY_REFUSALS = {
     127: "exit 127: the check could not run (command not found)",
 }
 DRAIN_TIMEOUT = 5.0
+CREATE_SUSPENDED = 0x00000004
 WINDOWS = os.name == "nt"
 
 
@@ -66,12 +72,25 @@ def emit(verdict: dict) -> int:
     return 0 if verdict["ok"] else 1
 
 
+def _win_kernel32():
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.AssignProcessToJobObject.restype = ctypes.c_int
+    k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    k32.TerminateJobObject.restype = ctypes.c_int
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
+    return k32
+
+
 def _win_attach_job(proc: subprocess.Popen):
     if not WINDOWS:
         return None
     with contextlib.suppress(OSError, AttributeError, ValueError):
-        import ctypes
-        k32 = ctypes.windll.kernel32
+        k32 = _win_kernel32()
         job = k32.CreateJobObjectW(None, None)
         if not job:
             return None
@@ -83,11 +102,23 @@ def _win_attach_job(proc: subprocess.Popen):
     return None
 
 
+def _win_resume(proc: subprocess.Popen) -> None:
+    import ctypes
+    handle = getattr(proc, "_handle", None)
+    if not handle:
+        raise OSError("missing process handle")
+    ntdll = ctypes.windll.ntdll
+    ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    status = ntdll.NtResumeProcess(int(handle))
+    if status != 0:
+        raise OSError(f"NtResumeProcess failed with status {status:#x}")
+
+
 def _win_close_job(job) -> None:
     if job:
         with contextlib.suppress(OSError, AttributeError, ValueError):
-            import ctypes
-            ctypes.windll.kernel32.CloseHandle(job)
+            _win_kernel32().CloseHandle(job)
 
 
 def _kill_tree(proc: subprocess.Popen, job=None) -> None:
@@ -97,8 +128,7 @@ def _kill_tree(proc: subprocess.Popen, job=None) -> None:
         return
     if job:
         with contextlib.suppress(OSError, AttributeError, ValueError):
-            import ctypes
-            ctypes.windll.kernel32.TerminateJobObject(job, 1)
+            _win_kernel32().TerminateJobObject(job, 1)
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False, timeout=DRAIN_TIMEOUT)
     with contextlib.suppress(OSError):
@@ -106,18 +136,25 @@ def _kill_tree(proc: subprocess.Popen, job=None) -> None:
 
 
 def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
-    """Run cmd, kill its process tree at the timeout, and never wait longer than DRAIN_TIMEOUT for output.
+    """Run cmd, kill its process tree at the timeout, and enforce the command deadline across output draining.
 
     Returns (exit code or None on timeout, output read, complete). complete is True only when the output
-    reached EOF within the drain deadline; a child that left a detached process holding the pipe makes the
-    log partial, so a verdict built on it may be missing errors. The output read so far is kept either way.
+    reached EOF before the deadline; a child that left a descendant holding the pipe makes the log partial,
+    so a verdict built on it may be missing errors. The output read so far is kept either way.
     """
-    kw = {} if WINDOWS else {"start_new_session": True}
+    kw = {"creationflags": CREATE_SUSPENDED} if WINDOWS else {"start_new_session": True}
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
     except OSError as exc:
         raise SystemExit(f"godot_gate: cannot start {cmd[0]!r}: {exc}") from None
     job = _win_attach_job(proc)
+    if WINDOWS:
+        try:
+            _win_resume(proc)
+        except (OSError, AttributeError, ValueError) as exc:
+            _kill_tree(proc, job)
+            _win_close_job(job)
+            raise SystemExit(f"godot_gate: cannot resume {cmd[0]!r}: {exc}") from None
     chunks: list[bytes] = []
     eof = [False]
     fd = proc.stdout.fileno()
@@ -133,6 +170,7 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
 
     pump = threading.Thread(target=reader, daemon=True)
     pump.start()
+    deadline = time.monotonic() + timeout
     try:
         try:
             code: int | None = proc.wait(timeout=timeout)
@@ -141,11 +179,19 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=DRAIN_TIMEOUT)
             code = None
-        pump.join(DRAIN_TIMEOUT)
-        complete = eof[0] and not pump.is_alive()
-        if not complete and code is not None:
-            _kill_tree(proc, job)
+        if code is not None:
+            remaining = max(0.0, deadline - time.monotonic())
+            hit_deadline = remaining <= DRAIN_TIMEOUT
+            pump.join(min(DRAIN_TIMEOUT, remaining))
+            complete = eof[0] and not pump.is_alive()
+            if not complete:
+                if hit_deadline or time.monotonic() >= deadline:
+                    code = None
+                _kill_tree(proc, job)
+                pump.join(DRAIN_TIMEOUT)
+        else:
             pump.join(DRAIN_TIMEOUT)
+            complete = eof[0] and not pump.is_alive()
     finally:
         _win_close_job(job)
     return code, b"".join(list(chunks)).decode("utf-8", errors="replace"), complete
@@ -186,7 +232,7 @@ def classify_leak_line(line: str) -> str | None:
 
 def leak_counts(lines: list[str]) -> tuple[dict, list[str]]:
     """Numeric leak counts, and the leak summary lines that carry no number the baseline could compare."""
-    counts = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "leaked_instances": 0, "shutdown_errors": 0}
+    counts = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "string_names": 0, "leaked_instances": 0, "shutdown_errors": 0}
     unquantified: list[str] = []
     for line in lines:
         kind = classify_leak_line(line)
@@ -336,6 +382,7 @@ def cmd_canary(a: argparse.Namespace) -> int:
     if a.expect_exit is None and not a.expect_diag:
         raise SystemExit("godot_gate canary: give --expect-exit N or --expect-diag TEXT: a non-zero exit alone can be a usage error")
     code, out, complete = run_bounded(a.cmd, a.timeout)
+    plain = ANSI.sub("", out)
     fails = []
     if code is None:
         fails.append(f"timeout after {a.timeout:g} s: the check neither passed nor failed")
@@ -350,12 +397,12 @@ def cmd_canary(a: argparse.Namespace) -> int:
     else:
         if a.expect_exit is not None and code != a.expect_exit:
             fails.append(f"exit {code}, expected {a.expect_exit}: the check may have failed for another reason")
-        if a.expect_diag and a.expect_diag not in out:
+        if a.expect_diag and a.expect_diag not in plain:
             fails.append(f"the output never names {a.expect_diag!r}: the planted fault was not reported")
     if not complete:
         fails.append("the log ended before the check closed its output; the verdict may be partial")
     return emit({"mode": "canary", "ok": not fails, "fails": fails, "exit": code,
-                 "tail": [ANSI.sub("", ln) for ln in out.splitlines()[-5:]]})
+                 "tail": plain.splitlines()[-5:]})
 
 
 def main(argv: list[str] | None = None) -> int:
