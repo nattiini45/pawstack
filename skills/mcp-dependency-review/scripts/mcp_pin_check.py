@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 
 CONFIG_NAMES = {".mcp.json", "mcp.json", "mcp_config.json", ".mcp.json.example", "mcp.json.example"}
+CONFIG_DIRS = {".codex", ".vscode", ".cursor", ".github"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox"}
 SERVER_KEYS = ("mcpServers", "servers", "mcp_servers", "context_servers")
 SHELLS = {"sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"}
@@ -79,7 +80,7 @@ SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\
 PEP440 = re.compile(r"^(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$", re.ASCII)
 _PY_IDENT = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
 PY_DIST_NAME = re.compile(rf"^{_PY_IDENT}$", re.ASCII)
-PY_LEADING_EXTRAS = re.compile(rf"^({_PY_IDENT})\[(\s*{_PY_IDENT}(?:\s*,\s*{_PY_IDENT})*\s*)\](.*)$", re.ASCII)
+PY_LEADING_EXTRAS = re.compile(rf"^({_PY_IDENT})[ \t]*\[(\s*{_PY_IDENT}(?:\s*,\s*{_PY_IDENT})*\s*)\](@.*|\s*[=<>!~].*|\s*)$", re.ASCII)
 MAX_CMD_UNWRAP = 8
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
@@ -156,7 +157,7 @@ def classify_python(spec: str) -> dict:
             spec.endswith((".whl", ".tar.gz", ".zip")):
         return finding("REVIEW", spec, "local, URL or VCS source: review the source and its integrity")
     m_extra = PY_LEADING_EXTRAS.match(spec)
-    name = (m_extra.group(1) + m_extra.group(3)) if m_extra else spec
+    name = (m_extra.group(1) + m_extra.group(3)).strip() if m_extra else spec
     if "[" in name or "]" in name:
         return finding("REVIEW", spec, "malformed extras or unexpected brackets in selector")
     if "$" in name or "{" in name:
@@ -359,8 +360,10 @@ def tool_name(command: str) -> str:
 
 
 def _consume_npm_prefix(args: list[str], tool: str, pkg_flags: set[str], value_flags: set[str],
-                        bool_flags: set[str], call_flags: set[str]) -> tuple[list[str], list[str], list[dict]]:
+                        bool_flags: set[str], call_flags: set[str],
+                        short_bools: set[str] | None = None) -> tuple[list[str], list[str], list[dict]]:
     """Consume recognized runner options before a subcommand; preserve package/call flags for npm_like."""
+    short_set = set("yqsdfvghV") if short_bools is None else short_bools
     preserved: list[str] = []
     extra: list[dict] = []
     i = 0
@@ -384,7 +387,7 @@ def _consume_npm_prefix(args: list[str], tool: str, pkg_flags: set[str], value_f
         elif key in value_flags:
             i += 1 if "=" in a else 2
         elif key in bool_flags or ("=" in a and a.startswith("-")) or (
-                a.startswith("-") and not a.startswith("--") and set(a[1:]) <= set("yqsdfvghV")):
+                a.startswith("-") and not a.startswith("--") and set(a[1:]) <= short_set):
             i += 1
         else:
             extra.append(finding("REVIEW", f"{tool} {key}",
@@ -448,10 +451,11 @@ def classify_command(argv: list[str]) -> list[dict]:
     if tool == "pnpm":
         preserved, sub, extra = _consume_npm_prefix(
             args, tool, NPM_PKG_FLAGS,
-            NPM_VALUE_FLAGS | {"-C", "-F", "--store-dir", "--allow-build", "--reporter", "--workspace-concurrency"},
-            NPM_BOOL_FLAGS | {"-r", "--recursive", "--workspace-root", "--stream", "--aggregate-output",
+            (NPM_VALUE_FLAGS - {"-w"}) | {"-C", "-F", "--store-dir", "--allow-build", "--reporter", "--workspace-concurrency"},
+            NPM_BOOL_FLAGS | {"-w", "-r", "--recursive", "--workspace-root", "--stream", "--aggregate-output",
                               "--use-stderr"},
-            NPM_CALL_FLAGS)
+            NPM_CALL_FLAGS,
+            short_bools=set("yqsdfvghVwr"))
         if extra:
             return extra
         if sub[:1] == ["dlx"]:
@@ -690,7 +694,7 @@ def discover(root: Path) -> tuple[list[Path], list[Path]]:
         for p in entries:
             is_config_name = p.name in CONFIG_NAMES or (p.name == "config.toml" and in_codex)
             if p.is_symlink():
-                if is_config_name or p.name == ".codex":
+                if is_config_name or p.name in CONFIG_DIRS:
                     skipped_symlinks.append(p)
                 continue
             if p.is_dir():

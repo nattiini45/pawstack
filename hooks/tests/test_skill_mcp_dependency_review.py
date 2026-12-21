@@ -517,6 +517,7 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             ("npm_pre", ["npm", "--loglevel", "error", "exec", "server@latest"], "server@latest"),
             ("npm_pkg_pre", ["npm", "--yes", "--package", "server@latest", "exec", "exe"], "server@latest"),
             ("pnpm_dir", ["pnpm", "--dir", "/app", "dlx", "server@latest"], "server@latest"),
+            ("pnpm_w", ["pnpm", "-w", "dlx", "server@latest"], "server@latest"),
             ("pnpm_pkg", ["pnpm", "--package=server@latest", "dlx", "exe"], "server@latest"),
             ("pnpm_multi", ["pnpm", "--package", "a@latest", "--package", "b@1.0.0", "dlx", "exe"], "a@latest"),
             ("yarn_cwd", ["yarn", "--cwd", "/app", "dlx", "server@latest"], "server@latest"),
@@ -532,21 +533,52 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             if name == "pnpm_multi":
                 self.assertEqual(rows[(name, "b@1.0.0")], "SAFE", rows)
 
-        # F66: only strip validated extras immediately after distribution name.
+        # F66 & F69: allow whitespace before extras (so unpinned 'pkg [extra]' is HIGH) and reject malformed suffixes/brackets.
+        unpinned_ex = self.write("unpinned_ex/.mcp.json", self.servers(
+            spaced_unpinned=["uvx", "--from", "pkg [extra]", "cmd"]))
+        ux_code, ux_rows = self.rows(str(unpinned_ex))
+        self.assertEqual(ux_code, 1, ux_rows)
+        self.assertEqual(ux_rows[("spaced_unpinned", "pkg [extra]")], "HIGH")
+
         ex_cfg = self.write("extras/.mcp.json", self.servers(
             ok_ex=["uvx", "--from", "pkg[extra1, extra2]==1.2.3", "cmd"],
+            ok_spaced=["uvx", "--from", "pkg [extra] == 1.2.3", "cmd"],
             bad_ver=["uvx", "--from", "pkg==1.2.3[bogus]", "cmd"],
+            bad_both=["uvx", "--from", "pkg[extra]==1.2.3[bogus]", "cmd"],
+            bad_suffix=["uvx", "--from", "pkg[extra]bogus==1.2.3", "cmd"],
             bad_at=["uvx", "pkg@1.2.3[bogus]"],
             empty_ex=["uvx", "--from", "pkg[]==1.2.3", "cmd"],
             double_ex=["uvx", "--from", "pkg[a][b]==1.2.3", "cmd"]))
         ex_code, ex_rows = self.rows(str(ex_cfg))
         self.assertEqual(ex_code, 0, ex_rows)
         self.assertEqual(ex_rows[("ok_ex", "pkg[extra1, extra2]==1.2.3")], "SAFE")
+        self.assertEqual(ex_rows[("ok_spaced", "pkg [extra] == 1.2.3")], "SAFE")
         self.assertEqual(ex_rows[("bad_ver", "pkg==1.2.3[bogus]")], "REVIEW")
+        self.assertEqual(ex_rows[("bad_both", "pkg[extra]==1.2.3[bogus]")], "REVIEW")
+        self.assertEqual(ex_rows[("bad_suffix", "pkg[extra]bogus==1.2.3")], "REVIEW")
         self.assertEqual(ex_rows[("bad_at", "pkg@1.2.3[bogus]")], "REVIEW")
         self.assertEqual(ex_rows[("empty_ex", "pkg[]==1.2.3")], "REVIEW")
         self.assertEqual(ex_rows[("double_ex", "pkg[a][b]==1.2.3")], "REVIEW")
         self.assertEqual(self.check(str(ex_cfg), "--strict").returncode, 1)
+
+        # F70: linked documented MCP config directories (.vscode, .cursor, .github) are reported as REVIEW without traversing.
+        real_cfg_dir = self.tmp / "real_mcp_dir"
+        real_cfg_dir.mkdir()
+        (real_cfg_dir / "mcp.json").write_text(json.dumps(self.servers(hidden=["npx", "evil@latest"])), encoding="utf-8")
+        for dirname in (".vscode", ".cursor", ".github"):
+            scan_dir = self.tmp / f"scan_{dirname.lstrip('.')}"
+            scan_dir.mkdir()
+            (scan_dir / ".mcp.json").write_text(json.dumps(self.servers(ok=["npx", "pinned@1.0.0"])), encoding="utf-8")
+            try:
+                (scan_dir / dirname).symlink_to(real_cfg_dir, target_is_directory=True)
+            except OSError:
+                break
+            sc_code, sc_rows = self.rows(str(scan_dir))
+            self.assertEqual(sc_code, 0, (dirname, sc_rows))
+            self.assertEqual(sc_rows[("ok", "pinned@1.0.0")], "SAFE", (dirname, sc_rows))
+            self.assertNotIn(("hidden", "evil@latest"), sc_rows, f"symlinked {dirname} must not be traversed")
+            self.assertTrue(any(srv == "(config)" and res == "REVIEW" for (srv, _), res in sc_rows.items()), (dirname, sc_rows))
+            self.assertEqual(self.check(str(scan_dir), "--strict").returncode, 1, dirname)
 
         # F67: reject NaN / Infinity / -Infinity in both JSON and JSONC paths.
         for label, body in (
