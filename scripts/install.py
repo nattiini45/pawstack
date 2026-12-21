@@ -340,27 +340,13 @@ def _bundle_skills(files: dict[str, bytes], skills_subdir: str) -> set[str]:
     return names
 
 
-def _pack_set(pack_arg: str) -> frozenset[str]:
-    return frozenset(part.strip() for part in pack_arg.split(",") if part.strip())
-
-
-def _skill_owners(
-    root: Path, packs_data: dict[str, Any], host: str, pack_arg: str, bundle_skills: set[str], toolkits: list[Any] | None
-) -> dict[str, str]:
-    """Who owns each installed skill: "builtin" for pawstack's own catalog, "toolkit:<source>" for a sourced pack.
-
-    Only the toolkit packs this host and `--pack` actually select count; unselected packs of the same source do not.
-    """
-    builtin = {s for info in packs_data["packs"].values() for s in info["skills"]}
-    merged, _ = paw_build.merge_toolkits(root, packs_data, toolkits or [], selected_packs=[])
-    selected_packs = paw_build.select_packs(merged, pack_arg, host=host)
-    from_toolkit: dict[str, str] = {}
-    for kit in toolkits or []:
-        for pack, info in kit.packs.items():
-            if f"{kit.name}:{pack}" in selected_packs:
-                for skill in info.get("skills", []):
-                    from_toolkit[skill] = f"toolkit:{kit.name}"
-    return {skill: ("builtin" if skill in builtin else from_toolkit.get(skill, "unknown")) for skill in sorted(bundle_skills)}
+def _skill_of(rel: str, skills_subdir: str) -> str | None:
+    """The skill folder a bundle-relative path lives under, or None for files outside the skills folder."""
+    prefix = tuple(part for part in skills_subdir.strip("/").split("/") if part)
+    parts = Path(rel).parts
+    if len(parts) > len(prefix) + 1 and parts[:len(prefix)] == prefix:
+        return parts[len(prefix)]
+    return None
 
 
 def run_install(
@@ -377,8 +363,7 @@ def run_install(
     manifest, _ = paw_build.load_adapter(root, host)
     rules_rel = manifest["paths"]["rules_file"]
     bundle = paw_build.build_host_bundle(root, host, pack_arg, install_root=target_dir, toolkits=toolkits)
-    packs_data = paw_build.load_packs(root)
-    for line in paw_build.pack_recommend_warnings(packs_data, pack_arg, host):
+    for line in paw_build.pack_recommend_warnings(paw_build.load_packs(root), pack_arg, host):
         print(line, file=sys.stderr)
 
     prior_ledger = load_ledger(target_dir) or {}
@@ -388,57 +373,6 @@ def run_install(
     new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
     skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
     new_skills = _bundle_skills(bundle, skills_subdir)
-    new_owners = _skill_owners(root, packs_data, host, pack_arg, new_skills, toolkits)
-    prior_owners: dict[str, str] | None = prior_ledger.get("skill_owners")
-    if (prior_ledger and not allow_removed_skills and _pack_set(str(prior_ledger.get("packs", ""))) == _pack_set(pack_arg)):
-        prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}, skills_subdir))
-        if prior_owners is None and not prior_sources:
-            prior_owners = {skill: "builtin" for skill in prior_skills}
-        protected = []
-        for skill in sorted(prior_skills - new_skills):
-            owner = (prior_owners or {}).get(skill)
-            if owner == "builtin" or owner is None:
-                protected.append(skill)
-            elif owner.startswith("toolkit:") and prior_sources.get(owner.split(":", 1)[1]) == new_sources.get(owner.split(":", 1)[1]):
-                protected.append(skill)
-        bundle_hashes = {rel: sha256_bytes(data) for rel, data in bundle.items()}
-
-        def unchanged_toolkit(skill: str) -> bool:
-            new_owner = new_owners.get(skill, "")
-            if not new_owner.startswith("toolkit:"):
-                return False
-            source = new_owner.split(":", 1)[1]
-            if source not in prior_sources or prior_sources.get(source) != new_sources.get(source):
-                return False
-            prefix = f"{skills_subdir}/{skill}/"
-            prior = {rel: sha for rel, sha in prior_files.items() if rel.startswith(prefix)}
-            return prior == {rel: sha for rel, sha in bundle_hashes.items() if rel.startswith(prefix)}
-
-        replaced = []
-        for skill in sorted(prior_skills & new_skills):
-            owner = (prior_owners or {}).get(skill)
-            new_owner = new_owners.get(skill, "")
-            if new_owner == owner or new_owner == "builtin":
-                continue
-            if owner == "builtin":
-                replaced.append(f"{skill} (built-in -> {new_owner})")
-            elif owner is None:
-                if not unchanged_toolkit(skill):
-                    replaced.append(f"{skill} (unknown (earlier ledger) -> {new_owner})")
-            else:
-                replaced.append(f"{skill} ({owner} -> {new_owner})")
-        if protected or replaced:
-            what = []
-            if protected:
-                what.append("remove installed skill(s) " + ", ".join(protected))
-            if replaced:
-                what.append("replace built-in skill(s) " + ", ".join(replaced))
-            raise RuntimeError(
-                "Refusing to " + " and ".join(what) + " while installing the same packs: a built-in skill folder is "
-                "missing from this checkout, or a toolkit source did not change (an earlier ledger cannot tell a "
-                "retired toolkit skill from a missing one); restore them, or re-run with --allow-removed-skills if the "
-                "change is intended"
-            )
     for name in sorted(set(prior_sources) | set(new_sources)):
         old, new = prior_sources.get(name), new_sources.get(name)
         if old != new:
@@ -521,9 +455,20 @@ def run_install(
             if not dry_run:
                 atomic_write_bytes(settings_dest, merged_bytes)
 
-    # 4. Prune files owned in prior ledger that are no longer in this pack selection
+    # 4. Prune files owned in prior ledger that are no longer in this pack selection.
+    #    A skill the new bundle does not ship stays installed and stays tracked in the ledger unless
+    #    --allow-removed-skills is passed, so a partial checkout or a retired toolkit skill never
+    #    silently removes an installed skill.
+    kept_skills: set[str] = set()
     for old_rel, old_sha in sorted(prior_files.items()):
         if old_rel in new_ledger_files:
+            continue
+        skill = _skill_of(old_rel, skills_subdir)
+        if skill is not None and skill not in new_skills and not allow_removed_skills:
+            if skill not in kept_skills:
+                kept_skills.add(skill)
+                actions.append(f"keep installed skill (not in this build; pass --allow-removed-skills to remove it): {skill}")
+            new_ledger_files[old_rel] = old_sha
             continue
         old_dest = target_dir / old_rel
         if old_dest.is_file() and not old_dest.is_symlink():
@@ -554,9 +499,7 @@ def run_install(
         "rules_block_sha256": sha256_bytes(bundle[rules_rel]),
         "live_hook_config": live_hook_cfg_rel,
         "git_hooks": git_hooks_written,
-        "files": new_ledger_files,
-        "skills": sorted(new_skills),
-        "skill_owners": new_owners,
+        "files": dict(sorted(new_ledger_files.items())),
     }
     if new_sources:
         ledger_obj["sources"] = new_sources
@@ -687,7 +630,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-removed-skills",
         action="store_true",
-        help="Allow a reinstall of the same packs to drop skills an earlier install had; without it a missing skill folder stops the install",
+        help="Also remove installed skills the new build no longer ships; without it they stay installed and tracked in the ledger",
     )
     parser.add_argument("--uninstall", action="store_true", help="Remove ledger-owned pawstack files & marked blocks")
     parser.add_argument("--status", action="store_true", help="Inspect installation ledger health")
