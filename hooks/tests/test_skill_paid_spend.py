@@ -22,7 +22,14 @@ class TestPaidSpendProvenance(unittest.TestCase):
             self.assertIn(fact, line, fact)
 
     def test_changelog_names_private_storage_not_a_sidecar_beside_the_asset(self) -> None:
-        text = (ROOT / "changelog.d" / "starred-repo-lessons.md").read_text(encoding="utf-8")
+        fragment = ROOT / "changelog.d" / "starred-repo-lessons.md"
+        if fragment.is_file():
+            text = fragment.read_text(encoding="utf-8")
+        else:
+            changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+            found = [l for l in changelog.splitlines() if l.startswith("- **One-line lessons from starred repos**")]
+            self.assertEqual(len(found), 1, "the fragment was folded: one matching bullet must be in CHANGELOG.md")
+            text = found[0]
         self.assertIn("private storage outside served and packaged folders", text)
         self.assertNotIn("sidecar beside", text)
 
