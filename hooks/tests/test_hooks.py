@@ -7228,7 +7228,10 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(seen, ["resolved", "NONE"])
 
     def test_a_step_returns_only_after_the_new_video_frame_is_presented(self) -> None:
-        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>window.__shown = null;"
+        import base64
+
+        data = base64.b64encode(self.clip("d.mp4", frames=150).read_bytes()).decode()
+        wc, page = self.browser_page(f"<video id=v src='data:video/mp4;base64,{data}' muted></video><script>window.__shown = null;"
                                      " const v = document.getElementById('v'); v.requestVideoFrameCallback(function cb(now, m) {"
                                      " window.__shown = m.mediaTime; v.requestVideoFrameCallback(cb); });</script>")
         page.evaluate("() => document.getElementById('v').play()")
@@ -7249,19 +7252,70 @@ class TestMediaQaWebCapture(unittest.TestCase):
             self.assertEqual(page.evaluate(self.STEP, [100])["stalls"], [])
         self.assertAlmostEqual(page.evaluate(self.NOW), 0.4, delta=1e-6)
 
-    def test_a_frame_that_is_never_presented_fails_only_recorded_steps(self) -> None:
-        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>",
+    def test_a_frame_that_is_never_presented_is_reported_once_waited_for(self) -> None:
+        import time as _time
+
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=a src='v.mp4' muted></video>"
+                                     "<video id=b src='v.mp4' muted></video><script>window.__recordFrame = t => {"
+                                     " if (Math.abs(t - 0.4) < 1e-9) document.getElementById('a').currentTime = 1.5; };</script>",
                                      before="HTMLVideoElement.prototype.requestVideoFrameCallback = function () { return 0; };")
+        page.wait_for_function("[...document.querySelectorAll('video')].every(v => v.readyState >= 2)")
         page.evaluate("() => document.getElementById('v').play()")
-        self.assertEqual(page.evaluate(self.STEP, [100])["stalls"], [])
+        self.assertEqual(page.evaluate(self.STEP, [100]).get("unconfirmed"), [])
         page.evaluate("() => window.__arm()")
-        stalls = page.evaluate(self.STEP, [100])["stalls"]
-        self.assertEqual([s["why"] for s in stalls], ["frame not presented"])
-        failures = wc.capture_failures(distinct_frames=40, frames=40, page_errors=[], unseekable=[], allow_static=False,
-                                       allow_page_errors=False, stalled_seeks=[{**stalls[0], "frame": 7}])
+        started = _time.monotonic()
+        first = page.evaluate(self.STEP, [100])
+        self.assertGreater(_time.monotonic() - started, 0.9)
+        self.assertEqual((first["stalls"], [u["at"] for u in first["unconfirmed"]]), ([], [0.201]))
+        started = _time.monotonic()
+        again = page.evaluate(self.STEP, [100])
+        self.assertLess(_time.monotonic() - started, 0.9)
+        self.assertEqual([u["at"] for u in again["unconfirmed"]], [0.301])
+        page.evaluate("() => { const b = document.getElementById('b'); b.pause(); b.currentTime = 1.0; }")
+        self.assertIn(1.0, [u["at"] for u in page.evaluate(self.STEP, [100])["unconfirmed"]])
+        self.assertIn(1.5, [u["at"] for u in page.evaluate(self.STEP, [100])["unconfirmed"]])
+        self.assertEqual(page.evaluate("() => document.getElementById('v').paused"), False)
+
+    def test_an_unconfirmed_frame_fails_the_capture_only_when_it_repeats_the_previous_one(self) -> None:
+        wc = self.load()
+        unconfirmed = [{"src": "v.mp4", "at": 0.3, "frame": 7}]
+        base = dict(distinct_frames=40, frames=40, page_errors=[], unseekable=[], allow_static=False, allow_page_errors=False)
+        self.assertEqual(wc.capture_failures(**base, unconfirmed=unconfirmed, repeated=[3]), [])
+        failures = wc.capture_failures(**base, unconfirmed=unconfirmed, repeated=[7])
         self.assertEqual(len(failures), 1)
         self.assertIn("frame 7", failures[0])
-        self.assertIn("previous frame", failures[0])
+        self.assertIn("v.mp4", failures[0])
+
+        class Page:
+            def evaluate(self, script, args=None):
+                return {"t": 0.25, "stalls": [], "unconfirmed": [{"src": "v.mp4", "at": 0.25}]}
+
+        stalls: list[dict] = []
+        seen: list[dict] = []
+        wc.step_page(Page(), 100.0, None, 4, stalls, unconfirmed=seen)
+        self.assertEqual(seen, [{"src": "v.mp4", "at": 0.25, "frame": 4}])
+
+    def test_an_earlier_frame_does_not_count_for_a_later_seek(self) -> None:
+        import base64
+
+        data = base64.b64encode(self.clip("d.mp4", frames=90).read_bytes()).decode()
+        wc, page = self.browser_page(f"<video id=v src='data:video/mp4;base64,{data}' muted></video>",
+                                     before="window.__frames = []; HTMLVideoElement.prototype.requestVideoFrameCallback ="
+                                     " function (cb) { window.__frames.push(cb); return window.__frames.length; };")
+        page.wait_for_function("document.getElementById('v').readyState >= 2")
+        whys = page.evaluate("async () => { const v = document.getElementById('v'); window.__arm(); v.currentTime = 1.0; v.currentTime = 2.0;"
+                             " const step = window.__step(0, null); await new Promise(s => setTimeout(s, 300));"
+                             " window.__frames.shift()(0, { mediaTime: 1.0 }); return (await step).unconfirmed.map(u => u.at); }")
+        self.assertEqual(whys, [2.0])
+
+    def test_an_autoplay_source_changed_inside_a_frame_is_adopted_in_that_frame(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted autoplay></video><script>window.__recordFrame = t => {"
+                                     " if (Math.abs(t - 0.2) < 1e-9) document.getElementById('v').src = 'v.mp4'; };</script>")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        page.evaluate(self.STEP, [100])
+        page.evaluate(self.STEP, [100])
+        self.assertEqual(page.evaluate("document.getElementById('v').paused"), False)
 
     def test_play_loads_media_marked_preload_none(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
