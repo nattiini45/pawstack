@@ -6523,6 +6523,16 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertIn("uneven frame spacing", r.stdout)
         self.assertFalse((self.tmp / "ab.mp4").exists())
 
+    def test_spacing_allows_only_rounding_to_the_nearest_tick(self) -> None:
+        from fractions import Fraction
+
+        wc = self.load()
+        coarse = {"time_base": Fraction(1, 60), "ticks": [0, 3, 4, 6, 8]}
+        self.assertIn("frame 1 at 0.0500 s, expected 0.0333 s", wc.spacing_failure(coarse, Fraction(30)))
+        self.assertIsNone(wc.spacing_failure({"time_base": Fraction(1, 60), "ticks": [0, 2, 4, 6, 8]}, Fraction(30)))
+        ntsc = [round(i * Fraction(1001, 30000) * 15360) for i in range(300)]
+        self.assertIsNone(wc.spacing_failure({"time_base": Fraction(1, 15360), "ticks": ntsc}, Fraction(30000, 1001)))
+
     def test_compare_stacks_labelled_clips_and_refuses_identical_or_unfair_pairs(self) -> None:
         self.need_ffmpeg(drawtext=True)
         before = self.clip("before.mp4", "testsrc", frames=10)
@@ -6913,6 +6923,56 @@ class TestMediaQaWebCapture(unittest.TestCase):
         moved = times()
         self.assertAlmostEqual(moved[0], 250 + 200, delta=0.5)
         self.assertAlmostEqual(moved[1], 200, delta=0.5)
+
+    ANIM_PAGE = ("<video id=v src='v.mp4' muted></video><div id=box style='width:10px;height:10px'></div>"
+                 "<div id=css style='width:10px;height:10px;animation:slide 10s linear infinite'></div>"
+                 "<style>@keyframes slide{to{transform:translateX(100px)}}</style><script>"
+                 "window.__anim = document.getElementById('box').animate([{ transform: 'none' }, { transform: 'translateX(100px)' }],"
+                 " { duration: 10000, iterations: Infinity });"
+                 "window.__css = () => document.getElementById('css').getAnimations()[0];</script>")
+
+    def test_a_running_css_animation_follows_its_play_state_both_ways(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE)
+        page.evaluate("() => window.__arm()")
+        css = lambda: page.evaluate("() => window.__css().currentTime")
+        for n in range(3):
+            page.evaluate(self.STEP, [100])
+        start = css()
+        page.evaluate("() => { document.getElementById('css').style.animationPlayState = 'paused'; }")
+        for n in range(3):
+            page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(css(), start, delta=0.5)
+        page.evaluate("() => { document.getElementById('css').style.animationPlayState = 'running'; }")
+        for n in range(3):
+            page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(css(), start + 200, delta=0.5)
+
+    def test_owned_animations_follow_playback_rate_and_direction(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE)
+        page.evaluate("() => { window.__anim.currentTime = 5000; window.__anim.playbackRate = 2; }")
+        page.evaluate("() => window.__arm()")
+        now = lambda: page.evaluate("() => window.__anim.currentTime")
+        page.evaluate(self.STEP, [0])
+        start = now()
+        for n in range(3):
+            page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(now(), start + 600, delta=0.5)
+        self.assertEqual(page.evaluate("() => window.__anim.playbackRate"), 2)
+        page.evaluate("() => { window.__anim.playbackRate = -1; }")
+        for n in range(2):
+            page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(now(), start + 600 - 200, delta=0.5)
+
+    def test_a_page_seek_on_an_owned_animation_is_kept(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__recordFrame = t => { if (Math.abs(t - 0.2) < 1e-9)"
+                                     " requestAnimationFrame(() => { window.__anim.currentTime = 7000; }); };</script>")
+        page.evaluate("() => window.__arm()")
+        seen = []
+        for n in range(5):
+            page.evaluate(self.STEP, [100])
+            seen.append(page.evaluate("() => window.__anim.currentTime"))
+        self.assertAlmostEqual(seen[1], 7000, delta=0.5, msg=seen)
+        self.assertAlmostEqual(seen[4], 7300, delta=0.5, msg=seen)
 
     def test_a_scroll_with_no_native_frame_is_a_stall(self) -> None:
         wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video>",

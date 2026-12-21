@@ -68,17 +68,53 @@ CLOCK = r"""
   let rec0 = null;
   const vids = new Set();
   const owned = new WeakSet();
-  const nativeAnimPause = Animation.prototype.pause;
-  const nativeAnimPlay = Animation.prototype.play;
-  Animation.prototype.pause = function () { owned.delete(this); nativeAnimPause.call(this); };
-  Animation.prototype.play = function () { owned.delete(this); nativeAnimPlay.call(this); };
-  const cssHeld = a => {
-    if (typeof CSSAnimation === 'undefined' || !(a instanceof CSSAnimation) || !a.effect || !a.effect.target) return false;
-    const cs = getComputedStyle(a.effect.target, a.effect.pseudoElement || null);
-    const names = cs.animationName.split(', ');
-    const states = cs.animationPlayState.split(', ');
-    const i = Math.max(0, names.indexOf(a.animationName));
-    return states[i % states.length] === 'paused';
+  const AP = Animation.prototype;
+  const animTime = Object.getOwnPropertyDescriptor(AP, 'currentTime');
+  const animRate = Object.getOwnPropertyDescriptor(AP, 'playbackRate');
+  const nativeAnim = { play: AP.play, finish: AP.finish, reverse: AP.reverse, updatePlaybackRate: AP.updatePlaybackRate };
+  const animLocal = a => a.__local + (vt - a.__anchorVt) * a.__rate;
+  const rebase = (a, local) => { a.__local = local; a.__anchorVt = vt; };
+  const release = a => { if (owned.delete(a)) animRate.set.call(a, a.__rate); };
+  Object.defineProperty(AP, 'currentTime', {
+    configurable: true,
+    get() { return animTime.get.call(this); },
+    set(t) { animTime.set.call(this, t); if (owned.has(this)) rebase(this, animTime.get.call(this) ?? 0); },
+  });
+  Object.defineProperty(AP, 'playbackRate', {
+    configurable: true,
+    get() { return owned.has(this) ? this.__rate : animRate.get.call(this); },
+    set(r) {
+      if (!owned.has(this)) return animRate.set.call(this, r);
+      if (!this.__held) rebase(this, animLocal(this));
+      this.__rate = r;
+    },
+  });
+  AP.updatePlaybackRate = function (r) { if (owned.has(this)) this.playbackRate = r; else nativeAnim.updatePlaybackRate.call(this, r); };
+  for (const name of ['play', 'finish', 'reverse']) {
+    AP[name] = function () { release(this); return nativeAnim[name].call(this); };
+  }
+  const stepAnimations = () => {
+    for (const a of document.getAnimations()) {
+      if (!owned.has(a)) {
+        if (a.playState === 'finished' || a.playState === 'idle') continue;
+        a.__rate = animRate.get.call(a);
+        a.__held = false;
+        rebase(a, animTime.get.call(a) ?? 0);
+        animRate.set.call(a, 0);
+        owned.add(a);
+      }
+      if (a.playState === 'paused') { a.__held = true; continue; }
+      if (a.playState === 'idle') continue;
+      if (a.__held) { a.__held = false; rebase(a, animTime.get.call(a) ?? 0); }
+      const local = animLocal(a);
+      const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
+      if ((a.__rate > 0 && end !== Infinity && local >= end) || (a.__rate < 0 && local <= 0)) {
+        release(a);
+        nativeAnim.finish.call(a);
+      } else {
+        animTime.set.call(a, local);
+      }
+    }
   };
   const touched = new Set();
   const proto = HTMLMediaElement.prototype;
@@ -223,18 +259,7 @@ CLOCK = r"""
       queue.delete(id);
       try { cb(vt); } catch (e) { console.error(e); }
     }
-    for (const a of document.getAnimations()) {
-      if (owned.has(a) && (a.playState === 'running' || cssHeld(a))) owned.delete(a);
-      if (!owned.has(a)) {
-        if (a.playState === 'paused') continue;
-        a.__v0 = vt - (a.currentTime || 0);
-        nativeAnimPause.call(a);
-        owned.add(a);
-      }
-      const t = vt - a.__v0;
-      const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
-      if (end !== Infinity && t >= end) a.finish(); else a.currentTime = t;
-    }
+    stepAnimations();
     stalls.push(...await sync());
     if (rec0 !== null) stalls.push(...broken());
     return { t: rec0 === null ? 0 : (vt - rec0) / 1000, stalls };
@@ -445,7 +470,7 @@ def probe(path: Path) -> dict:
 
 
 def spacing_failure(p: dict, rate: Fraction) -> str | None:
-    """Each frame must sit at its index / rate from the first, within one time-base tick."""
+    """Each frame must sit at its index / rate from the first, rounded to the nearest time-base tick."""
     tick, ticks = p["time_base"], p["ticks"]
     if not tick or not ticks or not rate:
         return None
@@ -453,7 +478,7 @@ def spacing_failure(p: dict, rate: Fraction) -> str | None:
         if t is None:
             return f"frame {i} has no timestamp: uneven frame spacing cannot be ruled out"
         at, want = (t - ticks[0]) * tick, Fraction(i) / rate
-        if abs(at - want) > tick:
+        if abs(at - want) > tick / 2:
             return f"frame {i} at {float(at):.4f} s, expected {float(want):.4f} s: uneven frame spacing"
     return None
 
