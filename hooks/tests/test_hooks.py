@@ -6579,9 +6579,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
             self.skipTest(f"no usable browser: {str(exc).splitlines()[0]}")
         stack.callback(browser.close)
         page = browser.new_page()
-        if before:
-            page.add_init_script(before)
-        page.add_init_script(wc.CLOCK)
+        page.add_init_script(before + "\n;\n" + wc.CLOCK if before else wc.CLOCK)
         page.goto(page_file.as_uri())
         page.wait_for_function("document.getElementById('v').readyState >= 1")
         return wc, page
@@ -6851,6 +6849,17 @@ class TestMediaQaWebCapture(unittest.TestCase):
         elapsed = _time.monotonic() - started
         self.assertEqual(len(stalls), 1, stalls)
         self.assertLess(elapsed, 5.8)
+
+    def test_a_landing_after_the_deadline_is_a_stall(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "const v = document.getElementById('v');"
+                                     "v.addEventListener('seeked', () => { if (!window.__slow) return;"
+                                     " const end = window.__realNow() + 5500; while (window.__realNow() < end); });"
+                                     "window.__recordFrame = () => { window.__slow = true; v.currentTime = 2; };</script>",
+                                     before="window.__realNow = performance.now.bind(performance);")
+        page.evaluate("() => window.__arm()")
+        stalls = page.evaluate(self.STEP, [0])["stalls"]
+        self.assertEqual([s["why"] for s in stalls], ["timeout"], stalls)
 
     def test_a_scroll_with_no_native_frame_is_a_stall(self) -> None:
         wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video>",

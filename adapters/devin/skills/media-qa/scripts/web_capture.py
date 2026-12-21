@@ -141,6 +141,7 @@ CLOCK = r"""
     const check = () => {
       if (v.error) return finish('media error ' + v.error.code);
       if (v.seeking || v.readyState < 2) return;
+      if (realNow() > deadline) return finish(chained ? 'chain' : 'timeout');
       finish(Math.abs(native(v) - goal(v)) > tolerance() ? 'landed' : null);
     };
     for (const e of events) v.addEventListener(e, check);
