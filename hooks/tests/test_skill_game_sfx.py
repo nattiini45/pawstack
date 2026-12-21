@@ -180,3 +180,22 @@ class TestGameSfxPointer(unittest.TestCase):
         self.assertTrue(any("silent" in f for f in v["fails"]), v)
         code, v = self.run_map(self.edited(2, silent=True))
         self.assertEqual(code, 0, v)
+
+    def test_a_cut_more_than_one_frame_from_a_boundary_fails_at_high_frame_rates(self) -> None:
+        code, v = self.run_map(self.GOOD, "--cuts", f"{2.2 + 1 / 240:.9f}", "--fps", "240")
+        self.assertEqual(code, 0, v)
+        code, v = self.run_map(self.GOOD, "--cuts", f"{2.2 + 2 / 240:.9f}", "--fps", "240")
+        self.assertEqual(code, 1, v)
+        self.assertIn("falls inside a segment", v["fails"][0])
+
+    def test_non_boolean_silent_and_hero_flags_are_bad_input(self) -> None:
+        for change, says in (({"silent": "yes"}, "'silent' must be true or false"),
+                             ({"silent": 0}, "'silent' must be true or false"),
+                             ({"silent": None}, "'silent' must be true or false"),
+                             ({"hero": "yes"}, "'hero' must be true or false"),
+                             ({"hero": 1}, "'hero' must be true or false")):
+            p = self.tmp / "map.json"
+            p.write_text(json.dumps(self.edited(0, **change)), encoding="utf-8")
+            r = _run_py(self.TOOL, [str(p)])
+            self.assertEqual(r.returncode, 2, (change, r.stdout + r.stderr))
+            self.assertIn(says, r.stderr)

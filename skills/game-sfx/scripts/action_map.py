@@ -72,6 +72,9 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
         if end > duration + 0.05:
             fails.append(f"{where} ends at {end:g} s, past the {duration:g} s picture")
         prev_end = end
+        for flag in ("silent", "hero"):
+            if flag in s and not isinstance(s[flag], bool):
+                raise BadInput(f"{where}: '{flag}' must be true or false")
         if s.get("silent") is True:
             if s.get("hero") is True or s.get("sound") not in (None, ""):
                 fails.append(f"{where}: marked silent but also names a sound or a hero beat; pick one")
@@ -97,7 +100,7 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
     for s in segs:
         if isinstance(s, dict):
             bounds.update((num(s, "start", "segment"), num(s, "end", "segment")))
-    slack = max(TOL, 1.0 / fps) + EPS
+    slack = 1.0 / fps + EPS
     for c in cuts:
         if not 0 < c < duration:
             raise BadInput(f"cut {c:g} s lies outside the picture (0-{duration:g} s)")
