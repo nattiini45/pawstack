@@ -376,7 +376,22 @@ CLOCK = r"""
     return settle(v, deadline, chained);
   };
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-  const checkpoint = () => new Promise(resolve => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); resolve(); }; c.port2.postMessage(0); });
+  const dispatchFrame = ids => new Promise(resolve => {
+    if (!ids.length) return resolve();
+    const done = new Set();
+    const run = id => {
+      if (done.has(id)) return;
+      done.add(id);
+      const cb = queue.get(id);
+      if (cb) {
+        queue.delete(id);
+        try { cb(vt); } catch (e) { console.error(e); }
+      }
+      if (done.size === ids.length) { clearTimeout(timer); resolve(); }
+    };
+    const timer = setTimeout(() => { for (const id of ids) run(id); }, 1000);
+    for (const id of ids) nativeFrame(() => run(id));
+  });
   const sync = async (cap = Infinity) => {
     for (const v of vids) if (v.__playing) touched.add(v);
     const out = [];
@@ -487,14 +502,7 @@ CLOCK = r"""
     adopt();
     stalls.push(...await sync());
     const deadline = realNow() + 5000;
-    const ids = [...queue.keys()];
-    for (const [i, id] of ids.entries()) {
-      const cb = queue.get(id);
-      if (!cb) continue;
-      queue.delete(id);
-      try { cb(vt); } catch (e) { console.error(e); }
-      if (i < ids.length - 1) await checkpoint();
-    }
+    await dispatchFrame([...queue.keys()]);
     stepAnimations();
     const unconfirmed = [];
     for (;;) {
@@ -821,52 +829,57 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
     lh = max(24, round(pw * 0.09 / 2) * 2)
     n = max(pa["frames"], pb["frames"])
     fontfile = find_font(font)
-    fd, staged_name = tempfile.mkstemp(prefix=f"{out.stem}.partial-", suffix=out.suffix, dir=out.parent)
-    os.close(fd)
-    staged = Path(staged_name)
-    mask = os.umask(0)
-    os.umask(mask)
-    os.chmod(staged, 0o666 & ~mask)
-    with tempfile.TemporaryDirectory() as tmp:
-        tmpdir = Path(tmp)
-        draw_font = ""
-        if fontfile:
-            shutil.copyfile(fontfile, tmpdir / "label.ttf")
-            draw_font = ":fontfile=label.ttf"
-        graph = []
-        for i, (p, label) in enumerate(zip((pa, pb), labels)):
-            (tmpdir / f"label{i}.txt").write_text(label, encoding="utf-8")
-            pad_to = max(ph) if layout == "side" else ph[i]
-            graph.append(
-                f"[{i}:v]scale={pw}:{ph[i]}:flags=lanczos,setsar=1,format=yuv420p,"
-                f"tpad=stop_mode=clone:stop={n - p['frames']},"
-                f"pad={pw}:{pad_to + lh}:0:{lh}:color=0x111111,"
-                f"drawtext=textfile=label{i}.txt:expansion=none{draw_font}:fontsize={round(lh * 0.6)}:"
-                f"fontcolor=white:x={max(6, lh // 3)}:y=({lh}-th)/2[v{i}]"
-            )
-        graph.append(f"[v0][v1]{'vstack' if layout == 'stack' else 'hstack'}=inputs=2,format=yuv420p[out]")
-        rate = rate_text(ra)
-        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(a.resolve()), "-i", str(b.resolve()), "-filter_complex", ";".join(graph),
-               "-map", "[out]", "-frames:v", str(n), "-r", rate, "-c:v", "libx264", "-preset", "slow", "-crf", "16",
-               "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-               "-movflags", "+faststart", "-an", str(staged.resolve())]
-        try:
+    staged = partial_path(out)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            draw_font = ""
+            if fontfile:
+                shutil.copyfile(fontfile, tmpdir / "label.ttf")
+                draw_font = ":fontfile=label.ttf"
+            graph = []
+            for i, (p, label) in enumerate(zip((pa, pb), labels)):
+                (tmpdir / f"label{i}.txt").write_text(label, encoding="utf-8")
+                pad_to = max(ph) if layout == "side" else ph[i]
+                graph.append(
+                    f"[{i}:v]scale={pw}:{ph[i]}:flags=lanczos,setsar=1,format=yuv420p,"
+                    f"tpad=stop_mode=clone:stop={n - p['frames']},"
+                    f"pad={pw}:{pad_to + lh}:0:{lh}:color=0x111111,"
+                    f"drawtext=textfile=label{i}.txt:expansion=none{draw_font}:fontsize={round(lh * 0.6)}:"
+                    f"fontcolor=white:x={max(6, lh // 3)}:y=({lh}-th)/2[v{i}]"
+                )
+            graph.append(f"[v0][v1]{'vstack' if layout == 'stack' else 'hstack'}=inputs=2,format=yuv420p[out]")
+            rate = rate_text(ra)
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(a.resolve()), "-i", str(b.resolve()), "-filter_complex", ";".join(graph),
+                   "-map", "[out]", "-frames:v", str(n), "-r", rate, "-c:v", "libx264", "-preset", "slow", "-crf", "16",
+                   "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                   "-movflags", "+faststart", "-an", str(staged.resolve())]
             r = subprocess.run(cmd, cwd=tmpdir, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode != 0:
                 raise UsageError(f"ffmpeg failed: {r.stderr.strip()}")
             check = verify_clip(staged, ra, n)
             if not check["failures"]:
                 os.replace(staged, out)
-        finally:
-            staged.unlink(missing_ok=True)
-    summary = {"out": str(out), "layout": layout, "labels": labels, "fps": rate, "frames": check["frames"],
-               "size": check["size"], "font": Path(fontfile).name if fontfile else "ffmpeg default"}
-    return summary, check["failures"]
+        summary = {"out": str(out), "layout": layout, "labels": labels, "fps": rate, "frames": check["frames"],
+                   "size": check["size"], "font": Path(fontfile).name if fontfile else "ffmpeg default"}
+        return summary, check["failures"]
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 # record --------------------------------------------------------------------
+def reserve(directory: Path, prefix: str, suffix: str = "") -> Path:
+    """A new empty file only this run owns, with the mode a normal write would get."""
+    fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
+    os.close(fd)
+    mask = os.umask(0)
+    os.umask(mask)
+    os.chmod(name, 0o666 & ~mask)
+    return Path(name)
+
+
 def partial_path(out: Path) -> Path:
-    return out.with_name(f"{out.stem}.partial-{os.getpid()}{out.suffix}")
+    return reserve(out.parent, f"{out.stem}.partial-", out.suffix)
 
 
 def output_paths(out: Path) -> list[Path]:
@@ -892,15 +905,17 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
     except UsageError:
         tmp.unlink(missing_ok=True)
         raise
-    tag = f".partial-{os.getpid()}"
-    staged = side.with_name(side.name + tag)
+    reserved: list[Path] = []
     kept: list[tuple[Path, Path]] = []
     placed: list[Path] = []
     try:
+        staged = reserve(side.parent, side.name + ".partial-")
+        reserved.append(staged)
         staged.write_text(json.dumps({**manifest, "clip": final.name}, indent=2) + "\n", encoding="utf-8")
         for target in (final, side):
             if target.exists():
-                backup = target.with_name(target.name + f".prev-{os.getpid()}")
+                backup = reserve(target.parent, target.name + ".prev-")
+                reserved.append(backup)
                 os.replace(target, backup)
                 kept.append((backup, target))
         os.replace(tmp, final)
@@ -912,7 +927,9 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
             target.unlink(missing_ok=True)
         for backup, target in kept:
             os.replace(backup, target)
-        staged.unlink(missing_ok=True)
+        for path in reserved:
+            if path not in placed:
+                path.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
         raise
     for backup, _ in kept:
@@ -979,11 +996,11 @@ def record(args: argparse.Namespace) -> int:
     stalls: list[dict] = []
     unconfirmed: list[dict] = []
     drift: list[str] = []
-    tmp = partial_path(out)
     ffmpeg_version = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.splitlines()[:1]
     out.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     ff = None
+    tmp = partial_path(out)
     try:
         with sync_playwright() as pw:
             browser = launch(pw, args.browser, args.browser_path)

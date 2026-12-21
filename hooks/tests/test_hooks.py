@@ -7684,9 +7684,13 @@ class TestMediaQaWebCapture(unittest.TestCase):
         before = self.clip("before.mp4", "testsrc", frames=6)
         plain = self.clip("plain.mp4", "testsrc2", frames=6)
         rotated = self.tmp / "rotated.mp4"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-display_rotation", "90", "-i", str(plain), "-c", "copy", str(rotated)],
-                       check=True, capture_output=True, timeout=60)
         wc = self.load()
+        for args in (["-display_rotation", "90", "-i", str(plain), "-c", "copy"], ["-i", str(plain), "-c", "copy", "-metadata:s:v:0", "rotate=90"]):
+            made = subprocess.run(["ffmpeg", "-v", "error", "-y", *args, str(rotated)], capture_output=True, timeout=60)
+            if made.returncode == 0 and wc.probe(rotated)["rotation"] % 180:
+                break
+        else:
+            self.skipTest("this ffmpeg cannot write display rotation metadata")
         self.assertEqual(wc.display_size(wc.probe(rotated)), (90, 160))
         out = self.tmp / "ab.mp4"
         r = self.run_tool("compare", str(before), str(rotated), str(out), "--width", "160")
@@ -7783,8 +7787,60 @@ class TestMediaQaWebCapture(unittest.TestCase):
                                capture_output=True, text=True, timeout=45, env=_clean_env(None))
         except subprocess.TimeoutExpired:
             self.fail("a positive --ready-timeout turned into no navigation timeout")
+        if "Executable doesn't exist" in r.stderr or "browserType.launch" in r.stderr:
+            self.skipTest("no usable browser for Playwright")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("browser step failed", r.stderr)
+        self.assertIn("Page.goto: Timeout 1ms exceeded", r.stderr)
+
+    def test_record_and_publish_leave_pid_named_neighbours_alone(self) -> None:
+        import contextlib
+
+        wc = self.load()
+        out = self.tmp / "o.mp4"
+        pid = os.getpid()
+        names = [f"o.partial-{pid}.mp4", f"o.json.partial-{pid}", f"o.mp4.prev-{pid}", f"o.json.prev-{pid}"]
+        for name in names:
+            (self.tmp / name).write_bytes(b"neighbour")
+        out.write_bytes(b"good clip")
+        (self.tmp / "o.json").write_text("{}", encoding="utf-8")
+        tmp = wc.partial_path(out)
+        tmp.write_bytes(b"new clip")
+        self.assertEqual(wc.publish(tmp, out, {"verdict": "pass"}, passed=True), out)
+        self.assertEqual(out.read_bytes(), b"new clip")
+        for name in names:
+            self.assertEqual((self.tmp / name).read_bytes(), b"neighbour", name)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), sorted(names + ["o.json", "o.mp4"]))
+        if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                code = wc.main(["record", "http://127.0.0.1:9/", str(out), "--browser-path", str(self.tmp / "no-such-browser")])
+            self.assertEqual(code, 2)
+            for name in names:
+                self.assertEqual((self.tmp / name).read_bytes(), b"neighbour", name)
+            self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), sorted(names + ["o.json", "o.mp4"]))
+
+    def test_a_message_posted_from_one_animation_frame_waits_for_the_whole_batch(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__ran = []; window.__recordFrame = t => { if (t !== 0) return;"
+                                     " let b = 0; requestAnimationFrame(() => { window.__ran.push('a');"
+                                     "  const ch = new MessageChannel(); ch.port1.onmessage = () => { window.__ran.push('message'); cancelAnimationFrame(b); };"
+                                     "  ch.port2.postMessage(0); });"
+                                     " b = requestAnimationFrame(() => window.__ran.push('b')); };</script>")
+        page.evaluate("() => window.__arm()")
+        for n in range(2):
+            page.evaluate(self.STEP, [wc.step_ms(n, 10)])
+        self.assertEqual(page.evaluate("window.__ran")[:2], ["a", "b"])
+
+    def test_compare_removes_its_reserved_file_when_setup_fails(self) -> None:
+        self.need_ffmpeg(drawtext=True)
+        before = self.clip("before.mp4", "testsrc", frames=6)
+        after = self.clip("after.mp4", "testsrc2", frames=6)
+        font = self.tmp / "font.ttf"
+        font.write_bytes(b"not really a font")
+        wc = self.load()
+        with mock.patch.object(wc.shutil, "copyfile", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(OSError):
+                wc.compare(before, after, self.tmp / "ab.mp4", ["Before", "After"], "stack", 160, str(font))
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["after.mp4", "before.mp4", "font.ttf"])
 
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
