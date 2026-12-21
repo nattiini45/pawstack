@@ -510,6 +510,12 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertNotIn(("bad", "evil@latest"), c_rows, "symlinked .codex directory must not be traversed")
         self.assertTrue(any(srv == "(config)" and res == "REVIEW" for (srv, _), res in c_rows.items()), c_rows)
         self.assertEqual(self.check(str(codex_scan), "--strict").returncode, 1)
+        # F71: explicitly passing a linked .codex directory alongside a clean config must inspect its config.toml.
+        if sys.version_info >= (3, 11):
+            exp_code, exp_rows = self.rows(str(codex_scan / ".mcp.json"), str(codex_scan / ".codex"))
+            self.assertEqual(exp_code, 1, exp_rows)
+            self.assertEqual(exp_rows[("ok", "pinned@1.0.0")], "SAFE", exp_rows)
+            self.assertEqual(exp_rows[("bad", "evil@latest")], "HIGH", exp_rows)
 
     def test_runner_prefix_options_extras_json_constants_and_nested_cmd(self) -> None:
         # F65: global runner options before subcommands must still classify mutable selectors as HIGH (exit 1).
@@ -533,31 +539,47 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             if name == "pnpm_multi":
                 self.assertEqual(rows[(name, "b@1.0.0")], "SAFE", rows)
 
-        # F66 & F69: allow whitespace before extras (so unpinned 'pkg [extra]' is HIGH) and reject malformed suffixes/brackets.
+        # F66, F69 & F72: padded requirements and empty/spaced extras classify bare (HIGH), ranged (MEDIUM) and pinned (SAFE).
         unpinned_ex = self.write("unpinned_ex/.mcp.json", self.servers(
-            spaced_unpinned=["uvx", "--from", "pkg [extra]", "cmd"]))
+            spaced_unpinned=["uvx", "--from", "pkg [extra]", "cmd"],
+            empty_bare=["uvx", "--from", "pkg[]", "cmd"],
+            padded_bare=["uvx", "--from", "  pkg[ ]  ", "cmd"],
+            padded_range=["uvx", "--from", "  pkg [ ] >= 1.0  ", "cmd"],
+            empty_range=["uvx", "--from", "pkg[]>=1.0", "cmd"]))
         ux_code, ux_rows = self.rows(str(unpinned_ex))
         self.assertEqual(ux_code, 1, ux_rows)
         self.assertEqual(ux_rows[("spaced_unpinned", "pkg [extra]")], "HIGH")
+        self.assertEqual(ux_rows[("empty_bare", "pkg[]")], "HIGH")
+        self.assertEqual(ux_rows[("padded_bare", "  pkg[ ]  ")], "HIGH")
+        self.assertEqual(ux_rows[("padded_range", "  pkg [ ] >= 1.0  ")], "MEDIUM")
+        self.assertEqual(ux_rows[("empty_range", "pkg[]>=1.0")], "MEDIUM")
 
         ex_cfg = self.write("extras/.mcp.json", self.servers(
             ok_ex=["uvx", "--from", "pkg[extra1, extra2]==1.2.3", "cmd"],
             ok_spaced=["uvx", "--from", "pkg [extra] == 1.2.3", "cmd"],
+            ok_empty=["uvx", "--from", "pkg[]==1.2.3", "cmd"],
+            ok_padded=["uvx", "--from", "  pkg[ ] == 1.2.3  ", "cmd"],
             bad_ver=["uvx", "--from", "pkg==1.2.3[bogus]", "cmd"],
             bad_both=["uvx", "--from", "pkg[extra]==1.2.3[bogus]", "cmd"],
             bad_suffix=["uvx", "--from", "pkg[extra]bogus==1.2.3", "cmd"],
             bad_at=["uvx", "pkg@1.2.3[bogus]"],
-            empty_ex=["uvx", "--from", "pkg[]==1.2.3", "cmd"],
+            bad_comma=["uvx", "--from", "pkg[a,]==1.2.3", "cmd"],
+            bad_lead_comma=["uvx", "--from", "pkg[,a]==1.2.3", "cmd"],
+            bad_empty_elem=["uvx", "--from", "pkg[a,,b]==1.2.3", "cmd"],
             double_ex=["uvx", "--from", "pkg[a][b]==1.2.3", "cmd"]))
         ex_code, ex_rows = self.rows(str(ex_cfg))
         self.assertEqual(ex_code, 0, ex_rows)
         self.assertEqual(ex_rows[("ok_ex", "pkg[extra1, extra2]==1.2.3")], "SAFE")
         self.assertEqual(ex_rows[("ok_spaced", "pkg [extra] == 1.2.3")], "SAFE")
+        self.assertEqual(ex_rows[("ok_empty", "pkg[]==1.2.3")], "SAFE")
+        self.assertEqual(ex_rows[("ok_padded", "  pkg[ ] == 1.2.3  ")], "SAFE")
         self.assertEqual(ex_rows[("bad_ver", "pkg==1.2.3[bogus]")], "REVIEW")
         self.assertEqual(ex_rows[("bad_both", "pkg[extra]==1.2.3[bogus]")], "REVIEW")
         self.assertEqual(ex_rows[("bad_suffix", "pkg[extra]bogus==1.2.3")], "REVIEW")
         self.assertEqual(ex_rows[("bad_at", "pkg@1.2.3[bogus]")], "REVIEW")
-        self.assertEqual(ex_rows[("empty_ex", "pkg[]==1.2.3")], "REVIEW")
+        self.assertEqual(ex_rows[("bad_comma", "pkg[a,]==1.2.3")], "REVIEW")
+        self.assertEqual(ex_rows[("bad_lead_comma", "pkg[,a]==1.2.3")], "REVIEW")
+        self.assertEqual(ex_rows[("bad_empty_elem", "pkg[a,,b]==1.2.3")], "REVIEW")
         self.assertEqual(ex_rows[("double_ex", "pkg[a][b]==1.2.3")], "REVIEW")
         self.assertEqual(self.check(str(ex_cfg), "--strict").returncode, 1)
 

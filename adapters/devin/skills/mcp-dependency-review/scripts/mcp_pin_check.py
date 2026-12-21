@@ -80,7 +80,7 @@ SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\
 PEP440 = re.compile(r"^(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$", re.ASCII)
 _PY_IDENT = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
 PY_DIST_NAME = re.compile(rf"^{_PY_IDENT}$", re.ASCII)
-PY_LEADING_EXTRAS = re.compile(rf"^({_PY_IDENT})[ \t]*\[(\s*{_PY_IDENT}(?:\s*,\s*{_PY_IDENT})*\s*)\](@.*|\s*[=<>!~].*|\s*)$", re.ASCII)
+PY_LEADING_EXTRAS = re.compile(rf"^({_PY_IDENT})[ \t]*\[(?:\s*{_PY_IDENT}(?:\s*,\s*{_PY_IDENT})*)?\s*\](@.*|\s*[=<>!~].*|\s*)$", re.ASCII)
 MAX_CMD_UNWRAP = 8
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
@@ -152,12 +152,13 @@ def classify_npm(spec: str) -> dict:
 
 
 def classify_python(spec: str) -> dict:
-    if spec.startswith(("-e", ".", "/", "~", "git+", "hg+", "svn+", "bzr+")) or "://" in spec or " @ " in spec or \
-            "/" in spec or "\\" in spec or re.match(r"^[A-Za-z]:[\\/]", spec) or \
-            spec.endswith((".whl", ".tar.gz", ".zip")):
+    raw = spec.strip()
+    if raw.startswith(("-e", ".", "/", "~", "git+", "hg+", "svn+", "bzr+")) or "://" in raw or " @ " in raw or \
+            "/" in raw or "\\" in raw or re.match(r"^[A-Za-z]:[\\/]", raw) or \
+            raw.endswith((".whl", ".tar.gz", ".zip")):
         return finding("REVIEW", spec, "local, URL or VCS source: review the source and its integrity")
-    m_extra = PY_LEADING_EXTRAS.match(spec)
-    name = (m_extra.group(1) + m_extra.group(3)).strip() if m_extra else spec
+    m_extra = PY_LEADING_EXTRAS.match(raw)
+    name = (m_extra.group(1) + m_extra.group(2)).strip() if m_extra else raw
     if "[" in name or "]" in name:
         return finding("REVIEW", spec, "malformed extras or unexpected brackets in selector")
     if "$" in name or "{" in name:
@@ -687,7 +688,7 @@ def discover(root: Path) -> tuple[list[Path], list[Path]]:
         except OSError as exc:
             raise UsageError(f"{d}: cannot scan directory ({exc})") from exc
         try:
-            in_codex = d.resolve().name == ".codex"
+            in_codex = d.name == ".codex" or d.resolve().name == ".codex"
         except (OSError, RuntimeError):
             in_codex = d.name == ".codex"
         subdirs: list[Path] = []
