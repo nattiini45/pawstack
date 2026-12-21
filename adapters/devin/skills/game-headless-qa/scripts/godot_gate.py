@@ -149,6 +149,9 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
         raise SystemExit(f"godot_gate: cannot start {cmd[0]!r}: {exc}") from None
     job = _win_attach_job(proc)
     if WINDOWS:
+        if job is None:
+            _kill_tree(proc, job)
+            raise SystemExit(f"godot_gate: cannot attach job object to {cmd[0]!r}")
         try:
             _win_resume(proc)
         except (OSError, AttributeError, ValueError) as exc:
@@ -157,6 +160,7 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
             raise SystemExit(f"godot_gate: cannot resume {cmd[0]!r}: {exc}") from None
     chunks: list[bytes] = []
     eof = [False]
+    eof_at: list[float | None] = [None]
     fd = proc.stdout.fileno()
 
     def reader() -> None:
@@ -164,6 +168,7 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
             while True:
                 block = os.read(fd, 65536)
                 if not block:
+                    eof_at[0] = time.monotonic()
                     eof[0] = True
                     return
                 chunks.append(block)
@@ -184,11 +189,13 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
             hit_deadline = remaining <= DRAIN_TIMEOUT
             pump.join(min(DRAIN_TIMEOUT, remaining))
             complete = eof[0] and not pump.is_alive()
-            if not complete:
-                if hit_deadline or time.monotonic() >= deadline:
+            late_eof = eof_at[0] is not None and eof_at[0] > deadline
+            if not complete or late_eof:
+                if late_eof or hit_deadline or time.monotonic() >= deadline:
                     code = None
-                _kill_tree(proc, job)
-                pump.join(DRAIN_TIMEOUT)
+                if not complete:
+                    _kill_tree(proc, job)
+                    pump.join(DRAIN_TIMEOUT)
         else:
             pump.join(DRAIN_TIMEOUT)
             complete = eof[0] and not pump.is_alive()
@@ -295,7 +302,11 @@ def cmd_run(a: argparse.Namespace) -> int:
             (allowed if any(r.search(ln) for r in allow) else script_errors).append(ln.strip())
         elif ENGINE_ERROR.search(ln) and classify_leak_line(ln) is None:
             (allowed if any(r.search(ln) for r in allow) else errors).append(ln.strip())
-    missing = [m for m in a.marker if not any(m in ln for ln in lines)]
+    if getattr(a, "marker_substring", False):
+        missing = [m for m in a.marker if not any(m in ln for ln in lines)]
+    else:
+        stripped_lines = {ln.strip() for ln in lines}
+        missing = [m for m in a.marker if m.strip() not in stripped_lines]
     fails = []
     if code is None:
         fails.append(f"timeout: no exit within {a.timeout:g} s; process group killed")
@@ -355,13 +366,29 @@ def cmd_tscn(a: argparse.Namespace) -> int:
     if not text.lstrip().startswith("[gd_scene"):
         raise SystemExit(f"godot_gate tscn: {p} is not a text scene (.tscn); save as text to read it back")
     paths = []
+    in_str = False
     for line in text.splitlines():
-        m = NODE.match(line.strip())
-        if not m:
-            continue
-        attrs = {k: v.strip('"') for k, v in ATTR.findall(m.group(1))}
-        name, parent = attrs.get("name", ""), attrs.get("parent")
-        paths.append("." if parent is None else (name if parent == "." else f"{parent}/{name}"))
+        if not in_str:
+            m = NODE.match(line.strip())
+            if m:
+                attrs = {k: v.strip('"') for k, v in ATTR.findall(m.group(1))}
+                name, parent = attrs.get("name", ""), attrs.get("parent")
+                paths.append("." if parent is None else (name if parent == "." else f"{parent}/{name}"))
+        i, n = 0, len(line)
+        while i < n:
+            ch = line[i]
+            if in_str:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+            else:
+                if ch == ";":
+                    break
+                if ch == '"':
+                    in_str = True
+            i += 1
     fails = []
     if a.expect_nodes is not None and len(paths) != a.expect_nodes:
         fails.append(f"{len(paths)} node(s) saved, expected {a.expect_nodes}")
@@ -379,6 +406,8 @@ def cmd_tscn(a: argparse.Namespace) -> int:
 def cmd_canary(a: argparse.Namespace) -> int:
     if not a.cmd:
         raise SystemExit("godot_gate canary: give the command after --")
+    if a.expect_diag is not None and not a.expect_diag.strip():
+        raise SystemExit("godot_gate canary: --expect-diag must be non-blank")
     if a.expect_exit is None and not a.expect_diag:
         raise SystemExit("godot_gate canary: give --expect-exit N or --expect-diag TEXT: a non-zero exit alone can be a usage error")
     code, out, complete = run_bounded(a.cmd, a.timeout)
@@ -416,6 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run")
     r.add_argument("--timeout", type=float, required=True)
     r.add_argument("--marker", action="append", required=True)
+    r.add_argument("--marker-substring", action="store_true")
     r.add_argument("--allow-error", action="append", default=[])
     r.add_argument("--log")
     r.add_argument("--leaks")

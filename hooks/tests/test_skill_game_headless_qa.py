@@ -144,6 +144,13 @@ class TestGodotHeadlessGate(unittest.TestCase):
                             *self.godot(self.EDITOR_LOG, 0))
         self.assertEqual(code, 1)
         self.assertEqual(v["markers_missing"], ["doctor: validated"])
+        code, v = self.gate("run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--",
+                            *self.godot("wrapper: expecting PROBE_RUN_OK after scene loads\n", 0))
+        self.assertEqual(code, 1, "mentioning the marker in another line must not count as printing it")
+        self.assertEqual(v["markers_missing"], ["PROBE_RUN_OK"])
+        code, v = self.gate("run", "--timeout", "10", "--marker", "doctor: validated", "--marker-substring", "--",
+                            *self.godot("doctor: validated 4 scenes\n", 0))
+        self.assertEqual(code, 0, v)
 
     def test_gdunit_v6_headless_refusal_names_its_cause(self) -> None:
         code, v = self.gate("run", "--timeout", "10", "--marker", "SUITE_FINISHED", "--", *self.godot("", 103))
@@ -210,6 +217,20 @@ class TestGodotHeadlessGate(unittest.TestCase):
         self.assertEqual(v["paths"], [".", "A", "A/B", "A/B/C"])
         code, v = self.gate("tscn", str(full), "--max-bytes", "64")
         self.assertEqual(code, 1)
+        labeled = self.tmp / "label.tscn"
+        labeled.write_text(
+            self.OWNER_CHAIN_TSCN
+            + 'text = "Header\\n\n'
+            + '[node name=\\"C\\" type=\\"MeshInstance3D\\" parent=\\"A/B\\"]\n'
+            + '[node name=Fake type=Node parent=.]\n'
+            + 'footer"\n',
+            encoding="utf-8",
+        )
+        code, v = self.gate("tscn", str(labeled), "--expect-nodes", "2", "--require", "A/B/C")
+        self.assertEqual(code, 1, v)
+        self.assertEqual(v["nodes"], 2, v)
+        self.assertEqual(v["paths"], [".", "A"], v)
+        self.assertEqual(v["fails"], ["missing node path(s): A/B/C"], v)
 
     def test_scene_read_back_refuses_binary_scenes_and_empty_expectations(self) -> None:
         scn = self.tmp / "x.scn"
@@ -251,6 +272,16 @@ class TestGodotHeadlessGate(unittest.TestCase):
         bare = _run_py(self.GATE, ["canary", "--timeout", "10", "--", *self.godot("bad_test.gd: error\n", 1)])
         self.assertEqual(bare.returncode, 2, bare.stdout + bare.stderr)
         self.assertIn("--expect-exit", bare.stderr)
+        marker = self.tmp / "blank-diag-should-not-run"
+        for blank in ("", "   "):
+            b = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-diag", blank, "--",
+                                    sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).write_text('ran'); raise SystemExit(1)"])
+            self.assertEqual(b.returncode, 2, (blank, b.stdout + b.stderr))
+            self.assertFalse(marker.exists(), "blank --expect-diag must fail before launching the command")
+            b2 = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--expect-diag", blank, "--",
+                                     sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).write_text('ran'); raise SystemExit(1)"])
+            self.assertEqual(b2.returncode, 2, (blank, b2.stdout + b2.stderr))
+            self.assertFalse(marker.exists(), "blank --expect-diag paired with --expect-exit must still be rejected")
         for code, says in ((103, "gdUnit4 v6 refuses headless mode"), (126, "could not run"), (127, "could not run")):
             r = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--", *self.godot("", code)])
             self.assertEqual(r.returncode, 1, (code, r.stdout + r.stderr))
@@ -454,6 +485,65 @@ class TestGodotHeadlessGate(unittest.TestCase):
                 os.close(r_fd2)
             with contextlib.suppress(OSError):
                 os.close(w_fd2)
+
+        r_fd3, w_fd3 = os.pipe()
+        attach_kills = []
+        resumed = []
+
+        class FakeProc3:
+            pid = 9003
+            _handle = 999
+            stdout = os.fdopen(r_fd3, "rb")
+
+            def kill(proc_self):
+                pass
+
+        try:
+            with (mock.patch.object(mod, "WINDOWS", True),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=FakeProc3()),
+                  mock.patch.object(mod, "_win_attach_job", return_value=None),
+                  mock.patch.object(mod, "_win_resume", side_effect=lambda p: resumed.append(p.pid)),
+                  mock.patch.object(mod, "_kill_tree", side_effect=lambda p, j=None: attach_kills.append((p.pid, j)))):
+                with self.assertRaises(SystemExit):
+                    mod.run_bounded(["godot"], 5.0)
+            self.assertEqual(resumed, [], "suspended runner must never resume when job attachment fails")
+            self.assertEqual(attach_kills, [(9003, None)])
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(r_fd3)
+            with contextlib.suppress(OSError):
+                os.close(w_fd3)
+
+        # Late EOF arriving after deadline must still fail with timeout even if pump finishes before check.
+        import time as _time
+        r_fd4, w_fd4 = os.pipe()
+        real_sleep = _time.sleep
+
+        class FakeProc4:
+            pid = 9004
+            stdout = os.fdopen(r_fd4, "rb")
+
+            def wait(proc_self, timeout=None):
+                os.write(w_fd4, b"PROBE_RUN_OK\n")
+                os.close(w_fd4)
+                real_sleep(0.05)
+                return 0
+
+            def kill(proc_self):
+                pass
+
+        clock = iter([100.0, 102.0, 102.0, 102.0, 102.0])
+        try:
+            with (mock.patch.object(mod, "WINDOWS", False),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=FakeProc4()),
+                  mock.patch.object(mod.time, "monotonic", side_effect=lambda: next(clock, 102.0))):
+                code4, out4, complete4 = mod.run_bounded(["godot"], 1.0)
+            self.assertIsNone(code4, "EOF recorded after the command deadline must count as a timeout")
+            self.assertIn("PROBE_RUN_OK", out4)
+            self.assertTrue(complete4)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(w_fd4)
 
     def test_inherited_output_past_command_timeout_fails_both_modes(self) -> None:
         import time
