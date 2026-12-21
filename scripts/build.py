@@ -276,9 +276,11 @@ def missing_tracked_skills(root: Path) -> list[str]:
     """
     if not os.path.lexists(root / ".git"):
         return []
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         result = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "skills"],
-                                capture_output=True, timeout=30)
+                                capture_output=True, timeout=30, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"skills: cannot verify the skill catalog is complete because git ls-files failed to run "
                          f"({exc}); fix git in this checkout, or build from an export without .git") from exc

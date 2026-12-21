@@ -385,6 +385,8 @@ def run_install(
     prior_owners: dict[str, str] | None = prior_ledger.get("skill_owners")
     if (prior_ledger and not allow_removed_skills and _pack_set(str(prior_ledger.get("packs", ""))) == _pack_set(pack_arg)):
         prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}))
+        if prior_owners is None and not prior_sources:
+            prior_owners = {skill: "builtin" for skill in prior_skills}
         protected = []
         for skill in sorted(prior_skills - new_skills):
             owner = (prior_owners or {}).get(skill)
@@ -392,8 +394,12 @@ def run_install(
                 protected.append(skill)
             elif owner.startswith("toolkit:") and prior_sources.get(owner.split(":", 1)[1]) == new_sources.get(owner.split(":", 1)[1]):
                 protected.append(skill)
-        replaced = [f"{skill} (built-in -> {new_owners[skill]})" for skill in sorted(prior_skills & new_skills)
-                    if prior_owners and prior_owners.get(skill) == "builtin" and new_owners.get(skill) != "builtin"]
+        replaced = []
+        for skill in sorted(prior_skills & new_skills):
+            owner = (prior_owners or {}).get(skill)
+            if new_owners.get(skill) != "builtin" and owner in ("builtin", None):
+                was = "built-in" if owner == "builtin" else "unknown (earlier ledger)"
+                replaced.append(f"{skill} ({was} -> {new_owners[skill]})")
         if protected or replaced:
             what = []
             if protected:

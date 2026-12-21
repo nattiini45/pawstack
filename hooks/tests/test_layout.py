@@ -323,6 +323,72 @@ class TestPacksFromFrontmatter(_TempRepo):
         self.assertEqual(ledger["skill_owners"]["alpha-two"], "toolkit:kit-a")
         self.assertEqual(ledger["skill_owners"]["beta-skill"], "toolkit:kit-b")
 
+    def test_the_completeness_check_reads_this_checkouts_index_not_an_inherited_one(self) -> None:
+        root = self.copy_repo()
+        self.git_fixture(root)
+        shutil.rmtree(root / "skills" / "cleanup")
+        other = self.tmp / "other"
+        other.mkdir()
+        env = {**_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+               "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
+        subprocess.run(["git", "init", "-q"], cwd=other, env=env, check=True, capture_output=True)
+        _write(other / "unrelated.md", "# unrelated\n")
+        subprocess.run(["git", "add", "unrelated.md"], cwd=other, env=env, check=True, capture_output=True)
+        index = other / ".git" / "index"
+        self.assertTrue(index.is_file())
+        for var in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+            with self.subTest(var):
+                old = {k: os.environ.get(k) for k in os.environ if k.startswith("GIT_")}
+                try:
+                    for k in old:
+                        os.environ.pop(k, None)
+                    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+                    os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+                    os.environ[var] = str(index) if var == "GIT_INDEX_FILE" else str(other / ".git" if var != "GIT_WORK_TREE" else other)
+                    self.assertEqual(paw_build.missing_tracked_skills(root), ["cleanup"])
+                    with self.assertRaisesRegex(ValueError, "cleanup"):
+                        paw_build.load_packs(root)
+                finally:
+                    for k in [k for k in os.environ if k.startswith("GIT_")]:
+                        os.environ.pop(k, None)
+                    os.environ.update(old)
+
+    def test_a_legacy_ledger_still_protects_a_builtin_from_a_same_named_toolkit_skill(self) -> None:
+        root = self.copy_repo()
+        kit = self.write_toolkit("kit", ["kit-alpha"])
+        sources = self.tmp / "sources.json"
+        _write(sources, json.dumps({"schema_version": 1, "sources": {"kit": {"path": str(kit)}}}))
+        for with_sources in (False, True):
+            with self.subTest("legacy ledger with a toolkit source" if with_sources else "built-in-only legacy ledger"):
+                shutil.rmtree(self.tmp / "install", ignore_errors=True)
+                shutil.rmtree(self.tmp / "kit", ignore_errors=True)
+                self.write_toolkit("kit", ["kit-alpha"])
+                target = self.tmp / "install"
+                cmd = ["--root", str(root), "--host", "codex", "--pack", "core,kit:main", "--target-dir", str(target), "--sources", str(sources)]
+                first = _run(root / "scripts" / "install.py", *cmd)
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                ledger_path = target / ".pawstack-manifest.json"
+                legacy = json.loads(ledger_path.read_text(encoding="utf-8"))
+                legacy.pop("skills", None)
+                legacy.pop("skill_owners", None)
+                if not with_sources:
+                    legacy.pop("sources", None)
+                ledger_path.write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8", newline="\n")
+                was = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+                saved = self.tmp / "cleanup-legacy-saved"
+                shutil.rmtree(saved, ignore_errors=True)
+                shutil.copytree(root / "skills" / "cleanup", saved)
+                shutil.rmtree(root / "skills" / "cleanup")
+                self.write_toolkit("kit", ["kit-alpha", "cleanup"])
+                try:
+                    refused = _run(root / "scripts" / "install.py", *cmd)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn("cleanup", refused.stderr)
+                    self.assertEqual({str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}, was)
+                finally:
+                    shutil.copytree(saved, root / "skills" / "cleanup")
+
     def test_counts_follow_a_new_skill(self) -> None:
         root = self.copy_repo()
         before = paw_build.load_packs(root)
