@@ -180,52 +180,82 @@ CLOCK = r"""
       if (pos !== null) anchor(this, pos);
     },
   });
+  const nativeLoad = proto.load;
+  const nativeSetAttribute = Element.prototype.setAttribute;
+  const begin = v => {
+    const start = v.__start = {};
+    v.__failed = false;
+    start.promise = new Promise((resolve, reject) => {
+      const lazy = v.readyState < 3 && v.getAttribute('preload') === 'none';
+      const off = () => {
+        v.removeEventListener('canplay', ready);
+        v.removeEventListener('error', fail);
+        start.abort = null;
+        if (v.__start === start) v.__start = null;
+        if (lazy && v.getAttribute('preload') === 'auto') v.setAttribute('preload', 'none');
+      };
+      const fail = () => {
+        off();
+        v.__playing = false;
+        v.__failed = true;
+        reject(new DOMException('Failed to load because no supported source was found.', 'NotSupportedError'));
+      };
+      const ready = () => {
+        v.removeEventListener('canplay', ready);
+        setTimeout(() => {
+          if (v.__start !== start) return;
+          if (v.readyState < 3) { v.addEventListener('canplay', ready); return; }
+          off();
+          v.dispatchEvent(new Event('playing'));
+          resolve();
+        }, 0);
+      };
+      start.abort = why => { off(); reject(new DOMException(why, 'AbortError')); };
+      if (v.error) fail();
+      else if (v.readyState >= 3) ready();
+      else {
+        v.addEventListener('canplay', ready);
+        v.addEventListener('error', fail);
+        if (lazy) v.setAttribute('preload', 'auto');
+      }
+    });
+    return start.promise;
+  };
+  const halt = (v, why) => {
+    const start = v.__start;
+    v.__start = null;
+    if (start && start.abort) start.abort(why);
+  };
+  const reset = v => {
+    v.__failed = false;
+    if (v.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
+    halt(v, 'The play() request was interrupted by a new load request.');
+    v.__playing = false;
+  };
+  proto.load = function () { reset(this); return nativeLoad.call(this); };
+  for (const name of ['src', 'srcObject']) {
+    const prop = Object.getOwnPropertyDescriptor(proto, name);
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      get() { return prop.get.call(this); },
+      set(x) { reset(this); prop.set.call(this, x); },
+    });
+  }
+  Element.prototype.setAttribute = function (name, value) {
+    if (this instanceof HTMLMediaElement && String(name).toLowerCase() === 'src') reset(this);
+    return nativeSetAttribute.call(this, name, value);
+  };
   proto.play = function () {
     vids.add(this);
     if (this.__playing) return this.__start ? this.__start.promise : Promise.resolve();
     anchor(this, this.currentTime);
     this.__playing = true;
-    const start = this.__start = {};
     nativePause.call(this);
-    start.promise = new Promise((resolve, reject) => {
-      const lazy = this.readyState < 3 && this.getAttribute('preload') === 'none';
-      const off = () => {
-        this.removeEventListener('canplay', ready);
-        this.removeEventListener('error', fail);
-        start.abort = null;
-        if (lazy && this.getAttribute('preload') === 'auto') this.setAttribute('preload', 'none');
-      };
-      const fail = () => {
-        off();
-        start.promise = Promise.reject(new DOMException('Failed to load because no supported source was found.', 'NotSupportedError'));
-        start.promise.catch(() => {});
-        reject(new DOMException('Failed to load because no supported source was found.', 'NotSupportedError'));
-      };
-      const ready = () => {
-        this.removeEventListener('canplay', ready);
-        setTimeout(() => {
-          if (this.__start !== start) return;
-          off();
-          this.dispatchEvent(new Event('playing'));
-          start.promise = Promise.resolve();
-          resolve();
-        }, 0);
-      };
-      start.abort = () => { off(); reject(new DOMException('The play() request was interrupted by a call to pause().', 'AbortError')); };
-      if (this.error) fail();
-      else if (this.readyState >= 3) ready();
-      else {
-        this.addEventListener('canplay', ready);
-        this.addEventListener('error', fail);
-        if (lazy) this.setAttribute('preload', 'auto');
-      }
-    });
-    return start.promise;
+    return begin(this);
   };
   proto.pause = function () {
     vids.add(this);
-    if (this.__start && this.__start.abort) this.__start.abort();
-    this.__start = null;
+    halt(this, 'The play() request was interrupted by a call to pause().');
     if (this.__playing) {
       const pos = position(this);
       this.__playing = false;
@@ -235,7 +265,12 @@ CLOCK = r"""
   };
   Object.defineProperty(proto, 'paused', { get() { return !this.__playing; }, configurable: true });
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
-    if (!vids.has(v) && v.autoplay) { vids.add(v); anchor(v, v.currentTime); v.__playing = true; nativePause.call(v); }
+    if (vids.has(v) || !v.autoplay) return;
+    vids.add(v);
+    anchor(v, v.currentTime);
+    v.__playing = true;
+    nativePause.call(v);
+    if (v.readyState < 3) begin(v).catch(() => {});
   });
   const native = v => { internal = true; try { return v.currentTime; } finally { internal = false; } };
   const tolerance = () => Math.min(0.01, frameS / 4);
@@ -298,8 +333,8 @@ CLOCK = r"""
   const broken = () => {
     const out = [];
     for (const v of vids) {
-      if (!v.__playing || v.__dead || !(v.error || v.readyState < 2)) continue;
-      out.push(stall(v, position(v), v.error ? 'media error ' + v.error.code : 'no frame data'));
+      if (!(v.__playing || v.__failed) || v.__dead || !(v.error || v.readyState < 2)) continue;
+      out.push(stall(v, v.__playing ? position(v) : native(v), v.error ? 'media error ' + v.error.code : 'no frame data'));
     }
     return out;
   };

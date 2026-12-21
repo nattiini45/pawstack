@@ -7136,6 +7136,36 @@ class TestMediaQaWebCapture(unittest.TestCase):
                              " w.addEventListener('playing', () => { size = [w.videoWidth, w.readyState >= 3]; }); await w.play(); return [at, size]; }")
         self.assertEqual(seen, [0, [160, True]])
 
+    def test_a_source_reset_after_play_does_not_announce_playback(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        seen = page.evaluate("async () => { const v = document.getElementById('v'); let n = 0; v.addEventListener('playing', () => n++);"
+                             " const p = v.play(); v.removeAttribute('src'); v.load(); const why = await p.then(() => 'resolved', e => e.name);"
+                             " await new Promise(s => setTimeout(s, 200)); return [why, n, v.paused]; }")
+        self.assertEqual(seen, ["AbortError", 0, True])
+
+    def test_adopted_autoplay_waits_for_playable_data(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        seen = page.evaluate("async () => { window.__arm(); const w = document.createElement('video'); w.muted = true; w.autoplay = true;"
+                             " let size = null; const heard = new Promise(s => w.addEventListener('playing', () => { size = [w.videoWidth, w.readyState >= 3]; s(); }));"
+                             " w.src = 'v.mp4'; document.body.append(w); const at = w.readyState; await window.__step(0, null);"
+                             " await Promise.race([heard, new Promise(s => setTimeout(s, 5000))]); return [at, size, w.paused]; }")
+        self.assertEqual(seen, [0, [160, True], False])
+
+    def test_play_retries_a_valid_source_after_a_failed_start(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        seen = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.src = 'missing.mp4'; document.body.append(w);"
+                             " const first = await w.play().then(() => 'resolved', e => e.name); let n = 0; w.addEventListener('playing', () => n++);"
+                             " w.src = 'v.mp4'; const second = await Promise.race([w.play().then(() => 'resolved', e => e.name),"
+                             " new Promise(s => setTimeout(() => s('timeout'), 5000))]); return [first, second, n, w.paused]; }")
+        self.assertEqual(seen, ["NotSupportedError", "resolved", 1, False])
+
+    def test_a_failed_start_is_still_reported_as_broken_media(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        stalls = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.src = 'missing.mp4'; document.body.append(w);"
+                               " await w.play().catch(() => {}); window.__arm(); return (await window.__step(0, null)).stalls.map(s => s.why); }")
+        self.assertEqual(len(stalls), 1)
+        self.assertTrue(stalls[0].startswith("media error"), stalls)
+
     def test_play_loads_media_marked_preload_none(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
         seen = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.preload = 'none'; w.src = 'v.mp4';"
