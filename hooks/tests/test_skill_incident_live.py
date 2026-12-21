@@ -517,6 +517,78 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertNotIn("\r", show.stdout)
         self.assertIn("line1 line2 line3 line4", show.stdout)
 
+    def test_corrected_permanent_mitigation_and_severity_flag_review_required(self) -> None:
+        self.opened()
+        m_perm = self.run_log("mitigate", "--what", "disabled secondary cache", "--where", "edge",
+                              "--kind", "permanent", "--by", "agent")
+        self.assertEqual(m_perm.returncode, 0, m_perm.stderr)
+        m_uncorr = self.run_log("mitigate", "--what", "upgraded tls config", "--where", "edge",
+                                "--kind", "permanent", "--by", "agent")
+        self.assertEqual(m_uncorr.returncode, 0, m_uncorr.stderr)
+        # Seq 2 is the first permanent mitigation; seq 4 corrects it to temporary.
+        c_mit = self.run_log("add", "decision", "--text", "cache disable is temporary, re-enable after patch",
+                             "--corrects", "2", "--by", "agent")
+        self.assertEqual(c_mit.returncode, 0, c_mit.stderr)
+        sev = self.run_log("severity", "--level", "SEV3", "--evidence", "drop in 502s", "--by", "agent")
+        self.assertEqual(sev.returncode, 0, sev.stderr)
+        # Seq 5 is severity SEV3; seq 6 corrects it.
+        c_sev = self.run_log("add", "observation", "--text", "wrong service measured, SEV2 still applies",
+                             "--corrects", "5", "--by", "agent")
+        self.assertEqual(c_sev.returncode, 0, c_sev.stderr)
+        show1 = self.run_log("show")
+        self.assertEqual(show1.returncode, 0, show1.stderr)
+        self.assertIn("Severity: SEV3 (review required: corrected by #6)", show1.stdout)
+        # Logging a new structured severity clears the review-required qualifier.
+        sev2 = self.run_log("severity", "--level", "SEV2", "--evidence", "verified live service", "--by", "agent")
+        self.assertEqual(sev2.returncode, 0, sev2.stderr)
+        show2 = self.run_log("show")
+        self.assertEqual(show2.returncode, 0, show2.stderr)
+        self.assertIn("Severity: SEV2. Head:", show2.stdout)
+        rec = self.run_log("recover", "--signal", "502 rate", "--healthy", "0%", "--observed", "0%",
+                           "--verdict", "met", "--by", "agent")
+        self.assertEqual(rec.returncode, 0, rec.stderr)
+        closed = self.run_log("close", "--by", "owner")
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertIn("disabled secondary cache", closed.stdout)
+        self.assertIn("review required", closed.stdout)
+        self.assertIn("#4", closed.stdout)
+        self.assertNotIn("upgraded tls config", closed.stdout)
+        last_entry = json.loads(self.log.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(len(last_entry["follow_ups"]), 1)
+        self.assertIn("disabled secondary cache", last_entry["follow_ups"][0])
+        self.assertIn("review required", last_entry["follow_ups"][0])
+
+    def test_show_releases_lock_before_rendering_output(self) -> None:
+        self.opened()
+        spec = importlib.util.spec_from_file_location("incident_log_lock_order", self.SKILL / "scripts" / "incident_log.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        events = []
+        orig_locked = mod.locked
+        orig_show = mod.cmd_show
+
+        import contextlib
+
+        @contextlib.contextmanager
+        def tracking_locked(path):
+            events.append("lock_enter")
+            with orig_locked(path):
+                yield
+            events.append("lock_exit")
+
+        def tracking_show(entries, head):
+            events.append("show")
+            return orig_show(entries, head)
+
+        import io
+
+        with (mock.patch.object(mod, "locked", side_effect=tracking_locked),
+              mock.patch.object(mod, "cmd_show", side_effect=tracking_show),
+              contextlib.redirect_stdout(io.StringIO())):
+            code = mod.main(["show", "--log", str(self.log)])
+        self.assertEqual(code, 0)
+        self.assertEqual(events, ["lock_enter", "lock_exit", "show"])
+
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
         self.assertIn("incident-live", packs["packs"]["ops-and-platform"]["skills"])

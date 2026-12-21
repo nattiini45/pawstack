@@ -199,21 +199,22 @@ def cmd_close(log: Path, entries: list[dict], prev: str, by: str) -> int:
     corrected = [e["seq"] for e in entries[rec + 1:] if e.get("corrects") == reading["seq"]]
     if corrected:
         raise Refused(f"recovery read #{reading['seq']} was corrected at #{corrected[-1]}; record a new `recover` read")
-    temporary = [e for e in entries if e["kind"] == "mitigation" and e["mitigation"] == "temporary"]
     follow_ups = []
-    for e in temporary:
+    for e in entries:
+        if e["kind"] != "mitigation":
+            continue
         mit_corrections = [c["seq"] for c in entries[e["seq"]:] if c.get("corrects") == e["seq"]]
         if mit_corrections:
             refs = ", ".join(f"#{seq}" for seq in mit_corrections)
             follow_ups.append(
-                f"#{e['seq']} {e['what']} -> review required (corrected by {refs}; original removal superseded)"
+                f"#{e['seq']} {e['what']} -> review required (corrected by {refs}; original {e['mitigation']} mitigation superseded)"
             )
-        else:
+        elif e["mitigation"] == "temporary":
             follow_ups.append(f"#{e['seq']} {e['what']} -> {e['removal']}")
     append(log, entries, prev, by, "close", recovery_seq=entries[rec]["seq"], follow_ups=follow_ups)
     print(f"closed after recovery #{entries[rec]['seq']}")
     for f in follow_ups:
-        print(f"follow-up (temporary mitigation): {f}")
+        print(f"follow-up (mitigation): {f}")
     return 0
 
 
@@ -222,7 +223,16 @@ def cell(value) -> str:
 
 
 def cmd_show(entries: list[dict], head: str) -> int:
-    level = next((e["level"] for e in reversed(entries) if e["kind"] in ("open", "severity")), "?")
+    sev_entry = next((e for e in reversed(entries) if e["kind"] in ("open", "severity")), None)
+    if sev_entry is None:
+        level = "?"
+    else:
+        sev_corrections = [c["seq"] for c in entries[sev_entry["seq"]:] if c.get("corrects") == sev_entry["seq"]]
+        if sev_corrections:
+            refs = ", ".join(f"#{seq}" for seq in sev_corrections)
+            level = f"{sev_entry['level']} (review required: corrected by {refs})"
+        else:
+            level = sev_entry["level"]
     state = "closed" if entries and entries[-1]["kind"] == "close" else "open"
     title = entries[0].get("title", "") if entries else ""
     print(f"# {cell(title)}\n\nState: {state}. Severity: {level}. Head: {head}\n")
@@ -298,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             log = Path(a.log).resolve()
         except RuntimeError as exc:
             raise Refused(f"cannot resolve {a.log}: {exc}") from exc
+        show_snapshot: tuple[list[dict], str] | None = None
         with locked(log):
             if a.cmd not in ("verify", "show"):
                 try:
@@ -315,18 +326,22 @@ def main(argv: list[str] | None = None) -> int:
             if a.cmd == "show":
                 if not entries:
                     raise Refused(f"{log} holds no incident; run `open` first")
-                return cmd_show(entries, head)
-            if a.cmd == "open":
-                if entries or log.exists():
-                    raise Refused(f"{log} already holds an incident; one incident per file")
-            elif not entries:
-                raise Refused(f"{log} holds no incident; run `open` first")
-            elif entries[-1]["kind"] == "close":
-                raise Refused("the incident is closed; follow-ups go through ops-change")
-            level = a.severity if a.cmd == "open" else (a.level if a.cmd == "severity" else None)
-            if level is not None and level not in LEVELS:
-                raise Refused(f"severity must be one of {', '.join(LEVELS)}")
-            return dispatch(a, log, entries, head, level)
+                show_snapshot = (entries, head)
+            else:
+                if a.cmd == "open":
+                    if entries or log.exists():
+                        raise Refused(f"{log} already holds an incident; one incident per file")
+                elif not entries:
+                    raise Refused(f"{log} holds no incident; run `open` first")
+                elif entries[-1]["kind"] == "close":
+                    raise Refused("the incident is closed; follow-ups go through ops-change")
+                level = a.severity if a.cmd == "open" else (a.level if a.cmd == "severity" else None)
+                if level is not None and level not in LEVELS:
+                    raise Refused(f"severity must be one of {', '.join(LEVELS)}")
+                return dispatch(a, log, entries, head, level)
+        if show_snapshot is not None:
+            return cmd_show(*show_snapshot)
+        return 0
     except Broken as exc:
         print(f"incident_log: chain broken: {exc}", file=sys.stderr)
         return 1
