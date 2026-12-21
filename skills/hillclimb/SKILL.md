@@ -9,7 +9,7 @@ One change, one measurement, keep or revert. Never stack untested changes or cla
 
 1. Ground the workload: pick a case that reproduces the owner's complaint. No case reproduces it: fix the repro first.
 2. Fix one metric, the direction that counts as better, and a stop predicate that pairs a target with a minimum number of attempts. For how fast users feel the product, take the targets from `references/perf-targets.md` (p99, input response, frames, cold start, layout shift, idle).
-3. Build the harness and prove it is sensitive: contrasting workloads separate as expected, and it prints its error count and the work done. Then freeze it. One command emits the metric as the median of N runs (for a p99 metric: p99 over each run's individual observations, then the median across runs' p99 estimates).
+3. Build the harness and prove it is sensitive: contrasting workloads separate as expected, and it prints its error count and the work done. Then freeze it. One command emits the metric as the median of N runs (for an observation-level p99 target: check p99 over combined representative observations per workload, and keep the median and spread of run-level p99s for repeatability).
 4. Record the baseline and a green regression gate before any change.
 5. Log every attempt with `decision_log.py` from the root `scripts/` folder of the pawstack install: hypothesis, change, before, after, delta, tests, kept or reverted.
 6. Each hypothesis names a mechanism ("defer X off the boot path because it blocks first paint"), not "try memoizing". Independent hypotheses may run in parallel worktrees.

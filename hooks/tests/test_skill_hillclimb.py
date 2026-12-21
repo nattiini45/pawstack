@@ -44,15 +44,19 @@ class TestHillclimbSkill(unittest.TestCase):
             manifest, _ = paw_build.load_adapter(ROOT, host)
             subdir = manifest["paths"]["skills_subdir"].strip("/")
             bundle = paw_build.build_host_bundle(ROOT, host, "all")
-            self.assertEqual(bundle.get(f"{subdir}/hillclimb/NOTICE.md"), (SKILL / "NOTICE.md").read_bytes(), host)
-            self.assertEqual(bundle.get(f"{subdir}/hillclimb/references/perf-targets.md"), (SKILL / "references" / "perf-targets.md").read_bytes(), host)
+            self.assertEqual(bundle.get(f"{subdir}/hillclimb/NOTICE.md"),
+                             (SKILL / "NOTICE.md").read_text(encoding="utf-8-sig").encode("utf-8"), host)
+            self.assertEqual(bundle.get(f"{subdir}/hillclimb/references/perf-targets.md"),
+                             (SKILL / "references" / "perf-targets.md").read_text(encoding="utf-8-sig").encode("utf-8"), host)
             if "hark-skills.json" in bundle:
                 payload = {s["name"]: s for s in json.loads(bundle["hark-skills.json"])["custom_skills"]}
                 self.assertIn((SKILL / "NOTICE.md").read_text(encoding="utf-8"), payload["hillclimb"]["content"])
                 self.assertIn("references/perf-targets.md", payload["hillclimb"]["files"])
         ref = (SKILL / "references" / "perf-targets.md").read_text(encoding="utf-8")
-        self.assertIn("each trial computes p99 over its individual observations", ref)
-        self.assertIn("median across trials is taken only over trial-level p99 estimates", ref)
+        skill_text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for doc in (ref, skill_text):
+            self.assertIn("p99 over combined representative observations per workload", doc)
+            self.assertIn("median and spread of run-level p99s for repeatability", doc)
 
     def test_points_to_perf_targets_without_a_fixed_multiple(self) -> None:
         raw = (SKILL / "SKILL.md").read_text(encoding="utf-8")
