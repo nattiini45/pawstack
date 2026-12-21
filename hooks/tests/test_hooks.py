@@ -4733,6 +4733,12 @@ class TestBlenderAssetChecks(unittest.TestCase):
             self.assertIn(holder, licence, repo)
             self.assertIn("Permission is hereby granted", licence, repo)
             self.assertIn(licence, notice, repo)
+        el4 = next(row for row in section.splitlines() if row.startswith("| `github.com/EL4CTEO/blender-skills`"))
+        qa, export = el4.split("From `skills/blender-export-pipelines/scripts/check_export.py`:")
+        for credit in ("non-manifold and open-boundary edges", "zero-area faces", "faces on empty or missing material slots"):
+            self.assertIn(credit, qa)
+        for credit in ("meshes with no faces", "a missing active UV map", "non-finite UVs"):
+            self.assertIn(credit, export.split("From `")[0])
         self.assertRegex(notice, r"github\.com/EL4CTEO/blender-skills at commit 164b01d081a3a45920402b527c0dddb4b02a3b14")
         self.assertRegex(notice, r"github\.com/ifBars/blender-agent-studio at commit 3f4fc0a26825806beee455b7831ca56b3b70f045")
         named = set()
