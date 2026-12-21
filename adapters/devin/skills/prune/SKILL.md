@@ -11,7 +11,7 @@ Delete what earns no place, proving nothing a test or user sees changes. One mod
 
 **Every mode**
 1. Work on a new branch from a fresh base, never the default branch. Stage by name, one commit per deletion group.
-2. Pin behaviour first: record the full test run, build output and size, and for `complexity` characterisation tests at the public boundary. Re-run after each group; any difference reverts that group.
+2. Pin behaviour first: record the full test run, build output and size, and for `complexity` characterisation tests at the public boundary. Re-run after each group; revert build failures, regressions in retained tests or unexpected behavioural changes, and record intended size, runtime and count changes separately.
 3. Measure before and after with a tool: lines, files, dependencies, build size, cyclomatic complexity, test count, test runtime, as the mode needs.
 4. Keep what only looks dead (reflection, plugin loading, public API, generated code, config read by name); list each with why.
 
@@ -22,7 +22,7 @@ Delete what earns no place, proving nothing a test or user sees changes. One mod
 **tests**: needs an owner go per run through Devin's user question tool before any test is deleted, naming the suite and the expected cut.
 - Build a full kill matrix: every mutant against every test that reaches it, every killer recorded (PIT: `fullMutationMatrix`). No tool: plant faults by hand (flip conditions, drop calls, shift bounds, return early).
 - Build it twice and drop kills that differ (flaky tests). A kill is a failure the mutant causes: a failed assertion or a product exception or crash. A timeout counts only when the mutant causes it; runner or infrastructure errors never count.
-- Solve a set cover weighted by runtime: keep each mutant's only killer (name it), cover the rest greedily or exactly when small, prefer the faster of two equal tests. Delete the rest; never rewrite them.
+- Solve a set cover weighted by runtime to nominate candidates: keep each mutant's only killer (name it), cover the rest greedily or exactly when small, preferring the faster of two equal tests. Before deleting each candidate, identify retained tests covering its input cases and behavioural assertions; keep it when any coverage is unique or uncertain, and never rewrite candidates.
 - Tests of what the tool cannot mutate (config, SQL, templates, concurrency, performance, real services) are out of scope, not redundant.
 - Run the kept suite in random order and each test alone. Mutation score over the same mutants is equal or higher, or the cut is reverted. List surviving mutants as gaps (mark likely equivalents).
 - Run `review`'s gate-integrity scan; a deleted test is reported, never hidden.
