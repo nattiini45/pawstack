@@ -298,8 +298,10 @@ CLOCK = r"""
     nativePause.call(this);
   };
   Object.defineProperty(proto, 'paused', { get() { return !this.__playing; }, configurable: true });
+  const canAdopt = v => v.autoplay && (!vids.has(v) || v.__adoptable);
+  const adoptable = () => [...document.querySelectorAll('video, audio')].some(canAdopt);
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
-    if ((vids.has(v) && !v.__adoptable) || !v.autoplay) return;
+    if (!canAdopt(v)) return;
     vids.add(v);
     v.__adoptable = false;
     anchor(v, v.currentTime);
@@ -459,14 +461,14 @@ CLOCK = r"""
       try { cb(vt); } catch (e) { console.error(e); }
     }
     stepAnimations();
-    adopt();
     const deadline = realNow() + 5000;
     const unconfirmed = [];
     for (;;) {
+      adopt();
       stalls.push(...await sync());
       if (await loading(deadline)) continue;
       unconfirmed.push(...await presented());
-      if (!touched.size) break;
+      if (!touched.size && !adoptable()) break;
       if (realNow() > deadline) {
         for (const v of touched) if (!v.__dead) stalls.push(stall(v, goal(v), 'chain'));
         touched.clear();

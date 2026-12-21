@@ -7329,6 +7329,19 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(page.evaluate("document.getElementById('v').paused"), False)
         self.assertAlmostEqual(page.evaluate(self.NOW) - start, 0.1, delta=1e-6)
 
+    def test_an_autoplay_source_changed_during_the_final_drain_is_adopted(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=b src='v.mp4' muted autoplay></video><script>"
+                                     "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                     "a.addEventListener('seeked', () => { if (window.__swap) { window.__swap = false; b.src = 'v.mp4'; } });"
+                                     "requestAnimationFrame(function f() { if (window.__go) { window.__go = false; window.__swap = true; a.currentTime = 1.0; }"
+                                     " requestAnimationFrame(f); });</script>")
+        page.wait_for_function("document.getElementById('b').readyState >= 2")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        seen = page.evaluate("async () => { window.__go = true; const r = await window.__step(100, null);"
+                             " const b = document.getElementById('b'); return [r.stalls, b.paused, b.readyState >= 2]; }")
+        self.assertEqual(seen, [[], False, True])
+
     def test_a_replacement_that_loads_slowly_is_waited_for(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted autoplay></video><script>window.__recordFrame = t => {"
                                      " if (Math.abs(t - 0.2) > 1e-9) return; const v = document.getElementById('v'); let slow = true;"
