@@ -27,15 +27,28 @@ from pathlib import Path
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SCRIPT_ERROR = re.compile(r"^\s*(?:USER )?SCRIPT ERROR:")
 ENGINE_ERROR = re.compile(r"^\s*(?:USER )?ERROR:")
-LEAK_START = re.compile(r"leaked at exit|^\s*Leaked instance:|resources? still in use at exit", re.I)
+ENGINE_ONLY_ERROR = re.compile(r"^\s*ERROR:")
+USER_ERROR = re.compile(r"^\s*USER ERROR:")
+LEAK_START = re.compile(
+    r"\b(?:ObjectDB instances?|RID allocations?(?:\s+of\b[^\n]*)?)\s+(?:were |was )?leaked at exit"
+    r"|\bresources? still in use at exit"
+    r"|^\s*Leaked instance:",
+    re.I,
+)
 LEAKS = {
     "objectdb": re.compile(r"(\d+) ObjectDB instances? (?:were |was )?leaked at exit", re.I),
     "rid": re.compile(r"(\d+) RID allocations? of type .*? (?:were |was )?leaked at exit", re.I),
     "resources_in_use": re.compile(r"(\d+) resources? still in use at exit", re.I),
 }
 LEAKED_INSTANCE = re.compile(r"^\s*Leaked instance:", re.I)
-SHUTDOWN_LEAK = re.compile(r"leaked at (?:exit|shutdown)|leak(?:ed|s|ing)?\b[^\n]*\bat (?:exit|shutdown)"
-                           r"|\bat exit\b[^\n]*\bleak|still in use at exit|Leaked instance:", re.I)
+SHUTDOWN_LEAK = re.compile(
+    r"\bObjectDB\b[^\n]*\bleaked\b[^\n]*\bat exit\b"
+    r"|Pages in use exist at exit in PagedAllocator:"
+    r"|There are still MemoryPool allocs in use at exit"
+    r"|StringName:\s*\d+\s+unclaimed string names at exit"
+    r"|^\s*ERROR:\s*Orphan StringName:",
+    re.I,
+)
 MIN_MARKER = 8
 HINTS = {
     103: "exit 103: gdUnit4 v6 refuses headless mode; pass --ignoreHeadlessMode or use v7. No test ran.",
@@ -53,11 +66,39 @@ def emit(verdict: dict) -> int:
     return 0 if verdict["ok"] else 1
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
+def _win_attach_job(proc: subprocess.Popen):
+    if not WINDOWS:
+        return None
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        handle = getattr(proc, "_handle", None)
+        if not handle or not k32.AssignProcessToJobObject(job, int(handle)):
+            k32.CloseHandle(job)
+            return None
+        return job
+    return None
+
+
+def _win_close_job(job) -> None:
+    if job:
+        with contextlib.suppress(OSError, AttributeError, ValueError):
+            import ctypes
+            ctypes.windll.kernel32.CloseHandle(job)
+
+
+def _kill_tree(proc: subprocess.Popen, job=None) -> None:
     if not WINDOWS:
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGKILL)
         return
+    if job:
+        with contextlib.suppress(OSError, AttributeError, ValueError):
+            import ctypes
+            ctypes.windll.kernel32.TerminateJobObject(job, 1)
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False, timeout=DRAIN_TIMEOUT)
     with contextlib.suppress(OSError):
@@ -76,6 +117,7 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
     except OSError as exc:
         raise SystemExit(f"godot_gate: cannot start {cmd[0]!r}: {exc}") from None
+    job = _win_attach_job(proc)
     chunks: list[bytes] = []
     eof = [False]
     fd = proc.stdout.fileno()
@@ -92,18 +134,20 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
     pump = threading.Thread(target=reader, daemon=True)
     pump.start()
     try:
-        code: int | None = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=DRAIN_TIMEOUT)
-        code = None
-    pump.join(DRAIN_TIMEOUT)
-    complete = eof[0] and not pump.is_alive()
-    if not complete and code is not None and not WINDOWS:
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            code: int | None = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc, job)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=DRAIN_TIMEOUT)
+            code = None
         pump.join(DRAIN_TIMEOUT)
+        complete = eof[0] and not pump.is_alive()
+        if not complete and code is not None:
+            _kill_tree(proc, job)
+            pump.join(DRAIN_TIMEOUT)
+    finally:
+        _win_close_job(job)
     return code, b"".join(list(chunks)).decode("utf-8", errors="replace"), complete
 
 
@@ -119,8 +163,25 @@ def same_path(one: str, other: str) -> bool:
 
 
 def is_shutdown_diagnostic(line: str) -> bool:
-    """An engine ERROR line that names a leak or still-in-use resource, not an ordinary scene error."""
-    return bool(ENGINE_ERROR.search(line) and SHUTDOWN_LEAK.search(line))
+    """A recognized Godot engine ERROR line naming a shutdown leak, never a USER ERROR or scene error."""
+    return bool(ENGINE_ONLY_ERROR.search(line) and SHUTDOWN_LEAK.search(line))
+
+
+def is_leak_line(line: str) -> bool:
+    return bool(LEAKED_INSTANCE.search(line) or any(rx.search(line) for rx in LEAKS.values()))
+
+
+def classify_leak_line(line: str) -> str | None:
+    """Single classifier shared by leak accounting and error routing."""
+    if SCRIPT_ERROR.search(line) or USER_ERROR.search(line):
+        return None
+    if is_leak_line(line):
+        return "quantified"
+    if LEAK_START.search(line):
+        return "unquantified"
+    if is_shutdown_diagnostic(line):
+        return "shutdown"
+    return None
 
 
 def leak_counts(lines: list[str]) -> tuple[dict, list[str]]:
@@ -128,25 +189,19 @@ def leak_counts(lines: list[str]) -> tuple[dict, list[str]]:
     counts = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "leaked_instances": 0, "shutdown_errors": 0}
     unquantified: list[str] = []
     for line in lines:
-        quantified = False
-        for key, rx in LEAKS.items():
-            m = rx.search(line)
-            if m:
-                counts[key] += int(m.group(1))
-                quantified = True
-        if LEAKED_INSTANCE.search(line):
-            counts["leaked_instances"] += 1
-            quantified = True
-        if LEAK_START.search(line):
-            if not quantified:
-                unquantified.append(line.strip())
-        elif is_shutdown_diagnostic(line):
+        kind = classify_leak_line(line)
+        if kind == "quantified":
+            for key, rx in LEAKS.items():
+                m = rx.search(line)
+                if m:
+                    counts[key] += int(m.group(1))
+            if LEAKED_INSTANCE.search(line):
+                counts["leaked_instances"] += 1
+        elif kind == "unquantified":
+            unquantified.append(line.strip())
+        elif kind == "shutdown":
             counts["shutdown_errors"] += 1
     return counts, unquantified
-
-
-def is_leak_line(line: str) -> bool:
-    return bool(LEAKED_INSTANCE.search(line) or any(rx.search(line) for rx in LEAKS.values()))
 
 
 def write_baseline(path: str, leaks: dict) -> None:
@@ -175,7 +230,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                          f"Print a string of {MIN_MARKER}+ characters only your script logs, such as PROBE_RUN_OK")
     try:
         allow = [re.compile(p) for p in a.allow_error]
-    except (re.error, RecursionError, OverflowError) as exc:
+    except (re.error, RecursionError, OverflowError, ValueError) as exc:
         raise SystemExit(f"godot_gate run: bad --allow-error pattern: {exc}") from None
     for baseline in (a.leaks, a.write_leaks):
         if a.log and baseline and same_path(a.log, baseline):
@@ -192,7 +247,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     for ln in lines:
         if SCRIPT_ERROR.search(ln):
             (allowed if any(r.search(ln) for r in allow) else script_errors).append(ln.strip())
-        elif ENGINE_ERROR.search(ln) and not (is_leak_line(ln) or LEAK_START.search(ln) or is_shutdown_diagnostic(ln)):
+        elif ENGINE_ERROR.search(ln) and classify_leak_line(ln) is None:
             (allowed if any(r.search(ln) for r in allow) else errors).append(ln.strip())
     missing = [m for m in a.marker if not any(m in ln for ln in lines)]
     fails = []

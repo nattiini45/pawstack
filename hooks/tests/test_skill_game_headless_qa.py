@@ -326,12 +326,19 @@ class TestGodotHeadlessGate(unittest.TestCase):
             pid = int((pids / "child.pid").read_text(encoding="utf-8") or 0)
             self.assertTrue(pid, "the child wrote its pid")
             alive = True
+            proc_stat = Path(f"/proc/{pid}/stat")
             for _ in range(60):
                 try:
                     os.kill(pid, 0)
                 except OSError:
                     alive = False
                     break
+                if proc_stat.is_file():
+                    with contextlib.suppress(OSError):
+                        stat_text = proc_stat.read_text(encoding="utf-8", errors="replace")
+                        if ")" in stat_text and stat_text.rsplit(")", 1)[1].split()[:1] == ["Z"]:
+                            alive = False
+                            break
                 time.sleep(0.05)
             self.assertFalse(alive, "the gate left the runner's child holding stdout alive after the drain stalled")
         finally:
@@ -340,6 +347,47 @@ class TestGodotHeadlessGate(unittest.TestCase):
                 if pid:
                     with contextlib.suppress(OSError):
                         os.kill(pid, 9)
+
+    def test_windows_stalled_drain_kills_remaining_tree_and_keeps_incomplete_verdict(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("godot_gate_under_test", self.GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        r_fd, w_fd = os.pipe()
+        os.write(w_fd, b"PROBE_RUN_OK\n")
+
+        class FakeProc:
+            pid = 9001
+            stdout = os.fdopen(r_fd, "rb")
+
+            def wait(proc_self, timeout=None):
+                return 0
+
+            def kill(proc_self):
+                pass
+
+        kills = []
+
+        def fake_kill(proc, job=None):
+            kills.append((proc.pid, job))
+            with contextlib.suppress(OSError):
+                os.close(w_fd)
+
+        try:
+            with (mock.patch.object(mod, "WINDOWS", True),
+                  mock.patch.object(mod, "DRAIN_TIMEOUT", 0.1),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=FakeProc()),
+                  mock.patch.object(mod, "_kill_tree", side_effect=fake_kill)):
+                code, out, complete = mod.run_bounded(["godot"], 5.0)
+            self.assertEqual(code, 0)
+            self.assertIn("PROBE_RUN_OK", out)
+            self.assertFalse(complete, "stalled drain must keep complete=False even if cleanup closes the pipe")
+            self.assertEqual(len(kills), 1, "Windows stalled drain must terminate remaining descendants")
+            self.assertEqual(kills[0][0], 9001)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(w_fd)
 
     def test_an_unwritable_log_destination_is_bad_input(self) -> None:
         r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--log", str(self.tmp / "missing" / "run.log"), "--",
@@ -457,7 +505,7 @@ class TestGodotHeadlessGate(unittest.TestCase):
         self.assertEqual(len(v["errors"]), 1, "an ERROR after an uncounted leak line is still an ordinary error")
 
     def test_malformed_allow_error_pattern_is_bad_input(self) -> None:
-        for pattern in ("[", "a{999999999999999999}", "(" * 10000):
+        for pattern in ("[", "a{999999999999999999}", "(" * 10000, "a{" + "9" * 5000 + "}"):
             r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--allow-error", pattern, "--",
                                     *self.godot("PROBE_RUN_OK\n", 0)])
             self.assertEqual(r.returncode, 2, (pattern[:20], r.stdout + r.stderr))
@@ -476,7 +524,11 @@ class TestGodotHeadlessGate(unittest.TestCase):
         self.assertEqual(json.loads(base.read_text(encoding="utf-8"))["shutdown_errors"], 1)
         for error in ("ERROR: Cannot get path of node as it is not in a scene tree.\n",
                       "ERROR: Resource leak detected in shader cache.\n",
-                      "ERROR: RID allocation failed for texture 'res://x'.\n"):
+                      "ERROR: RID allocation failed for texture 'res://x'.\n",
+                      "ERROR: Save file leaked at exit.\n",
+                      "ERROR: Worker handle still in use at exit.\n",
+                      "ERROR: Cleanup failed at exit while checking memory leak.\n",
+                      "USER ERROR: ObjectDB cleanup found a leaked reference at exit.\n"):
             unrelated = self.godot(head + error + tail, 0)
             code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(base), "--", *unrelated)
             self.assertEqual(code, 1, (error, v))
