@@ -924,8 +924,7 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
     side = final.with_suffix(".json")
     try:
         refuse_non_files([final, side])
-        if not passed:
-            refuse_linked_outputs(out)
+        refuse_linked_outputs(out)
     except UsageError:
         tmp.unlink(missing_ok=True)
         raise

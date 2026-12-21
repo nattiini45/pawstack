@@ -7973,11 +7973,12 @@ class TestMediaQaWebCapture(unittest.TestCase):
             seen.append(page.evaluate("() => window.__anim.currentTime"))
         self.assertEqual([round(t, 3) for t in seen], [250, 350, 450])
 
-    def test_a_manifest_link_to_the_clip_survives_an_interrupted_publication(self) -> None:
+    def test_a_failed_manifest_link_to_the_failed_clip_survives_an_interrupted_publication(self) -> None:
         wc = self.load()
         out = self.tmp / "o.mp4"
-        out.write_bytes(b"good clip")
-        (self.tmp / "o.json").symlink_to("o.mp4")
+        failed = self.tmp / "o.failed.mp4"
+        failed.write_bytes(b"earlier failed clip")
+        (self.tmp / "o.failed.json").symlink_to("o.failed.mp4")
         tmp = wc.partial_path(out)
         tmp.write_bytes(b"new clip")
         real = os.replace
@@ -7985,17 +7986,33 @@ class TestMediaQaWebCapture(unittest.TestCase):
 
         def interrupt_manifest_placement(src, dst):
             real(src, dst)
-            if not fired and Path(src).name.startswith("o.json.partial-"):
+            if not fired and Path(src).name.startswith("o.failed.json.partial-"):
                 fired.append(str(src))
                 raise KeyboardInterrupt
 
         with mock.patch.object(wc.os, "replace", side_effect=interrupt_manifest_placement), self.assertRaises(KeyboardInterrupt):
-            wc.publish(tmp, out, {"verdict": "pass"}, passed=True)
+            wc.publish(tmp, out, {"verdict": "fail"}, passed=False)
         self.assertEqual(len(fired), 1)
-        self.assertTrue((self.tmp / "o.json").is_symlink())
-        self.assertEqual(os.readlink(self.tmp / "o.json"), "o.mp4")
-        self.assertEqual(out.read_bytes(), b"good clip")
-        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["o.json", "o.mp4"])
+        self.assertTrue((self.tmp / "o.failed.json").is_symlink())
+        self.assertEqual(os.readlink(self.tmp / "o.failed.json"), "o.failed.mp4")
+        self.assertEqual(failed.read_bytes(), b"earlier failed clip")
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["o.failed.json", "o.failed.mp4"])
+
+    def test_a_passing_publication_refuses_a_symlinked_clip_or_manifest(self) -> None:
+        wc = self.load()
+        for name in ("o.mp4", "o.json"):
+            with self.subTest(name=name):
+                for leftover in self.tmp.iterdir():
+                    leftover.unlink()
+                (self.tmp / "elsewhere").write_bytes(b"linked bytes")
+                (self.tmp / name).symlink_to("elsewhere")
+                tmp = wc.partial_path(self.tmp / "o.mp4")
+                tmp.write_bytes(b"new clip")
+                with self.assertRaises(wc.UsageError):
+                    wc.publish(tmp, self.tmp / "o.mp4", {"verdict": "pass"}, passed=True)
+                self.assertTrue((self.tmp / name).is_symlink())
+                self.assertEqual((self.tmp / name).read_bytes(), b"linked bytes")
+                self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), sorted(["elsewhere", name]))
 
     def test_a_good_output_linked_to_a_failed_destination_is_never_replaced(self) -> None:
         wc = self.load()
