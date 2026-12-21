@@ -347,7 +347,7 @@ SOFTWARE.
 
 ## 8. Audio-dev pack sources (Unlicense; MIT)
 
-The `audio-dev` pack adapts four agent-agnostic audio skill repositories, each pinned to the commit read on 2026-12-20. Every adapted file names its source in a header comment, and each adapted skill ships the full licence text of every source it uses as `NOTICE.md` beside its `SKILL.md` (Hark's `hark-skills.json` appends it to the skill's content). sonic-skills is public domain; it needs no notice and is credited anyway. `render-regression`, `sfz-instrument-build`, `music-model-colab-run` and `audio-licence-guard`, and their scripts, are pawstack's own.
+The `audio-dev` pack adapts agent-agnostic audio skill repositories; the four below were pinned to the commits read on 2026-12-20, and later ones have their own file in `third_party/`. Every adapted file names its source in a header comment, and each adapted skill ships the full licence text of every source it uses as `NOTICE.md` beside its `SKILL.md` (Hark's `hark-skills.json` appends it to the skill's content). sonic-skills is public domain; it needs no notice and is credited anyway. `render-regression`, `sfz-instrument-build`, `music-model-colab-run` and `audio-licence-guard`, and their scripts, are pawstack's own.
 
 | Source | Commit | Licence | pawstack files | Adapted | Not taken |
 |---|---|---|---|---|---|

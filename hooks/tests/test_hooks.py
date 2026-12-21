@@ -8132,13 +8132,14 @@ class TestAudioDevSkills(unittest.TestCase):
 
     ROOT = _HOOKS_ROOT.parent
     SKILLS = _HOOKS_ROOT.parent / "skills"
-    # skill -> upstream projects it adapts (section 8 headings in THIRD_PARTY.md)
+    # skill -> upstream projects it adapts (headings in THIRD_PARTY.md section 8 or a third_party/ file)
     ADAPTED = {
         "audio-rt-safety": ["sonic-skills"],
         "dsp-artifacts": ["sonic-skills"],
         "webaudio-worklet-review": ["sonic-skills"],
         "plugin-format-review": ["sonic-skills", "clap-ai-skills", "audio-skills"],
         "dsp-verify": ["audio-dsp-skills"],
+        "game-sfx": ["sonilo-skills"],
     }
     OWN = ["render-regression", "sfz-instrument-build", "music-model-colab-run", "audio-licence-guard"]
 
@@ -8154,9 +8155,13 @@ class TestAudioDevSkills(unittest.TestCase):
 
         text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
         section = text[text.index("## 8. Audio-dev pack sources"):]
+        wanted = {s for sources in self.ADAPTED.values() for s in sources}
+        for extra in sorted((self.ROOT / "third_party").glob("*.md")) if (self.ROOT / "third_party").is_dir() else []:
+            section += "\n" + extra.read_text(encoding="utf-8")
         out = {}
         for m in re.finditer(r"^### (\S+) \((?:Unlicense|MIT)\)\n\n```\n(.*?)```", section, re.S | re.M):
-            out[m.group(1)] = m.group(2)
+            if m.group(1) in wanted:
+                out.setdefault(m.group(1), m.group(2))
         return out
 
     def run_tool(self, skill: str, script: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -8174,7 +8179,7 @@ class TestAudioDevSkills(unittest.TestCase):
 
     def test_each_adapted_skill_carries_every_source_licence_and_names_its_commit(self) -> None:
         lic = self.licences()
-        self.assertEqual(set(lic), {"sonic-skills", "audio-dsp-skills", "clap-ai-skills", "audio-skills"})
+        self.assertEqual(set(lic), {"sonic-skills", "audio-dsp-skills", "clap-ai-skills", "audio-skills", "sonilo-skills"})
         self.assertIn("released into the public domain", lic["sonic-skills"])
         for name in ("audio-dsp-skills", "clap-ai-skills", "audio-skills"):
             self.assertIn("Permission is hereby granted", lic[name], name)
