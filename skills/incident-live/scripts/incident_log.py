@@ -120,7 +120,13 @@ def read_chain(log: Path) -> tuple[list[dict], str]:
             entry = json.loads(line)
         except json.JSONDecodeError as exc:
             raise Broken(f"line {n} is not JSON") from exc
-        if not isinstance(entry, dict) or entry.get("sha") != digest(entry):
+        if not isinstance(entry, dict):
+            raise Broken(f"line {n} was edited after it was written")
+        try:
+            expected = digest(entry)
+        except UnicodeEncodeError as exc:
+            raise Broken(f"line {n} contains invalid Unicode") from exc
+        if entry.get("sha") != expected:
             raise Broken(f"line {n} was edited after it was written")
         if entry.get("prev") != prev or entry.get("seq") != n:
             raise Broken(f"line {n} does not follow line {n - 1}: an entry was inserted, removed or reordered")
@@ -241,9 +247,21 @@ def main(argv: list[str] | None = None) -> int:
         a = ap.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
-        log = Path(a.log).resolve()
+        try:
+            log = Path(a.log).resolve()
+        except RuntimeError as exc:
+            raise Refused(f"cannot resolve {a.log}: {exc}") from exc
         with locked(log):
+            if a.cmd not in ("verify", "show"):
+                try:
+                    st = log.stat()
+                except FileNotFoundError:
+                    st = None
+                if st is not None and st.st_nlink > 1:
+                    raise Refused(f"{log} has {st.st_nlink} hard links; hard-linked logs cannot share a lock safely")
             entries, head = read_chain(log)
             if a.cmd == "verify":
                 if not entries:
@@ -283,6 +301,8 @@ def dispatch(a, log: Path, entries: list[dict], head: str, level: str | None) ->
                 raise Refused(f"open needs a non-blank --{flag}")
         append(log, entries, head, a.by, "open", title=a.title, level=level, evidence=a.evidence, commander=a.commander)
     elif a.cmd == "add":
+        if not str(a.text).strip():
+            raise Refused("add needs a non-blank --text")
         if a.corrects is not None and not 1 <= a.corrects <= len(entries):
             raise Refused(f"--corrects {a.corrects} names no entry")
         extra = {"corrects": a.corrects} if a.corrects is not None else {}
@@ -292,6 +312,9 @@ def dispatch(a, log: Path, entries: list[dict], head: str, level: str | None) ->
             raise Refused("a severity change needs a non-blank --evidence: what was observed")
         append(log, entries, head, a.by, "severity", level=level, evidence=a.evidence)
     elif a.cmd == "mitigate":
+        for flag in ("what", "where"):
+            if not str(getattr(a, flag)).strip():
+                raise Refused(f"mitigate needs a non-blank --{flag}")
         if a.kind == "temporary" and not (a.removal or "").strip():
             raise Refused("a temporary mitigation needs --removal: what takes it out again, and when")
         append(log, entries, head, a.by, "mitigation", what=a.what, where=a.where, mitigation=a.kind,
@@ -303,6 +326,9 @@ def dispatch(a, log: Path, entries: list[dict], head: str, level: str | None) ->
         append(log, entries, head, a.by, "recovery", signal=a.signal.strip(), healthy=a.healthy.strip(),
                observed=a.observed.strip(), verdict=a.verdict)
     elif a.cmd == "comms":
+        for flag in ("channel", "text"):
+            if not str(getattr(a, flag)).strip():
+                raise Refused(f"comms needs a non-blank --{flag}")
         if a.state == "observed" and not (a.result or "").strip():
             raise Refused("an observed send needs --result: what the connector returned")
         append(log, entries, head, a.by, "comms", channel=a.channel, state=a.state, text=a.text, result=a.result or "")

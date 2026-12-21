@@ -298,6 +298,82 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertEqual(self.run_log("verify").returncode, 0, "the symlinked append keeps the chain valid")
         self.assertEqual(len(self.entries()), 2)
 
+    def test_hard_linked_log_refuses_writes(self) -> None:
+        self.opened()
+        alias = self.tmp / "hardlink.jsonl"
+        try:
+            os.link(self.log, alias)
+        except (OSError, NotImplementedError):
+            self.skipTest("hard links are unavailable here")
+        before = self.log.read_bytes()
+        for target in (self.log, alias):
+            r = _run_py(self.SKILL / "scripts" / "incident_log.py",
+                        ["add", "observation", "--text", "concurrent write", "--by", "agent", "--log", str(target)],
+                        cwd=str(self.tmp))
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("hard link", r.stderr.lower())
+        self.assertEqual(self.log.read_bytes(), before)
+        self.assertEqual(self.run_log("verify").returncode, 0)
+
+    def test_blank_add_mitigate_and_comms_details_are_refused(self) -> None:
+        self.opened()
+        before = self.log.read_bytes()
+        bad_calls = [
+            ("add", "observation", "--text", "   ", "--by", "agent"),
+            ("add", "decision", "--text", "", "--corrects", "1", "--by", "agent"),
+            ("mitigate", "--what", "   ", "--where", "forge host", "--kind", "permanent", "--by", "agent"),
+            ("mitigate", "--what", "rollback", "--where", "  ", "--kind", "permanent", "--by", "agent"),
+            ("comms", "--channel", "  ", "--state", "prepared", "--text", "update", "--by", "agent"),
+            ("comms", "--channel", "status", "--state", "prepared", "--text", "   ", "--by", "agent"),
+        ]
+        for argv in bad_calls:
+            r = self.run_log(*argv)
+            self.assertEqual(r.returncode, 2, argv)
+            self.assertEqual(self.log.read_bytes(), before, argv)
+
+    def test_symlink_loop_is_refused_without_traceback(self) -> None:
+        a = self.tmp / "loop_a.jsonl"
+        b = self.tmp / "loop_b.jsonl"
+        try:
+            a.symlink_to(b)
+            b.symlink_to(a)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are unavailable here")
+        r = _run_py(self.SKILL / "scripts" / "incident_log.py", ["verify", "--log", str(a)], cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("refused", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_invalid_unicode_escape_in_stored_record_is_broken_chain(self) -> None:
+        self.opened()
+        raw = self.log.read_text(encoding="utf-8")
+        bad_line = '{"seq": 2, "ts": "2099-01-01T00:00:00Z", "by": "agent", "kind": "observation", "text": "\\ud800", "prev": "0", "sha": "0"}\n'
+        self.log.write_text(raw + bad_line, encoding="utf-8")
+        for argv in (("verify",), ("add", "observation", "--text", "after", "--by", "agent")):
+            r = self.run_log(*argv)
+            self.assertEqual(r.returncode, 1, argv)
+            self.assertIn("chain broken", r.stderr)
+            self.assertIn("line 2", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_close_with_unicode_followups_succeeds_on_ascii_stdout(self) -> None:
+        self.opened()
+        r = self.run_log("mitigate", "--what", "rerouted traffic — primary", "--where", "edge",
+                         "--kind", "temporary", "--removal", "restore café route", "--by", "agent")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_log("recover", "--signal", "5xx", "--healthy", "< 0.1%", "--observed", "0.0%",
+                         "--verdict", "met", "--by", "agent")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        env = dict(os.environ, PYTHONIOENCODING="ascii")
+        res = subprocess.run(
+            [sys.executable, "-B", str(self.SKILL / "scripts" / "incident_log.py"), "close", "--by", "owner",
+             "--log", str(self.log)],
+            cwd=str(self.tmp), env=env, capture_output=True, text=True, encoding="ascii", errors="replace", timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("closed after recovery", res.stdout)
+        self.assertIn("follow-up", res.stdout)
+
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
         self.assertIn("incident-live", packs["packs"]["ops-and-platform"]["skills"])
