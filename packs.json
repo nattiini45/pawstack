@@ -61,7 +61,8 @@
         "db-change",
         "device-pass",
         "tear-model-test",
-        "test-value"
+        "test-value",
+        "security-review"
       ]
     },
     "ops-and-platform": {

@@ -8902,7 +8902,7 @@ class TestUpstreamLinks(unittest.TestCase):
     """Starred-repo links: pinned pointers in upstream_refs PINS with no skill text, fetched only on request."""
 
     ROOT = _HOOKS_ROOT.parent
-    BRIDGES = {"engineering", "modern-web-guidance", "ui-sdk", "impeccable"}
+    BRIDGES = {"engineering", "modern-web-guidance", "ui-sdk", "impeccable", "security-audit"}
     HELD = ("Unity-Technologies/skills", "nowork-studio/notfair")
 
     def setUp(self) -> None:
