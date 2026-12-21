@@ -110,8 +110,11 @@ def read_chain(log: Path) -> tuple[list[dict], str]:
     if not log.exists():
         return [], GENESIS
     prev, entries = GENESIS, []
-    with log.open("r", encoding="utf-8", newline="\n") as fh:
-        lines = [line.rstrip("\n") for line in fh.readlines()]
+    try:
+        with log.open("r", encoding="utf-8", newline="\n") as fh:
+            lines = [line.rstrip("\n") for line in fh.readlines()]
+    except UnicodeDecodeError as exc:
+        raise Broken("the log is not valid UTF-8: a write was cut short or the file was corrupted") from exc
     for n, line in enumerate(lines, 1):
         try:
             entry = json.loads(line)
@@ -238,8 +241,8 @@ def main(argv: list[str] | None = None) -> int:
         a = ap.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
-    log = Path(a.log)
     try:
+        log = Path(a.log).resolve()
         with locked(log):
             entries, head = read_chain(log)
             if a.cmd == "verify":
@@ -275,6 +278,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def dispatch(a, log: Path, entries: list[dict], head: str, level: str | None) -> int:
     if a.cmd == "open":
+        for flag in ("title", "evidence", "commander"):
+            if not str(getattr(a, flag)).strip():
+                raise Refused(f"open needs a non-blank --{flag}")
         append(log, entries, head, a.by, "open", title=a.title, level=level, evidence=a.evidence, commander=a.commander)
     elif a.cmd == "add":
         if a.corrects is not None and not 1 <= a.corrects <= len(entries):
@@ -282,6 +288,8 @@ def dispatch(a, log: Path, entries: list[dict], head: str, level: str | None) ->
         extra = {"corrects": a.corrects} if a.corrects is not None else {}
         append(log, entries, head, a.by, a.type, text=a.text, **extra)
     elif a.cmd == "severity":
+        if not str(a.evidence).strip():
+            raise Refused("a severity change needs a non-blank --evidence: what was observed")
         append(log, entries, head, a.by, "severity", level=level, evidence=a.evidence)
     elif a.cmd == "mitigate":
         if a.kind == "temporary" and not (a.removal or "").strip():

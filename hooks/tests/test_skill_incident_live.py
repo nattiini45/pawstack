@@ -230,6 +230,74 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertFalse(self.log.exists() and self.log.read_text(encoding="utf-8").strip())
 
+    def test_blank_open_details_and_severity_evidence_are_refused(self) -> None:
+        cases = [("--title", " "), ("--evidence", "   "), ("--commander", " ")]
+        for flag, blank in cases:
+            args = {"--title": "t", "--evidence": "e", "--commander": "o"}
+            args[flag] = blank
+            r = self.run_log("open", *[part for k, v in args.items() for part in (k, v)],
+                             "--severity", "SEV2", "--by", "agent")
+            self.assertEqual(r.returncode, 2, flag)
+            self.assertFalse(self.log.exists() and self.log.read_text(encoding="utf-8").strip(), flag)
+        self.opened()
+        before = self.log.read_bytes()
+        r = self.run_log("severity", "--level", "SEV1", "--evidence", "   ", "--by", "agent")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.log.read_bytes(), before, "a refused severity leaves the timeline unchanged")
+
+    def test_truncated_utf8_is_a_broken_chain_not_a_crash(self) -> None:
+        self.opened()
+        raw = self.log.read_bytes()
+        self.log.write_bytes(raw + b"\xc3")
+        for argv in (("verify",), ("add", "observation", "--text", "after the cut", "--by", "agent")):
+            r = self.run_log(*argv)
+            self.assertEqual(r.returncode, 1, argv)
+            self.assertIn("chain broken", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(self.log.read_bytes(), raw + b"\xc3", "a broken log is not appended to")
+
+    def test_a_symlinked_log_shares_the_target_lock(self) -> None:
+        self.opened()
+        link = self.tmp / "alias.jsonl"
+        try:
+            link.symlink_to(self.log)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are unavailable here")
+        hold = (
+            "import os, sys\n"
+            "h = open(sys.argv[1], 'a+b')\n"
+            "h.seek(0, 2)\n"
+            "if h.tell() == 0:\n    h.write(b'0'); h.flush()\n"
+            "if os.name == 'nt':\n"
+            "    import msvcrt\n    h.seek(0); msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)\n"
+            "else:\n"
+            "    import fcntl\n    fcntl.flock(h.fileno(), fcntl.LOCK_EX)\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.readline()\n"
+            "if os.name == 'nt':\n"
+            "    h.seek(0); msvcrt.locking(h.fileno(), msvcrt.LK_UNLCK, 1)\n"
+            "else:\n"
+            "    fcntl.flock(h.fileno(), fcntl.LOCK_UN)\n"
+        )
+        holder = subprocess.Popen([sys.executable, "-c", hold, str(self.log) + ".lock"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            writer = subprocess.Popen([sys.executable, "-B", str(SKILL / "scripts" / "incident_log.py"), "add",
+                                       "observation", "--text", "via the symlink", "--by", "agent", "--log", str(link)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.6)
+            self.assertIsNone(writer.poll(), "a symlinked log must wait for the target lock")
+            holder.stdin.write("\n")
+            holder.stdin.flush()
+            _, err = writer.communicate(timeout=30)
+            self.assertEqual(writer.returncode, 0, err)
+        finally:
+            holder.stdin.close()
+            holder.wait(timeout=30)
+        self.assertEqual(self.run_log("verify").returncode, 0, "the symlinked append keeps the chain valid")
+        self.assertEqual(len(self.entries()), 2)
+
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
         self.assertIn("incident-live", packs["packs"]["ops-and-platform"]["skills"])
