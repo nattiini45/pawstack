@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Gate headless Godot runs on what they did, not on the exit code. Stdlib only.
+
+  godot_gate.py run --timeout S --marker TEXT [--allow-error RE]... [--log F]
+                    [--leaks BASE.json | --write-leaks OUT.json] -- godot ...
+  godot_gate.py tscn SCENE.tscn [--expect-nodes N] [--require PATH]... [--max-bytes B]
+  godot_gate.py canary [--timeout S] -- linter-or-runner planted_bad_file
+
+Exit 0 pass, 1 fail, 2 bad input. Each mode prints one JSON verdict.
+pawstack's own code; the traps it checks are described in references/godot.md.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+SCRIPT_ERROR = re.compile(r"^\s*(?:USER )?SCRIPT ERROR:")
+ENGINE_ERROR = re.compile(r"^\s*(?:USER )?ERROR:")
+LEAK_START = re.compile(r"leaked at exit|^\s*Leaked instance:|resources? still in use at exit", re.I)
+LEAKS = {
+    "objectdb": re.compile(r"(\d+) ObjectDB instances? (?:were |was )?leaked at exit", re.I),
+    "rid": re.compile(r"(\d+) RID allocations? of type .*? (?:were |was )?leaked at exit", re.I),
+    "resources_in_use": re.compile(r"(\d+) resources? still in use at exit", re.I),
+}
+LEAKED_INSTANCE = re.compile(r"^\s*Leaked instance:", re.I)
+MIN_MARKER = 8
+HINTS = {
+    103: "exit 103: gdUnit4 v6 refuses headless mode; pass --ignoreHeadlessMode or use v7. No test ran.",
+}
+
+
+def emit(verdict: dict) -> int:
+    print(json.dumps(verdict, indent=2, sort_keys=True))
+    return 0 if verdict["ok"] else 1
+
+
+def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str]:
+    kw = {"start_new_session": True} if os.name == "posix" else {}
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    except OSError as exc:
+        raise SystemExit(f"godot_gate: cannot start {cmd[0]!r}: {exc}") from None
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        code: int | None = proc.returncode
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+        out, _ = proc.communicate()
+        code = None
+    return code, out.decode("utf-8", errors="replace")
+
+
+def leak_counts(lines: list[str]) -> dict:
+    counts = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "leaked_instances": 0, "shutdown_errors": 0}
+    started = False
+    for line in lines:
+        for key, rx in LEAKS.items():
+            m = rx.search(line)
+            if m:
+                counts[key] += int(m.group(1))
+        if LEAKED_INSTANCE.search(line):
+            counts["leaked_instances"] += 1
+        if LEAK_START.search(line):
+            started = True
+        elif started and ENGINE_ERROR.search(line):
+            counts["shutdown_errors"] += 1
+    return counts
+
+
+def cmd_run(a: argparse.Namespace) -> int:
+    if not a.cmd:
+        raise SystemExit("godot_gate run: give the command after --")
+    if a.leaks and a.write_leaks:
+        raise SystemExit("godot_gate run: --leaks and --write-leaks exclude each other")
+    short = [m for m in a.marker if len(m.strip()) < MIN_MARKER]
+    if short:
+        raise SystemExit(f"godot_gate run: marker {short[0]!r} is too short to be unique; an engine line can contain it. "
+                         f"Print a string of {MIN_MARKER}+ characters only your script logs, such as PROBE_RUN_OK")
+    allow = [re.compile(p) for p in a.allow_error]
+    code, out = run_bounded(a.cmd, a.timeout)
+    if a.log:
+        Path(a.log).write_text(out, encoding="utf-8")
+    lines = [ANSI.sub("", ln) for ln in out.splitlines()]
+    leaks = leak_counts(lines)
+    in_leak_report = False
+    script_errors, errors, allowed = [], [], []
+    for ln in lines:
+        if LEAK_START.search(ln):
+            in_leak_report = True
+        if SCRIPT_ERROR.search(ln):
+            (allowed if any(r.search(ln) for r in allow) else script_errors).append(ln.strip())
+        elif ENGINE_ERROR.search(ln) and not in_leak_report and not LEAK_START.search(ln):
+            (allowed if any(r.search(ln) for r in allow) else errors).append(ln.strip())
+    missing = [m for m in a.marker if not any(m in ln for ln in lines)]
+    fails = []
+    if code is None:
+        fails.append(f"timeout: no exit within {a.timeout:g} s; process group killed")
+    elif code != 0:
+        fails.append(HINTS.get(code, f"exit {code}"))
+    if script_errors:
+        fails.append(f"{len(script_errors)} SCRIPT ERROR line(s); Godot keeps exit 0 for these")
+    if errors:
+        fails.append(f"{len(errors)} ERROR line(s) before shutdown")
+    if missing:
+        fails.append("marker not printed: " + ", ".join(repr(m) for m in missing) + " (the run may have checked nothing)")
+    leak_note = None
+    if a.write_leaks:
+        Path(a.write_leaks).write_text(json.dumps(leaks, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        leak_note = f"baseline written to {a.write_leaks}"
+    elif a.leaks:
+        try:
+            base = json.loads(Path(a.leaks).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"godot_gate run: cannot read baseline {a.leaks}: {exc}") from None
+        if not isinstance(base, dict) or set(base) != set(leaks) or not all(isinstance(v, int) for v in base.values()):
+            raise SystemExit(f"godot_gate run: baseline {a.leaks} must hold the keys {sorted(leaks)} as integers")
+        grew = {k: [base[k], v] for k, v in leaks.items() if v > base[k]}
+        if grew:
+            fails.append("leaks above baseline: " + ", ".join(f"{k} {b} -> {v}" for k, (b, v) in sorted(grew.items())))
+    elif any(leaks.values()):
+        fails.append("leaks with no baseline: " + ", ".join(f"{k} {v}" for k, v in sorted(leaks.items()) if v))
+    return emit({
+        "mode": "run", "ok": not fails, "fails": fails, "exit": code, "markers_missing": missing,
+        "script_errors": script_errors[:20], "errors": errors[:20], "allowed": allowed[:20],
+        "leaks": leaks, "leak_baseline": a.leaks or leak_note,
+    })
+
+
+NODE = re.compile(r'^\[node\s+(.*)\]\s*$')
+ATTR = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S+)')
+
+
+def cmd_tscn(a: argparse.Namespace) -> int:
+    p = Path(a.scene)
+    try:
+        raw = p.read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"godot_gate tscn: cannot read {p}: {exc}") from None
+    text = raw.decode("utf-8", errors="replace")
+    if not text.lstrip().startswith("[gd_scene"):
+        raise SystemExit(f"godot_gate tscn: {p} is not a text scene (.tscn); save as text to read it back")
+    paths = []
+    for line in text.splitlines():
+        m = NODE.match(line.strip())
+        if not m:
+            continue
+        attrs = {k: v.strip('"') for k, v in ATTR.findall(m.group(1))}
+        name, parent = attrs.get("name", ""), attrs.get("parent")
+        paths.append("." if parent is None else (name if parent == "." else f"{parent}/{name}"))
+    fails = []
+    if a.expect_nodes is not None and len(paths) != a.expect_nodes:
+        fails.append(f"{len(paths)} node(s) saved, expected {a.expect_nodes}")
+    missing = [r for r in a.require if r not in paths]
+    if missing:
+        fails.append("missing node path(s): " + ", ".join(missing))
+    if a.max_bytes is not None and len(raw) > a.max_bytes:
+        fails.append(f"{len(raw)} bytes > {a.max_bytes}; an instanced GLB may be inlined (owner set inside it)")
+    if a.expect_nodes is None and not a.require and a.max_bytes is None:
+        raise SystemExit("godot_gate tscn: give --expect-nodes, --require or --max-bytes; a read-back with no expectation checks nothing")
+    return emit({"mode": "tscn", "ok": not fails, "fails": fails, "nodes": len(paths), "paths": paths[:200],
+                 "bytes": len(raw), "array_meshes": text.count('type="ArrayMesh"')})
+
+
+def cmd_canary(a: argparse.Namespace) -> int:
+    if not a.cmd:
+        raise SystemExit("godot_gate canary: give the command after --")
+    code, out = run_bounded(a.cmd, a.timeout)
+    fails = []
+    if code is None:
+        fails.append(f"timeout after {a.timeout:g} s: the check neither passed nor failed")
+    elif code == 0:
+        fails.append("the check exits 0 on a planted fault: it checks nothing; fix its config before trusting a pass")
+    return emit({"mode": "canary", "ok": not fails, "fails": fails, "exit": code,
+                 "tail": [ANSI.sub("", ln) for ln in out.splitlines()[-5:]]})
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cmd: list[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser(prog="godot_gate.py", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="mode", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--timeout", type=float, required=True)
+    r.add_argument("--marker", action="append", required=True)
+    r.add_argument("--allow-error", action="append", default=[])
+    r.add_argument("--log")
+    r.add_argument("--leaks")
+    r.add_argument("--write-leaks")
+    t = sub.add_parser("tscn")
+    t.add_argument("scene")
+    t.add_argument("--expect-nodes", type=int)
+    t.add_argument("--require", action="append", default=[])
+    t.add_argument("--max-bytes", type=int)
+    c = sub.add_parser("canary")
+    c.add_argument("--timeout", type=float, default=300.0)
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as exc:
+        return 2 if exc.code else 0
+    a.cmd = cmd
+    if getattr(a, "timeout", 1) <= 0:
+        print("godot_gate: --timeout must be above 0", file=sys.stderr)
+        return 2
+    try:
+        return {"run": cmd_run, "tscn": cmd_tscn, "canary": cmd_canary}[a.mode](a)
+    except SystemExit as exc:
+        if isinstance(exc.code, str):
+            print(exc.code, file=sys.stderr)
+            return 2
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,227 @@
+"""game-headless-qa skill tests: the Godot gate fails runs Godot reports as exit 0, reads scenes back and canaries linters."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+_HOOKS_ROOT = Path(__file__).resolve().parents[1]
+if str(_HOOKS_ROOT) not in sys.path:
+    sys.path.insert(0, str(_HOOKS_ROOT))
+
+
+def _run_py(script: Path, args: list[str], stdin_data: str = "", cwd: str | None = None,
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    base = {k: v for k, v in os.environ.items() if not k.startswith("PAWSTACK_") and k != "CI"}
+    base["PYTHONDONTWRITEBYTECODE"] = "1"
+    if env:
+        base.update(env)
+    return subprocess.run(
+        [sys.executable, "-B", str(script), *args],
+        input=stdin_data,
+        cwd=cwd,
+        env=base,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+
+
+class TestGodotHeadlessGate(unittest.TestCase):
+    """game-headless-qa's Godot gate fails the runs Godot reports as exit 0. Logs are excerpts of real Godot 4.8-stable output;
+    a Python stand-in replays them, because no Godot binary runs in this suite."""
+
+    ROOT = _HOOKS_ROOT.parent
+    SKILL = _HOOKS_ROOT.parent / "skills" / "game-headless-qa"
+    GATE = SKILL / "scripts" / "godot_gate.py"
+    SCRIPT_ERROR_LOG = (
+        "Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org\n\n"
+        "SCRIPT ERROR: Cannot call method 'get_name' on a null value.\n"
+        "          at: bad (res://script_error.gd:4)\n"
+        "PROBE_DONE\n"
+    )
+    BUILDER_LOG = (
+        "ERROR: Node not inside tree. Use look_at_from_position() instead.\n"
+        "   at: look_at (scene/3d/node_3d.cpp:1245)\n"
+        "LOOK_DONE\n"
+    )
+    LEAK_LOG = (
+        "LEAK_DONE\n"
+        "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
+        "   at: cleanup (core/object/object.cpp:2609)\n"
+        "ERROR: Cannot get path of node as it is not in a scene tree.\n"
+        "   at: get_path (scene/main/node.cpp:2463)\n"
+        "Leaked instance: Node:27078428144 - Node path: \n"
+        "Leaked instance: Node3D:27095205361 - Node path: \n"
+        "ERROR: 3 RID allocations of type 'N10RendererRD14TextureStorage7TextureE' were leaked at exit.\n"
+    )
+    EDITOR_LOG = "\x1b[92m[ DONE ]\x1b[39m \x1b[1mloading_editor_layout\x1b[22m\n"
+    OWNER_CHAIN_TSCN = (
+        '[gd_scene format=3]\n\n'
+        '[node name="Root" type="Node3D" unique_id=1922935765]\n\n'
+        '[node name="A" type="Node3D" parent="." unique_id=1218169252]\n'
+    )
+    FULL_TSCN = OWNER_CHAIN_TSCN + (
+        '\n[node name="B" type="Node3D" parent="A" unique_id=11]\n\n'
+        '[node name="C" type="MeshInstance3D" parent="A/B" unique_id=12]\n'
+    )
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.fake = self.tmp / "fake_godot.py"
+        self.fake.write_text(
+            "import sys, time\n"
+            "log, code = sys.argv[1], int(sys.argv[2])\n"
+            "sys.stdout.write(open(log, encoding='utf-8').read()); sys.stdout.flush()\n"
+            "if code < 0:\n    time.sleep(60)\n"
+            "sys.exit(code)\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def godot(self, log: str, code: int) -> list[str]:
+        path = self.tmp / f"log{len(list(self.tmp.iterdir()))}.txt"
+        path.write_text(log, encoding="utf-8")
+        return [sys.executable, "-B", str(self.fake), str(path), str(code)]
+
+    def gate(self, *args: str) -> tuple[int, dict]:
+        r = _run_py(self.GATE, list(args), cwd=str(self.tmp))
+        self.assertIn(r.returncode, (0, 1), r.stdout + r.stderr)
+        return r.returncode, json.loads(r.stdout)
+
+    def test_script_error_with_exit_zero_fails_the_run(self) -> None:
+        cmd = self.godot(self.SCRIPT_ERROR_LOG, 0)
+        self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 0, "stand-in must exit 0 like Godot")
+        code, v = self.gate("run", "--timeout", "10", "--marker", "PROBE_DONE", "--", *cmd)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("SCRIPT ERROR" in f for f in v["fails"]), v)
+        self.assertEqual(v["script_errors"], ["SCRIPT ERROR: Cannot call method 'get_name' on a null value."])
+
+    def test_builder_error_fails_unless_allowed_and_allowed_lines_stay_visible(self) -> None:
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LOOK_DONE", "--", *self.godot(self.BUILDER_LOG, 0))
+        self.assertEqual(code, 1)
+        self.assertEqual(len(v["errors"]), 1)
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LOOK_DONE", "--allow-error", "look_at_from_position",
+                            "--", *self.godot(self.BUILDER_LOG, 0))
+        self.assertEqual(code, 0, v)
+        self.assertEqual(len(v["allowed"]), 1)
+
+    def test_clean_run_with_marker_passes_and_log_is_written(self) -> None:
+        log = self.tmp / "run.log"
+        code, v = self.gate("run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--log", str(log), "--",
+                            *self.godot("Godot Engine v4.8\nPROBE_RUN_OK\n", 0))
+        self.assertEqual(code, 0, v)
+        self.assertIn("PROBE_RUN_OK", log.read_text(encoding="utf-8"))
+
+    def test_hang_is_killed_at_the_timeout_and_fails(self) -> None:
+        import time
+
+        start = time.monotonic()
+        code, v = self.gate("run", "--timeout", "1", "--marker", "PROBE_RUN_OK", "--", *self.godot("started, never quits\n", -1))
+        self.assertLess(time.monotonic() - start, 12)
+        self.assertEqual(code, 1)
+        self.assertIsNone(v["exit"])
+        self.assertTrue(v["fails"][0].startswith("timeout"), v)
+
+    def test_short_marker_is_refused_because_engine_lines_can_contain_it(self) -> None:
+        r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "DONE", "--", *self.godot("Import DONE\n", 0)])
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("too short to be unique", r.stderr)
+
+    def test_missing_marker_is_a_vacuous_pass_and_fails(self) -> None:
+        code, v = self.gate("run", "--timeout", "10", "--marker", "doctor: validated", "--",
+                            *self.godot(self.EDITOR_LOG, 0))
+        self.assertEqual(code, 1)
+        self.assertEqual(v["markers_missing"], ["doctor: validated"])
+
+    def test_gdunit_v6_headless_refusal_names_its_cause(self) -> None:
+        code, v = self.gate("run", "--timeout", "10", "--marker", "SUITE_FINISHED", "--", *self.godot("", 103))
+        self.assertEqual(code, 1)
+        self.assertTrue(any("--ignoreHeadlessMode" in f for f in v["fails"]), v)
+
+    def test_leaks_fail_without_baseline_and_compare_each_count_on_its_own(self) -> None:
+        cmd = self.godot(self.LEAK_LOG, 0)
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--", *cmd)
+        self.assertEqual(code, 1)
+        self.assertEqual(v["leaks"], {"objectdb": 2, "rid": 3, "resources_in_use": 0, "leaked_instances": 2, "shutdown_errors": 1})
+        self.assertEqual(v["errors"], [], "lines printed while reporting leaks are not script errors")
+        base = self.tmp / "base.json"
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(base), "--", *cmd)
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(base), "--", *cmd)
+        self.assertEqual(code, 0, v)
+        lower = json.loads(base.read_text(encoding="utf-8"))
+        lower.update(objectdb=1, rid=4)
+        base.write_text(json.dumps(lower), encoding="utf-8")
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(base), "--", *cmd)
+        self.assertEqual(code, 1)
+        self.assertEqual(v["fails"], ["leaks above baseline: objectdb 1 -> 2"])
+
+    def test_bad_baseline_and_missing_command_are_input_errors(self) -> None:
+        bad = self.tmp / "bad.json"
+        bad.write_text('{"objectdb": 1}', encoding="utf-8")
+        for args, says in (
+            (["--leaks", str(bad), "--", *self.godot("PROBE_RUN_OK\n", 0)], "must hold the keys"),
+            ([], "give the command after --"),
+            (["--timeout", "0", "--", sys.executable, "-c", "0"], "--timeout must be above 0"),
+        ):
+            r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", *args])
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(says, r.stderr)
+
+    def test_saved_scene_read_back_catches_the_owner_chain_drop(self) -> None:
+        dropped, full = self.tmp / "dropped.tscn", self.tmp / "full.tscn"
+        dropped.write_text(self.OWNER_CHAIN_TSCN, encoding="utf-8")
+        full.write_text(self.FULL_TSCN, encoding="utf-8")
+        code, v = self.gate("tscn", str(dropped), "--expect-nodes", "4", "--require", "A/B/C")
+        self.assertEqual(code, 1)
+        self.assertEqual(v["fails"], ["2 node(s) saved, expected 4", "missing node path(s): A/B/C"])
+        code, v = self.gate("tscn", str(full), "--expect-nodes", "4", "--require", "A/B/C")
+        self.assertEqual(code, 0, v)
+        self.assertEqual(v["paths"], [".", "A", "A/B", "A/B/C"])
+        code, v = self.gate("tscn", str(full), "--max-bytes", "64")
+        self.assertEqual(code, 1)
+
+    def test_scene_read_back_refuses_binary_scenes_and_empty_expectations(self) -> None:
+        scn = self.tmp / "x.scn"
+        scn.write_bytes(b"RSRC\x00\x01")
+        r = _run_py(self.GATE, ["tscn", str(scn), "--expect-nodes", "1"])
+        self.assertEqual((r.returncode, "is not a text scene" in r.stderr), (2, True), r.stderr)
+        tscn = self.tmp / "x.tscn"
+        tscn.write_text(self.FULL_TSCN, encoding="utf-8")
+        r = _run_py(self.GATE, ["tscn", str(tscn)])
+        self.assertEqual((r.returncode, "checks nothing" in r.stderr), (2, True), r.stderr)
+
+    def test_canary_fails_a_linter_that_passes_a_planted_fault(self) -> None:
+        code, v = self.gate("canary", "--timeout", "10", "--", *self.godot("bad_test.gd: warning\n", 0))
+        self.assertEqual(code, 1)
+        self.assertIn("checks nothing", v["fails"][0])
+        code, v = self.gate("canary", "--timeout", "10", "--", *self.godot("bad_test.gd: error\n", 1))
+        self.assertEqual(code, 0, v)
+
+    def test_skill_points_to_the_reference_and_the_reference_names_its_untested_parts(self) -> None:
+        body = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("references/godot.md", body)
+        ref = (self.SKILL / "references" / "godot.md").read_text(encoding="utf-8")
+        for fact in ("SCRIPT ERROR", "owner", "pack()", "timeout", "103", "--ignoreHeadlessMode", "godot_doctor",
+                     "--max-warnings 0", "print_orphan_nodes", "SHA512-SUMS", "Not run here"):
+            self.assertIn(fact, ref, fact)
+
+    def test_notice_carries_both_adapted_licences_at_their_commits(self) -> None:
+        notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8")
+        for who, sha in (("Copyright 2026 Alex Ermolov", "07eaa1d11e82dc15bfdee1fcda994ec09cb6d965"),
+                         ("Copyright (c) 2026 godot-fun", "757f927dce53f4abe0a5cd9ef48da9505b691234")):
+            self.assertIn(who, notice)
+            self.assertIn(sha, notice)
+        self.assertEqual(notice.count("Permission is hereby granted"), 2)
+        third = (self.ROOT / "third_party" / "game-headless-qa-godot-sources.md").read_text(encoding="utf-8")
+        for repo in ("htdt/godogen", "godot-fun/gai", "godot-gdunit-labs/gdUnit4", "atelico/gdstyle", "codevogel/godot_doctor"):
+            self.assertIn(repo, third)
