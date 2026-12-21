@@ -11,12 +11,15 @@
   attribute --base A.png --off L=B.png   ranks which layer's switch-off moves a region (or closes the gap to --ref)
   ref      --ref R.png --render A.png    reference-vs-render luma, floors, saturation and local contrast per grid cell
   sunsky   <png> --lit BOX --shade BOX   sunlit-over-shade luminance ratio in EV
+  evidence <file> ... [--list cited.txt] cited captures exist, pass their byte floor and match their format
+  scorecard card.json [--claim premium]  ten-category premium/showcase scorecard with automatic failures
 
 Numbers here rank and catch regressions; they never approve a look. Only someone opening the
 matched frames (and the owner, for taste) does that.
 
 Exit codes: 0 ok, 1 a check failed (identical before/after, --strict warning, curve invariant,
---expect-identical drift, flicker over --max-pct, a dead layer switch, sun/shade ratio outside its band),
+--expect-identical drift, flicker over --max-pct, a dead layer switch, sun/shade ratio outside its band,
+a stub, mislabelled or GIF evidence file, a scorecard claim that does not hold),
 2 unusable input (missing file, unsupported PNG, size mismatch).
 PNG input: 8-bit or 16-bit, greyscale/RGB/RGBA/palette, non-interlaced; alpha (and any tRNS
 transparency) is composited over black, so a transparent pixel counts as black. Convert anything else first,
@@ -843,6 +846,192 @@ def cmd_sunsky(args) -> int:
     return 1 if failures else 0
 
 
+# ---------------------------------------------------------------- evidence files and the premium scorecard
+# Byte floors and the scorecard thresholds are adapted from threejs-game-skills (MIT); NOTICE.md in this skill's folder.
+
+STILL_BRANDS = {b"avif", b"avis", b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
+                b"mif1", b"msf1", b"miaf", b"jxl ", b"jp2 "}
+AUDIO_BRANDS = {b"M4A ", b"M4B ", b"M4P ", b"F4A ", b"F4B "}
+FTYP_CAP = 65536
+
+
+def read_ftyp(fh, head: bytes, size: int) -> bytes | None:
+    """The leading `ftyp` box when its declared size is complete within the file, else None."""
+    if len(head) < 16 or head[4:8] != b"ftyp":
+        return None
+    box = int.from_bytes(head[0:4], "big")
+    if box == 1:
+        box = int.from_bytes(head[8:16], "big")
+    elif box == 0:
+        box = size
+    if box < 16 or size - box < 8 or box > FTYP_CAP:
+        return None
+    data = head if box <= len(head) else head + fh.read(box - len(head))
+    return data[:box] if len(data) >= box else None
+
+
+def ftyp_brands(box: bytes | None) -> list[bytes]:
+    """The major brand and compatible brands listed inside one declared `ftyp` box."""
+    if not box:
+        return []
+    start = 16 if int.from_bytes(box[0:4], "big") == 1 else 8
+    body = box[start:]
+    if len(body) < 8 or len(body) % 4 != 0:
+        return []
+    brands = [body[0:4]] + [body[i:i + 4] for i in range(8, len(body), 4)]
+    return [b for b in brands if len(b) == 4]
+
+
+def json_value(text: str):
+    """json.loads refusing NaN/Infinity and reporting nesting past the parser limit as bad JSON."""
+    try:
+        return json.loads(text, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"{token} is not a JSON number")))
+    except RecursionError:
+        raise ValueError("JSON nesting is too deep for the parser") from None
+
+
+EVIDENCE = {  # extension -> (byte floor, magic test)
+    ".png": (1024, lambda b: b.startswith(b"\x89PNG\r\n\x1a\n")),
+    ".jpg": (1024, lambda b: b.startswith(b"\xff\xd8\xff")),
+    ".jpeg": (1024, lambda b: b.startswith(b"\xff\xd8\xff")),
+    ".webp": (512, lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP"),
+    ".mp4": (1024, None),
+    ".mov": (1024, None),
+    ".webm": (1024, lambda b: b.startswith(b"\x1a\x45\xdf\xa3")),
+    ".mkv": (1024, lambda b: b.startswith(b"\x1a\x45\xdf\xa3")),
+    ".wav": (512, lambda b: b[:4] == b"RIFF" and b[8:12] == b"WAVE"),
+    ".flac": (512, lambda b: b.startswith(b"fLaC")),
+    ".glb": (1024, lambda b: b.startswith(b"glTF")),
+    ".json": (2, None),
+}
+CATEGORIES = ("art_direction", "hero", "obstacles", "interactables", "world", "materials", "lighting",
+              "vfx_motion", "ui_hud", "performance")
+
+
+def check_evidence_file(p: Path) -> str:
+    ext = p.suffix.lower()
+    if ext == ".gif":
+        return "GIF is never review evidence (banding, dropped frames): capture PNG or real-fps MP4"
+    if ext not in EVIDENCE:
+        return f"{ext or 'no extension'} is not an evidence format here ({', '.join(sorted(EVIDENCE))})"
+    try:
+        if p.is_symlink() or not p.is_file():
+            return "missing or not a regular file"
+        floor, magic = EVIDENCE[ext]
+        size = p.stat().st_size
+        if size < floor:
+            return f"{size} bytes, under the {floor}-byte floor: a stub or truncated write, not evidence"
+        with p.open("rb") as fh:
+            head = fh.read(64)
+            brands = ftyp_brands(read_ftyp(fh, head, size)) if ext in (".mp4", ".mov") else []
+    except OSError as exc:
+        return f"cannot read: {exc.strerror or exc}"
+    if ext in (".mp4", ".mov"):
+        if brands and brands[0] in AUDIO_BRANDS:
+            return f"an audio-only recording renamed {ext} (ftyp major brand {brands[0].decode('latin-1')}): it is not motion evidence"
+        matched = bool(brands) and not any(b in STILL_BRANDS for b in brands)
+        if ext == ".mov" and not brands:
+            matched = head[4:8] in (b"moov", b"wide", b"mdat")
+        if not matched:
+            still = [b for b in brands if b in STILL_BRANDS]
+            if still:
+                return f"a still image renamed {ext} (ftyp brand {still[0].decode('latin-1')}): a still is not motion evidence"
+            return f"content is not {ext[1:].upper()} (header does not match the extension)"
+    if magic is not None and not magic(head):
+        return f"content is not {ext[1:].upper()} (header does not match the extension)"
+    if ext == ".json":
+        try:
+            if json_value(p.read_text(encoding="utf-8")) in ({}, [], None, ""):
+                return "empty JSON"
+        except OSError as exc:
+            return f"cannot read: {exc.strerror or exc}"
+        except (UnicodeDecodeError, ValueError) as exc:
+            return f"not valid JSON: {exc}"
+    return ""
+
+
+def cmd_evidence(args) -> int:
+    paths = [Path(p) for p in args.files]
+    if args.list:
+        lst = Path(args.list)
+        try:
+            lines = lst.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise InputError(f"cannot read --list {lst}: {exc}") from None
+        paths += [(lst.parent / ln.strip()) for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+    if not paths:
+        raise InputError("name the cited files or give --list; an empty evidence set proves nothing")
+    rows = [{"path": str(p), "problem": check_evidence_file(p)} for p in paths]
+    bad = [r for r in rows if r["problem"]]
+    result = {"files": len(rows), "failed": len(bad), "rows": rows}
+    write_json(args.json_out, result)
+    for r in rows:
+        print(f"{'FAIL' if r['problem'] else 'ok  '} {r['path']}" + (f": {r['problem']}" if r["problem"] else ""))
+    print(f"{len(rows) - len(bad)}/{len(rows)} cited files are real evidence")
+    return 1 if bad else 0
+
+
+def cmd_scorecard(args) -> int:
+    try:
+        card = json_value(Path(args.card).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise InputError(f"cannot read scorecard {args.card}: {exc}") from None
+    cats = card.get("categories") if isinstance(card, dict) else None
+    if not isinstance(cats, dict) or set(cats) != set(CATEGORIES):
+        raise InputError(f"'categories' must hold exactly: {', '.join(CATEGORIES)}")
+    scores = {}
+    for name in CATEGORIES:
+        c = cats[name]
+        if not isinstance(c, dict):
+            raise InputError(f"{name}: expected an object with score, genre and evidence")
+        s = c.get("score")
+        if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 <= s <= 3:
+            raise InputError(f"{name}: score must be a number from 0 to 3")
+        for key in ("genre", "evidence"):
+            if not isinstance(c.get(key), str) or not c[key].strip():
+                raise InputError(f"{name}: '{key}' must name what the category means in this game and the capture behind the score")
+        scores[name] = float(s)
+    auto = card.get("automatic_failures", [])
+    if not isinstance(auto, list) or not all(isinstance(a, str) for a in auto):
+        raise InputError("'automatic_failures' must be a list of the failures still standing")
+    def evidence_text(key: str) -> str:
+        value = card.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    diag = bool(evidence_text("renderer_diagnostics"))
+    perf = bool(evidence_text("perf_before_after"))
+    avg = math.fsum(scores.values()) / len(scores)
+    low = sorted(n for n, s in scores.items() if s < 2)
+    threes = sum(1 for s in scores.values() if s >= 3)
+    blockers = {"premium": [], "showcase": []}
+    for level in blockers:
+        b = blockers[level]
+        if low:
+            b.append("below 2: " + ", ".join(low))
+        if auto:
+            b.append(f"{len(auto)} automatic failure(s) standing")
+        if not diag:
+            b.append("no renderer diagnostics after the graphics work")
+    if avg < 2.3:
+        blockers["premium"].append(f"average {avg:.2f} < 2.3")
+    if avg < 2.7:
+        blockers["showcase"].append(f"average {avg:.2f} < 2.7")
+    if threes < 6:
+        blockers["showcase"].append(f"{threes} categories at 3, showcase needs 6")
+    if not perf:
+        blockers["showcase"].append("no before/after performance evidence")
+    level = "showcase" if not blockers["showcase"] else "premium" if not blockers["premium"] else "below premium"
+    result = {"average": round(avg, 3), "level": level, "categories_below_2": low, "at_3": threes,
+              "automatic_failures": auto, "blockers": blockers,
+              "note": "the score ranks passes; the owner's eye decides the look (look-change)"}
+    write_json(args.json_out, result)
+    print(json.dumps(result, indent=2))
+    if args.claim and blockers[args.claim]:
+        print(f"claim '{args.claim}' not met: " + "; ".join(blockers[args.claim]), file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Look-development regression signals (stdlib only).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -897,10 +1086,19 @@ def main(argv=None) -> int:
     y.add_argument("--min-ev", type=float, default=1.0, help="Below this the frame reads overcast or over-filled (default 1)")
     y.add_argument("--max-ev", type=float, default=5.0, help="Above this the shade crushes (default 5)")
     y.add_argument("--json-out", help="Write the full diagnostics as JSON")
+    e = sub.add_parser("evidence", help="Cited captures exist, pass their byte floor, match their format; GIF refused")
+    e.add_argument("files", nargs="*")
+    e.add_argument("--list", help="Text file of cited paths, one per line, relative to the file; # starts a comment")
+    e.add_argument("--json-out", help="Write the per-file rows as JSON")
+    r = sub.add_parser("scorecard", help="Ten-category premium/showcase scorecard (0-3 each) with automatic failures")
+    r.add_argument("card", help="JSON: categories{key: {score, genre, evidence}}, automatic_failures, renderer_diagnostics, perf_before_after")
+    r.add_argument("--claim", choices=("premium", "showcase"), help="Exit 1 when this level does not hold")
+    r.add_argument("--json-out", help="Write the verdict as JSON")
     args = ap.parse_args(argv)
     try:
         return {"stats": cmd_stats, "compare": cmd_compare, "squint": cmd_squint, "curve": cmd_curve, "flicker": cmd_flicker,
-                "attribute": cmd_attribute, "ref": cmd_ref, "sunsky": cmd_sunsky}[args.cmd](args)
+                "attribute": cmd_attribute, "ref": cmd_ref, "sunsky": cmd_sunsky, "evidence": cmd_evidence,
+                "scorecard": cmd_scorecard}[args.cmd](args)
     except InputError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
