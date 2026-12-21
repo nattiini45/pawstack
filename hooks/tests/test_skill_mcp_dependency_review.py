@@ -330,6 +330,49 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             self.assertNotIn((server, "pinned@1.0.0"), rows)
         self.assertEqual(self.check("--strict").returncode, 1)
 
+    def test_npm_call_preserves_explicit_packages_and_rejects_substitutions(self) -> None:
+        digest = "e" * 64
+        self.write("call/.mcp.json", self.servers(
+            before=["npx", "-p", "mutable@latest", "-c", "run-secret-cmd"],
+            after=["npx", "-c", "run-secret-cmd", "--package", "mutable2@latest"],
+            logs_sep=["npx", "--logs-dir", "/tmp/logs", "server@latest"],
+            logs_eq=["npx", "--logs-dir=/tmp/logs", "server@latest"],
+            dock_tag=["docker", "run", "-i=false", "org/server:1.4.0"]))
+        call_path = str(self.tmp / "call" / ".mcp.json")
+        out = self.check(call_path).stdout + self.check(call_path, "--json").stdout
+        self.assertNotIn("run-secret-cmd", out)
+        code, rows = self.rows(call_path)
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[("before", "mutable@latest")], "HIGH")
+        self.assertEqual(rows[("before", "npx -c")], "REVIEW")
+        self.assertEqual(rows[("after", "mutable2@latest")], "HIGH")
+        self.assertEqual(rows[("after", "npx -c")], "REVIEW")
+        self.assertEqual(rows[("logs_sep", "server@latest")], "HIGH")
+        self.assertEqual(rows[("logs_eq", "server@latest")], "HIGH")
+        self.assertNotIn(("logs_sep", "/tmp/logs"), rows)
+        self.assertEqual(rows[("dock_tag", "org/server:1.4.0")], "HIGH")
+
+        self.write("safe/.mcp.json", self.servers(
+            yarn_port=["yarn", "dlx", "-p", "pinned@1.0.0", "exe", "-p", "8080"],
+            dock_dig=["docker", "run", "-i=false", f"org/server:1.4.0@sha256:{digest}"]))
+        s_code, s_rows = self.rows(str(self.tmp / "safe" / ".mcp.json"))
+        self.assertEqual(s_code, 0)
+        self.assertEqual(s_rows[("yarn_port", "pinned@1.0.0")], "SAFE")
+        self.assertNotIn(("yarn_port", "8080"), s_rows)
+        self.assertEqual(s_rows[("dock_dig", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
+
+        self.write("sub/.mcp.json", self.servers(
+            bare_sub=["npx", "${input:package}@1.2.3"],
+            scoped_sub=["npx", "@scope/${env:PACKAGE}@1.2.3"],
+            py_sub=["uvx", "${input:package}@1.2.3"]))
+        sub_path = str(self.tmp / "sub" / ".mcp.json")
+        u_code, u_rows = self.rows(sub_path)
+        self.assertEqual(u_code, 0)
+        self.assertEqual(u_rows[("bare_sub", "${input:package}@1.2.3")], "REVIEW")
+        self.assertEqual(u_rows[("scoped_sub", "@scope/${env:PACKAGE}@1.2.3")], "REVIEW")
+        self.assertEqual(u_rows[("py_sub", "${input:package}@1.2.3")], "REVIEW")
+        self.assertEqual(self.check(sub_path, "--strict").returncode, 1)
+
     def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
         self.write("ok/.mcp.json", self.servers(
             exec=["npm", "exec", "exe", "--package", "pinned@1.0.0"],

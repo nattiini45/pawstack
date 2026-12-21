@@ -36,7 +36,9 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "bu
 SERVER_KEYS = ("mcpServers", "servers", "mcp_servers", "context_servers")
 SHELLS = {"sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"}
 NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "--workspace", "--node-options",
-                   "--loglevel", "--tag", "--location", "--script-shell", "--shell", "--before", "--cpu", "--os", "--libc"}
+                   "--loglevel", "--tag", "--location", "--script-shell", "--shell", "--before", "--cpu", "--os", "--libc",
+                   "--logs-dir", "--logs-max", "--fetch-retries", "--fetch-timeout", "--cafile", "--proxy",
+                   "--https-proxy", "--noproxy"}
 NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
@@ -118,7 +120,9 @@ def classify_npm(spec: str) -> dict:
     if "://" in spec or spec.startswith(("git+", "git:", "github:", "gitlab:", "bitbucket:", "npm:")) or \
             (not spec.startswith("@") and "/" in spec):
         return finding("REVIEW", spec, "URL, VCS or alias source: review the source and its integrity")
-    _, sep, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
+    pkg_name, sep, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
+    if "$" in pkg_name or "{" in pkg_name or not pkg_name or any(ch.isspace() for ch in pkg_name):
+        return finding("REVIEW", spec, "unresolved substitution or non-literal package name")
     if not sep or not version:
         return finding("HIGH", spec, "no version: a later run can start different code")
     if version.startswith(("npm:", "jsr:", "file:", "link:", "git+", "git:", "github:", "gitlab:", "bitbucket:")) or \
@@ -136,6 +140,8 @@ def classify_python(spec: str) -> dict:
             spec.endswith((".whl", ".tar.gz", ".zip")):
         return finding("REVIEW", spec, "local, URL or VCS source: review the source and its integrity")
     name = re.sub(r"\[[^\]]*\]", "", spec)
+    if "$" in name or "{" in name:
+        return finding("REVIEW", spec, "unresolved substitution in the selector")
     if "@" in name:
         version = name.split("@", 1)[1]
         if version == "latest":
@@ -151,8 +157,6 @@ def classify_python(spec: str) -> dict:
         if re.search(r"[*<>=!~,]", operand):
             return finding("MEDIUM", spec, "version range: resolution can move inside it")
         return finding("REVIEW", spec, "unresolved substitution or unknown version syntax")
-    if "$" in name or "{" in name:
-        return finding("REVIEW", spec, "unresolved substitution in the selector")
     if re.search(r"[<>=!~,*]", name):
         return finding("MEDIUM", spec, "version range: resolution can move inside it")
     if re.match(r"^[A-Za-z0-9._-]+$", name):
@@ -172,7 +176,7 @@ def classify_image(image: str) -> dict:
 
 def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bool = False,
              pkg_flags: set[str] = NPM_PKG_FLAGS) -> list[dict]:
-    packages, positional, i = [], [], 0
+    packages, positional, extra, has_call, i = [], [], [], False, 0
     while i < len(args):
         a = args[i]
         if a == "--":
@@ -180,8 +184,12 @@ def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bo
             break
         key = a.split("=", 1)[0]
         if key in NPM_CALL_FLAGS:
-            return [finding("REVIEW", f"{label} {key}", "shell string: the package cannot be isolated")]
-        if key in pkg_flags:
+            extra.append(finding("REVIEW", f"{label} {key}", "shell string: the package cannot be isolated"))
+            if key in ("-c", "--call"):
+                has_call = True
+                if "=" not in a:
+                    i += 1
+        elif key in pkg_flags:
             if "=" in a:
                 packages.append(a.split("=", 1)[1])
             elif i + 1 < len(args):
@@ -195,9 +203,11 @@ def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bo
                 break
         i += 1
     if packages:
-        return [classify_npm(p) for p in packages]
-    if positional:
-        return [classify_npm(positional[0])]
+        return [*[classify_npm(p) for p in packages], *extra]
+    if positional and not has_call:
+        return [classify_npm(positional[0]), *extra]
+    if extra:
+        return extra
     return [finding("REVIEW", label, "no package found in the arguments")]
 
 
@@ -221,11 +231,14 @@ def docker_like(args: list[str], label: str) -> list[dict]:
                                 "unknown container option: review without echoing its operand")]
         else:
             step = 1
-            for idx, ch in enumerate(a[1:]):
+            rest = a[1:]
+            for idx, ch in enumerate(rest):
                 if ch in DOCKER_BOOL_SHORT:
+                    if idx + 1 < len(rest) and rest[idx + 1] == "=":
+                        break
                     continue
                 if ch in DOCKER_VALUE_SHORT:
-                    step = 2 if idx == len(a[1:]) - 1 else 1
+                    step = 2 if idx == len(rest) - 1 else 1
                     break
                 return [finding("REVIEW", f"{label} -{ch}",
                                 "unknown container option: review without echoing its operand")]
@@ -333,7 +346,7 @@ def classify_command(argv: list[str]) -> list[dict]:
     if tool == "npm" and args[:1] in (["exec"], ["x"]):
         return npm_like(args[1:], f"{tool} {args[0]}", scan_all=True, pkg_flags={"--package"})
     if (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) or (tool == "bun" and args[:1] == ["x"]):
-        return npm_like(args[1:], f"{tool} {args[0]}")
+        return npm_like(args[1:], f"{tool} {args[0]}", exec_first=True)
     if tool in ("docker", "podman", "nerdctl"):
         j = 0
         while j < len(args) and args[j].startswith("-") and len(args[j]) > 1:
