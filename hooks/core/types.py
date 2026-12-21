@@ -115,7 +115,7 @@ def _extract_file_path(tool_input: dict[str, Any], raw: dict[str, Any]) -> str:
     for src in (tool_input, raw):
         if not isinstance(src, dict):
             continue
-        for key in ("file_path", "path", "Path", "TargetFile", "target_file", "notebook_path"):
+        for key in ("file_path", "path", "Path", "TargetFile", "target_file", "AbsolutePath", "notebook_path"):
             val = src.get(key)
             if isinstance(val, str) and val:
                 return val
@@ -166,7 +166,7 @@ class HookInput:
         )
         tool_input = raw_input if isinstance(raw_input, dict) else {}
 
-        resolved_event = event or str(raw.get("hook_event_name") or raw.get("event") or "")
+        resolved_event = event or str(raw.get("hook_event_name") or raw.get("hookEventName") or raw.get("event") or "")
         cwd = str(
             raw.get("cwd")
             or os.environ.get("CLAUDE_PROJECT_DIR")
@@ -177,6 +177,7 @@ class HookInput:
             raw.get("session_id")
             or raw.get("sessionId")
             or raw.get("conversation_id")
+            or raw.get("conversationId")
             or os.environ.get("HERMES_SESSION_ID")
             or os.environ.get("CLAUDE_SESSION_ID")
             or "unknown"

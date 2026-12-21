@@ -1,5 +1,6 @@
 {
   "id": "antigravity",
+  "bundle_notices": true,
   "display_name": "Antigravity",
   "tier": "full",
   "capabilities": {
@@ -10,7 +11,7 @@
     "git_hooks_bypassed_by_pr_tool": false
   },
   "paths": {
-    "rules_file": "GEMINI.md",
+    "rules_file": "rules/AGENTS.md",
     "worker_file": "worker.md",
     "quirks_file": "bindings/antigravity.md",
     "skills_subdir": "skills",
@@ -33,14 +34,33 @@
     "events": ["SessionStart", "PreToolUse", "Stop"],
     "wiring": [
       {"event": "SessionStart", "timeout": 5},
-      {"event": "PreToolUse", "matcher": "run_command|write_file|edit_file|swarm|invoke_subagent|run_workflow", "timeout": 5},
+      {"event": "PreToolUse", "matcher": "run_command|write_file|edit_file|read_file|write_to_file|replace_file_content|view_file|swarm|invoke_subagent|run_workflow", "timeout": 5},
       {"event": "Stop", "timeout": 10}
     ]
   },
   "install": {
-    "default_target": "~/.gemini/config",
+    "default_target": "~/.gemini/config/plugins/pawstack",
+    "portable_root": "<PAWSTACK_PLUGIN_ROOT>",
     "python": "python",
     "hook_merge": {"file": "hooks.json", "patch": "hooks.json", "style": "named"}
+  },
+  "repo_files": {
+    "pack": "all",
+    "map": {
+      "plugin.json": "plugins/pawstack/plugin.json",
+      "hooks.json": "plugins/pawstack/hooks.json",
+      "rules/AGENTS.md": "plugins/pawstack/rules/AGENTS.md",
+      "skills/": "plugins/pawstack/skills/",
+      "hooks/": "plugins/pawstack/hooks/",
+      "scripts/": "plugins/pawstack/scripts/",
+      "bindings/antigravity.md": "plugins/pawstack/bindings/antigravity.md",
+      "worker.md": "plugins/pawstack/worker.md",
+      "models.example.md": "plugins/pawstack/models.example.md",
+      "templates/": "plugins/pawstack/templates/",
+      "LICENSE": "plugins/pawstack/LICENSE",
+      "THIRD_PARTY.md": "plugins/pawstack/THIRD_PARTY.md",
+      "third_party/": "plugins/pawstack/third_party/"
+    }
   },
   "tokens": {
     "LEAD": "coordinator",
@@ -52,13 +72,13 @@
     "TOOL:spawn": "invoke_subagent",
     "TOOL:message": "post_message",
     "TOOL:schedule": "schedule",
-    "PATH:worker": "~/.gemini/config/worker.md",
+    "PATH:worker": "<PAWSTACK_PLUGIN_ROOT>/worker.md",
     "PATH:scratch": "<appDataDir>/brain/<conversation-id>/scratch/",
-    "PATH:quirks": "~/.gemini/config/bindings/antigravity.md",
-    "PATH:skills": "~/.gemini/config/skills",
-    "PATH:rules": "~/.gemini/config/GEMINI.md",
-    "PRE_PR_GATE": "python -B \"~/.gemini/config/hooks/shims/cli_gate.py\" pre-pr",
-    "UPSTREAM_REFS": "python -B \"~/.gemini/config/scripts/upstream_refs.py\"",
+    "PATH:quirks": "<PAWSTACK_PLUGIN_ROOT>/bindings/antigravity.md",
+    "PATH:skills": "<PAWSTACK_PLUGIN_ROOT>/skills",
+    "PATH:rules": "<PAWSTACK_PLUGIN_ROOT>/rules/AGENTS.md",
+    "PRE_PR_GATE": "python -B \"<PAWSTACK_PLUGIN_ROOT>/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"<PAWSTACK_PLUGIN_ROOT>/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Enforced (Antigravity):** Wired via `hooks.json` (`PreToolUse`, `Stop`, `SessionStart`) with bounded stdin and fail-closed `/freeze`.",
     "CAPABILITY:hook_runtime": "Native `hooks.json` (`antigravity.py` on `PreToolUse`, `Stop`, `SessionStart`) + per-repo git hooks + `cli_gate.py`."
   }

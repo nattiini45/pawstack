@@ -8980,3 +8980,561 @@ class TestUpstreamLinks(unittest.TestCase):
         for f in sorted((self.ROOT / "skills").rglob("*.md")):
             hits = self._routing_hits(f.read_text(encoding="utf-8"))
             self.assertEqual(hits, [], f"{f.relative_to(self.ROOT)} routes to a link family")
+
+
+class AntigravityRepoPluginTests(unittest.TestCase):
+    """Antigravity plugin under plugins/pawstack/: compiled files, manifest, camelCase hooks, F1 root resolution, F2 plugins.json scan."""
+
+    ROOT = _HOOKS_ROOT.parent
+
+    @classmethod
+    def build(cls):
+        sys.path.insert(0, str(cls.ROOT / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        return paw_build
+
+    def test_committed_plugin_bundle_matches_compiler(self) -> None:
+        paw_build = self.build()
+        plugin_dir = self.ROOT / "plugins" / "pawstack"
+        manifest = json.loads((self.ROOT / "adapters" / "antigravity" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["paths"]["rules_file"], "rules/AGENTS.md")
+        self.assertEqual(manifest["install"]["default_target"], "~/.gemini/config/plugins/pawstack")
+        self.assertEqual(manifest["install"].get("portable_root"), "<PAWSTACK_PLUGIN_ROOT>")
+        self.assertEqual(manifest["repo_files"]["pack"], "all")
+        self.assertNotIn("build-manifest.json", manifest["repo_files"]["map"])
+        self.assertNotIn("rules-table.md", manifest["repo_files"]["map"])
+
+        plugin_json = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin_json["name"], "pawstack")
+        for forbidden in ("apps", "mcpServers", "skills", "hooks"):
+            self.assertNotIn(forbidden, plugin_json)
+
+        hooks_cfg = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
+        pre = hooks_cfg["pawstack"]["PreToolUse"][0]
+        self.assertIn("write_to_file", pre["matcher"])
+        self.assertIn("replace_file_content", pre["matcher"])
+        self.assertIn("view_file", pre["matcher"])
+        self.assertIn("./hooks/shims/antigravity.py", pre["hooks"][0]["command"])
+
+        rules = (plugin_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("Don't settle for functional when exceptional is an option.", rules)
+        self.assertNotIn("~/.gemini/config", rules)
+        self.assertIn("<PAWSTACK_PLUGIN_ROOT>", rules)
+        self.assertLessEqual(len(rules.encode("utf-8")), 7_500)
+
+        expected_skills = sorted(paw_build.resolve_pack_skills(paw_build.load_packs(self.ROOT), "all", host="antigravity"))
+        committed_skills = sorted(p.parent.name for p in (plugin_dir / "skills").glob("*/SKILL.md"))
+        self.assertEqual(committed_skills, expected_skills)
+        for rel in ("hooks/shims/antigravity.py", "scripts/upstream_refs.py", "LICENSE", "THIRD_PARTY.md"):
+            self.assertTrue((plugin_dir / rel).is_file(), f"missing plugins/pawstack/{rel}")
+        self.assertTrue((plugin_dir / "third_party").is_dir(), "missing plugins/pawstack/third_party/")
+
+        repo_files = paw_build.render_repo_files(self.ROOT, "antigravity")
+        self.assertIsNotNone(repo_files)
+        self.assertEqual(paw_build.check_repo_files(self.ROOT, "antigravity", repo_files), [])
+
+    def test_checkout_registration_resolves_resources_with_empty_global_dir(self) -> None:
+        """F1: checkout-only plugin resolves worker/quirks/pre-pr/upstream_refs from loaded plugin root, even with empty global dir."""
+        plugin_dir = self.ROOT / "plugins" / "pawstack"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            home = Path(tmp) / "empty-home"
+            (ws / ".agents").mkdir(parents=True)
+            (home / ".gemini" / "config" / "plugins").mkdir(parents=True)
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": str(plugin_dir.parent)}]}),
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(home),
+                "USERPROFILE": str(home),
+                "TMPDIR": tmp,
+                "TEMP": tmp,
+                "TMP": tmp,
+                "PAWSTACK_NO_START_FETCH": "1",
+            }
+            shim = plugin_dir / "hooks" / "shims" / "antigravity.py"
+            payload = json.dumps({"workspacePaths": [str(ws)], "conversationId": "conv-f1", "hookEventName": "SessionStart"})
+            res = _run_py(shim, ["SessionStart"], payload, cwd=str(plugin_dir), env=env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            msg = "\n".join(step["systemMessage"]["systemMessage"] for step in out.get("injectSteps", []))
+            expected_root = plugin_dir.resolve().as_posix()
+            self.assertIn(f"PAWSTACK_PLUGIN_ROOT={expected_root}", msg)
+            self.assertNotIn("~/.gemini/config", msg)
+
+            # Resolving <PAWSTACK_PLUGIN_ROOT> in bundled rules and skills points at real files inside this checkout.
+            rules = (plugin_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+            review_skill = (plugin_dir / "skills" / "review" / "SKILL.md").read_text(encoding="utf-8")
+            pickup_skill = (plugin_dir / "skills" / "pickup" / "SKILL.md").read_text(encoding="utf-8")
+            for text in (rules, review_skill, pickup_skill):
+                self.assertNotIn("~/.gemini/config", text)
+            self.assertIn("<PAWSTACK_PLUGIN_ROOT>/worker.md", pickup_skill)
+            self.assertIn("<PAWSTACK_PLUGIN_ROOT>/bindings/antigravity.md", pickup_skill)
+            self.assertIn("<PAWSTACK_PLUGIN_ROOT>/hooks/shims/cli_gate.py", review_skill)
+
+            resolved_root = Path(expected_root)
+            for rel in ("worker.md", "bindings/antigravity.md", "hooks/shims/cli_gate.py", "scripts/upstream_refs.py"):
+                self.assertTrue((resolved_root / rel).is_file(), f"missing {rel} under resolved root")
+            self.assertEqual(list((home / ".gemini" / "config" / "plugins").iterdir()), [])
+
+    def test_conversation_id_and_hook_event_name_camel_case(self) -> None:
+        from core.types import HookInput
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hi = HookInput.from_payload({"conversationId": "conv-123", "hookEventName": "PreToolUse"})
+            self.assertEqual(hi.session_id, "conv-123")
+            self.assertEqual(agy_shim._infer_event({"hookEventName": "SessionStart"}, ""), "SessionStart")
+
+            env = {"TMPDIR": tmp, "TEMP": tmp, "TMP": tmp, "PAWSTACK_NO_START_FETCH": "1"}
+            script = _HOOKS_ROOT / "shims" / "antigravity.py"
+            payload_a = json.dumps({"workspacePaths": [tmp], "conversationId": "conv-a", "hookEventName": "SessionStart"})
+            first = _run_py(script, [], payload_a, cwd=tmp, env=env)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn("exceptional is an option", first.stdout)
+            second = _run_py(script, [], payload_a, cwd=tmp, env=env)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertNotIn("exceptional is an option", second.stdout)
+            payload_b = json.dumps({"workspacePaths": [tmp], "conversationId": "conv-b", "hookEventName": "SessionStart"})
+            third = _run_py(script, [], payload_b, cwd=tmp, env=env)
+            self.assertIn("exceptional is an option", third.stdout)
+
+    def test_native_file_tools_and_stop_decision(self) -> None:
+        from core.types import HookInput
+
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen = Path(tmp) / "allowed"
+            frozen.mkdir()
+            (Path(tmp) / ".pawstack").mkdir()
+            (Path(tmp) / ".pawstack" / "freeze").write_text(str(frozen) + "\n", encoding="utf-8")
+            for tool in ("write_to_file", "replace_file_content"):
+                _, out = agy_shim.handle_payload(
+                    {"cwd": tmp, "conversationId": "conv-f", "toolCall": {"name": tool, "args": {"TargetFile": str(Path(tmp) / "outside.txt")}}},
+                    event_arg="PreToolUse",
+                )
+                self.assertEqual(out["decision"], "deny", tool)
+
+            hi = HookInput.from_payload({"toolCall": {"name": "view_file", "args": {"AbsolutePath": "/tmp/a.txt"}}})
+            self.assertEqual(hi.file_path, "/tmp/a.txt")
+
+            with mock.patch.dict(os.environ, {"PAWSTACK_SHELL": "ps51"}):
+                _, view_out = agy_shim.handle_payload(
+                    {
+                        "cwd": tmp,
+                        "toolCall": {"name": "view_file", "args": {"AbsolutePath": str(Path(tmp) / "a.txt")}},
+                    },
+                    event_arg="PreToolUse",
+                )
+            self.assertEqual(view_out["decision"], "allow")
+            _, stop_allow = agy_shim.handle_payload({"cwd": tmp, "fullyIdle": True}, event_arg="Stop")
+            self.assertEqual(stop_allow, {"decision": "allow"})
+            _, stop_cont = agy_shim.handle_payload({"cwd": tmp, "continuationActive": True}, event_arg="Stop")
+            self.assertEqual(stop_cont, {"decision": "allow"})
+
+    def test_rule_budget_scans_plugin_rules_and_plugins_json_entries(self) -> None:
+        """F2: scan .agents/plugins, ~/.gemini/config/plugins, and workspace/global plugins.json entries (with inherits, dedup, malformed tolerance)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            sub = ws / "packages" / "app"
+            home = Path(tmp) / "home"
+            ext_ws_plugins = Path(tmp) / "ext-checkout" / "plugins"
+            ext_global_plugins = home / "shared-plugins"
+            ext_rel_plugins = ws / "vendor-plugins"
+            ext_inherited_plugins = Path(tmp) / "inherited-plugins"
+            for d in (
+                sub,
+                ws / ".git",
+                ws / ".agents" / "plugins" / "demo" / "rules",
+                home / ".gemini" / "config" / "plugins" / "demo" / "rules",
+                ext_ws_plugins / "pawstack" / "rules",
+                ext_ws_plugins / "skipped" / "rules",
+                ext_global_plugins / "tilde-plugin" / "rules",
+                ext_rel_plugins / "rel-plugin" / "rules",
+                ext_inherited_plugins / "inh-plugin" / "rules",
+            ):
+                d.mkdir(parents=True)
+
+            ws_rule = ws / ".agents" / "plugins" / "demo" / "rules" / "AGENTS.md"
+            home_rule = home / ".gemini" / "config" / "plugins" / "demo" / "rules" / "AGENTS.md"
+            ext_ws_rule = ext_ws_plugins / "pawstack" / "rules" / "AGENTS.md"
+            skipped_rule = ext_ws_plugins / "skipped" / "rules" / "AGENTS.md"
+            tilde_rule = ext_global_plugins / "tilde-plugin" / "rules" / "AGENTS.md"
+            rel_rule = ext_rel_plugins / "rel-plugin" / "rules" / "AGENTS.md"
+            inh_rule = ext_inherited_plugins / "inh-plugin" / "rules" / "AGENTS.md"
+
+            ws_rule.write_text("a" * 25_000, encoding="utf-8")
+            home_rule.write_text("b" * 21_000, encoding="utf-8")
+            ext_ws_rule.write_text("c" * 25_500, encoding="utf-8")
+            skipped_rule.write_text("d" * 26_000, encoding="utf-8")
+            tilde_rule.write_text("e" * 25_100, encoding="utf-8")
+            rel_rule.write_text("f" * 21_500, encoding="utf-8")
+            inh_rule.write_text("g" * 25_200, encoding="utf-8")
+
+            # Inherited config with self-cycle to verify cycle safety.
+            inherited_cfg = Path(tmp) / "shared-plugins.json"
+            inherited_cfg.write_text(
+                json.dumps({
+                    "inherits": [{"path": str(inherited_cfg)}],
+                    "entries": [{"path": str(ext_inherited_plugins)}],
+                }),
+                encoding="utf-8",
+            )
+            # Workspace plugins.json at repo root (checked even when cwd is a subdirectory) + malformed nested config.
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [{"path": str(inherited_cfg)}],
+                    "entries": [
+                        {"path": str(ext_ws_plugins), "exclude": ["skipped"]},
+                        {"path": "vendor-plugins", "include_only": ["rel-plugin"]},
+                        {"path": str(Path(tmp) / "missing-dir")},
+                        "not-a-dict",
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (sub / ".agents").mkdir(parents=True)
+            (sub / ".agents" / "plugins.json").write_text("{broken json", encoding="utf-8")
+
+            # Global plugins.json also registers ext_ws_plugins (tests realpath dedup) and a ~/ path.
+            (home / ".gemini" / "config" / "plugins.json").write_text(
+                json.dumps({
+                    "entries": [
+                        {"path": "~/shared-plugins"},
+                        {"path": str(ext_ws_plugins), "include_only": ["pawstack"]},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            raw_hits = scan_rule_budgets(str(sub), home_dir=home)
+            resolved_paths = [Path(h["path"]).resolve() for h in raw_hits]
+            self.assertEqual(len(resolved_paths), len(set(resolved_paths)), "duplicate realpath hits not deduplicated")
+            hits = {Path(h["path"]).resolve(): h["status"] for h in raw_hits}
+
+            self.assertEqual(hits.get(ws_rule.resolve()), "over_cap")
+            self.assertEqual(hits.get(home_rule.resolve()), "warn")
+            self.assertEqual(hits.get(ext_ws_rule.resolve()), "over_cap")
+            self.assertEqual(hits.get(tilde_rule.resolve()), "over_cap")
+            self.assertEqual(hits.get(rel_rule.resolve()), "warn")
+            self.assertEqual(hits.get(inh_rule.resolve()), "over_cap")
+            self.assertNotIn(skipped_rule.resolve(), hits)
+
+    def test_plugins_json_filter_boundaries_nul_paths_and_repeated_inherits(self) -> None:
+        """F3, F4, F5: component-boundary filters, NUL-byte tolerance in SessionStart, and visited-state memoization for repeated inherits."""
+        from core import guard_session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # F3: `plugins/demo` must match `.../plugins/demo` and NOT `.../myplugins/demo`; absolute filter matches exact path only.
+            ws = Path(tmp) / "ws"
+            home = Path(tmp) / "home"
+            real_dir = Path(tmp) / "plugins" / "demo" / "rules"
+            lookalike_dir = Path(tmp) / "myplugins" / "demo" / "rules"
+            other_abs_dir = Path(tmp) / "other" / "plugins" / "demo" / "rules"
+            for d in (ws / ".agents", home, real_dir, lookalike_dir, other_abs_dir):
+                d.mkdir(parents=True)
+            real_rule = real_dir / "AGENTS.md"
+            lookalike_rule = lookalike_dir / "AGENTS.md"
+            other_abs_rule = other_abs_dir / "AGENTS.md"
+            for f in (real_rule, lookalike_rule, other_abs_rule):
+                f.write_text("x" * 25_000, encoding="utf-8")
+
+            # Exclude `plugins/demo` must NOT hide `myplugins/demo`.
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "entries": [
+                        {"path": str(Path(tmp) / "plugins"), "exclude": ["plugins/demo"]},
+                        {"path": str(Path(tmp) / "myplugins"), "exclude": ["plugins/demo"]},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            hits_exc = {Path(h["path"]).resolve(): h["status"] for h in scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertNotIn(real_rule.resolve(), hits_exc)
+            self.assertEqual(hits_exc.get(lookalike_rule.resolve()), "over_cap")
+
+            # Inherited include_only `plugins/demo` must NOT include `myplugins/demo`; absolute filter must match exact path only.
+            child_cfg = Path(tmp) / "child.json"
+            child_cfg.write_text(
+                json.dumps({
+                    "entries": [
+                        {"path": str(Path(tmp) / "plugins")},
+                        {"path": str(Path(tmp) / "myplugins")},
+                        {"path": str(Path(tmp) / "other" / "plugins")},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"inherits": [{"path": str(child_cfg), "include_only": ["plugins/demo"]}]}),
+                encoding="utf-8",
+            )
+            hits_inc = {Path(h["path"]).resolve(): h["status"] for h in scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_inc.get(real_rule.resolve()), "over_cap")
+            self.assertEqual(hits_inc.get(other_abs_rule.resolve()), "over_cap")
+            self.assertNotIn(lookalike_rule.resolve(), hits_inc)
+
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"inherits": [{"path": str(child_cfg), "include_only": [str(Path(tmp) / "plugins" / "demo")]}]}),
+                encoding="utf-8",
+            )
+            hits_abs = {Path(h["path"]).resolve(): h["status"] for h in scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_abs.get(real_rule.resolve()), "over_cap")
+            self.assertNotIn(other_abs_rule.resolve(), hits_abs)
+            self.assertNotIn(lookalike_rule.resolve(), hits_abs)
+
+            # F4: malformed NUL-containing inherited path alongside valid registration must not drop SessionStart root or E21 warning.
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [{"path": "bad\x00path.json"}],
+                    "entries": [{"path": str(Path(tmp) / "plugins")}],
+                }),
+                encoding="utf-8",
+            )
+            plugin_dir = self.ROOT / "plugins" / "pawstack"
+            shim = plugin_dir / "hooks" / "shims" / "antigravity.py"
+            env = {"HOME": str(home), "USERPROFILE": str(home), "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp, "PAWSTACK_NO_START_FETCH": "1"}
+            res = _run_py(
+                shim,
+                ["SessionStart"],
+                json.dumps({"workspacePaths": [str(ws)], "conversationId": "conv-f4", "hookEventName": "SessionStart"}),
+                cwd=str(plugin_dir),
+                env=env,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            msg = "\n".join(s["systemMessage"]["systemMessage"] for s in json.loads(res.stdout).get("injectSteps", []))
+            self.assertIn(f"PAWSTACK_PLUGIN_ROOT={plugin_dir.resolve().as_posix()}", msg)
+            self.assertIn("E21 rule budget", msg)
+            self.assertIn(str(real_rule), msg)
+
+            # F5: repeated inheritance with identical filters reads the shared config once; distinct filters both apply.
+            pair_plugins = Path(tmp) / "pair-plugins"
+            for name in ("alpha", "beta"):
+                d = pair_plugins / name / "rules"
+                d.mkdir(parents=True)
+                (d / "AGENTS.md").write_text("z" * 25_000, encoding="utf-8")
+            leaf = Path(tmp) / "leaf.json"
+            leaf.write_text(json.dumps({"entries": [{"path": str(pair_plugins)}]}), encoding="utf-8")
+            mid_a = Path(tmp) / "mid_a.json"
+            mid_b = Path(tmp) / "mid_b.json"
+            for mid in (mid_a, mid_b):
+                mid.write_text(json.dumps({"inherits": [{"path": str(leaf)}, {"path": str(leaf)}]}), encoding="utf-8")
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [
+                        {"path": str(mid_a), "include_only": ["alpha"]},
+                        {"path": str(mid_b), "include_only": ["alpha"]},
+                        {"path": str(leaf), "include_only": ["beta"]},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            leaf_reads = 0
+            pair_scans = 0
+            orig_read = Path.read_text
+            orig_iterdir = Path.iterdir
+
+            def counting_read(self_path, *args, **kwargs):
+                nonlocal leaf_reads
+                if self_path.resolve() == leaf.resolve():
+                    leaf_reads += 1
+                return orig_read(self_path, *args, **kwargs)
+
+            def counting_iterdir(self_path, *args, **kwargs):
+                nonlocal pair_scans
+                if self_path.resolve() == pair_plugins.resolve():
+                    pair_scans += 1
+                return orig_iterdir(self_path, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read),
+                mock.patch.object(Path, "iterdir", autospec=True, side_effect=counting_iterdir),
+            ):
+                hits_f5 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f5.get((pair_plugins / "alpha" / "rules" / "AGENTS.md").resolve()), "over_cap")
+            self.assertEqual(hits_f5.get((pair_plugins / "beta" / "rules" / "AGENTS.md").resolve()), "over_cap")
+            # Parsed config is cached once across filter states; directory scan runs twice (once for alpha, once for beta).
+            self.assertEqual(leaf_reads, 1, f"expected 1 cached config read, got {leaf_reads}")
+            self.assertEqual(pair_scans, 2, f"expected 2 memoized filter-state scans (alpha + beta), got {pair_scans}")
+
+            # F7/F8: distinct filter groups reached via A->B, B->A, and A->A->B (plus reordered/duplicate patterns) share one state scan.
+            hop_a = Path(tmp) / "hop_a.json"
+            hop_b = Path(tmp) / "hop_b.json"
+            hop_b2 = Path(tmp) / "hop_b2.json"
+            hop_ab = Path(tmp) / "hop_ab.json"
+            hop_b.write_text(
+                json.dumps({"inherits": [{"path": str(leaf), "include_only": ["alpha", "delta"], "exclude": ["epsilon"]}]}),
+                encoding="utf-8",
+            )
+            hop_b2.write_text(
+                json.dumps({"inherits": [{"path": str(leaf), "include_only": ["delta", "alpha"], "exclude": ["epsilon"]}]}),
+                encoding="utf-8",
+            )
+            hop_a.write_text(
+                json.dumps({"inherits": [{"path": str(leaf), "include_only": ["beta", "alpha", "alpha"], "exclude": ["gamma", "gamma"]}]}),
+                encoding="utf-8",
+            )
+            hop_ab.write_text(
+                json.dumps({"inherits": [{"path": str(hop_b2), "include_only": ["alpha", "beta"], "exclude": ["gamma"]}]}),
+                encoding="utf-8",
+            )
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [
+                        {"path": str(hop_b), "include_only": ["alpha", "beta"], "exclude": ["gamma"]},
+                        {"path": str(hop_a), "include_only": ["delta", "alpha"], "exclude": ["epsilon"]},
+                        {"path": str(hop_ab), "include_only": ["beta", "alpha"], "exclude": ["gamma"]},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            leaf_reads = 0
+            pair_scans = 0
+            with (
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read),
+                mock.patch.object(Path, "iterdir", autospec=True, side_effect=counting_iterdir),
+            ):
+                hits_f7 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f7.get((pair_plugins / "alpha" / "rules" / "AGENTS.md").resolve()), "over_cap")
+            self.assertNotIn((pair_plugins / "beta" / "rules" / "AGENTS.md").resolve(), hits_f7)
+            self.assertEqual(leaf_reads, 1, f"A->B, B->A, and A->A->B should read leaf once, got {leaf_reads}")
+            self.assertEqual(pair_scans, 1, f"A->B, B->A, and A->A->B should evaluate leaf state once, got {pair_scans}")
+
+            # F6: '..' segments and symlinked base directory aliases must not poison memoization for relative suffix filters in either order.
+            real_base = Path(tmp) / "real"
+            real_sub = real_base / "sub"
+            real_sub.mkdir(parents=True)
+            real_demo_rules = real_base / "plugins" / "demo" / "rules"
+            real_demo_rules.mkdir(parents=True)
+            real_demo_rule = real_demo_rules / "AGENTS.md"
+            real_demo_rule.write_text("w" * 25_000, encoding="utf-8")
+            (real_base / "shared.json").write_text(json.dumps({"entries": [{"path": "plugins"}]}), encoding="utf-8")
+            dotdot_cfg = str(real_sub / ".." / "shared.json")
+            direct_cfg = str(real_base / "shared.json")
+            for order in ([dotdot_cfg, direct_cfg], [direct_cfg, dotdot_cfg]):
+                (ws / ".agents" / "plugins.json").write_text(
+                    json.dumps({"inherits": [{"path": p, "include_only": ["real/plugins/demo"]} for p in order]}),
+                    encoding="utf-8",
+                )
+                hits_f6_dotdot = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+                self.assertEqual(hits_f6_dotdot.get(real_demo_rule.resolve()), "over_cap", f"order={order}")
+
+            alias_base = Path(tmp) / "alias"
+            symlink_ok = False
+            try:
+                os.symlink(real_base, alias_base, target_is_directory=True)
+                symlink_ok = alias_base.is_dir()
+            except OSError:
+                symlink_ok = False
+            if symlink_ok:
+                for order in (
+                    [str(alias_base / "shared.json"), direct_cfg],
+                    [direct_cfg, str(alias_base / "shared.json")],
+                ):
+                    (ws / ".agents" / "plugins.json").write_text(
+                        json.dumps({"inherits": [{"path": p, "include_only": ["real/plugins/demo"]} for p in order]}),
+                        encoding="utf-8",
+                    )
+                    hits_f6 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+                    self.assertEqual(hits_f6.get(real_demo_rule.resolve()), "over_cap", f"order={order}")
+
+                # F9: absolute exclude for /f9-work/plugins/demo must not exclude /f9-other/plugins/demo reached via /f9-work/link/../plugins/demo.
+                work_dir = Path(tmp) / "f9-work"
+                other_dir = Path(tmp) / "f9-other"
+                (work_dir / "plugins" / "demo" / "rules").mkdir(parents=True)
+                work_rule = work_dir / "plugins" / "demo" / "rules" / "AGENTS.md"
+                work_rule.write_text("k" * 25_000, encoding="utf-8")
+                (other_dir / "sub").mkdir(parents=True)
+                (other_dir / "plugins" / "demo" / "rules").mkdir(parents=True)
+                other_rule = other_dir / "plugins" / "demo" / "rules" / "AGENTS.md"
+                other_rule.write_text("m" * 25_000, encoding="utf-8")
+                os.symlink(other_dir / "sub", work_dir / "link", target_is_directory=True)
+                (ws / ".agents" / "plugins.json").write_text(
+                    json.dumps({
+                        "entries": [
+                            {"path": str(work_dir / "link" / ".." / "plugins"), "exclude": [str(work_dir / "plugins" / "demo")]},
+                            {"path": str(work_dir / "plugins"), "exclude": [str(work_dir / "plugins" / "demo")]},
+                        ]
+                    }),
+                    encoding="utf-8",
+                )
+                hits_f9 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+                self.assertEqual(hits_f9.get(other_rule.resolve()), "over_cap", "symlink+.. resolves to /other/plugins/demo, not /work/plugins/demo")
+                self.assertNotIn(work_rule.resolve(), hits_f9)
+
+            # F10: deeply nested JSON causing RecursionError must be isolated so SessionStart still emits plugin root and other E21 warnings.
+            deep_json = Path(tmp) / "deep.json"
+            deep_json.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [{"path": str(deep_json)}],
+                    "entries": [{"path": str(Path(tmp) / "plugins")}],
+                }),
+                encoding="utf-8",
+            )
+            hits_f10 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f10.get(real_rule.resolve()), "over_cap")
+            res_f10 = _run_py(
+                shim,
+                ["SessionStart"],
+                json.dumps({"workspacePaths": [str(ws)], "conversationId": "conv-f10", "hookEventName": "SessionStart"}),
+                cwd=str(plugin_dir),
+                env=env,
+            )
+            self.assertEqual(res_f10.returncode, 0, res_f10.stderr)
+            msg_f10 = "\n".join(s["systemMessage"]["systemMessage"] for s in json.loads(res_f10.stdout).get("injectSteps", []))
+            self.assertIn(f"PAWSTACK_PLUGIN_ROOT={plugin_dir.resolve().as_posix()}", msg_f10)
+            self.assertIn("E21 rule budget", msg_f10)
+            self.assertIn(str(real_rule), msg_f10)
+
+            # F11: branching DAG with distinct exclusions per edge hits shared work limit, caches parsed configs, and returns partial results.
+            dag_plugins = Path(tmp) / "dag-plugins"
+            dag_rule_dir = dag_plugins / "survives" / "rules"
+            dag_rule_dir.mkdir(parents=True)
+            dag_rule = dag_rule_dir / "AGENTS.md"
+            dag_rule.write_text("d" * 25_000, encoding="utf-8")
+            depth = 12
+            dag_leaf = Path(tmp) / f"dag_{depth}.json"
+            dag_leaf.write_text(json.dumps({"entries": [{"path": str(dag_plugins)}]}), encoding="utf-8")
+            for idx in range(depth - 1, -1, -1):
+                nxt = Path(tmp) / f"dag_{idx + 1}.json"
+                (Path(tmp) / f"dag_{idx}.json").write_text(
+                    json.dumps({
+                        "inherits": [
+                            {"path": str(nxt), "exclude": [f"skip-{idx}-a"]},
+                            {"path": str(nxt), "exclude": [f"skip-{idx}-b"]},
+                        ]
+                    }),
+                    encoding="utf-8",
+                )
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"inherits": [{"path": str(Path(tmp) / "dag_0.json")}]}),
+                encoding="utf-8",
+            )
+            dag_leaf_reads = 0
+            dag_leaf_scans = 0
+
+            def counting_dag_read(self_path, *args, **kwargs):
+                nonlocal dag_leaf_reads
+                if self_path.resolve() == dag_leaf.resolve():
+                    dag_leaf_reads += 1
+                return orig_read(self_path, *args, **kwargs)
+
+            def counting_dag_iterdir(self_path, *args, **kwargs):
+                nonlocal dag_leaf_scans
+                if self_path.resolve() == dag_plugins.resolve():
+                    dag_leaf_scans += 1
+                return orig_iterdir(self_path, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_dag_read),
+                mock.patch.object(Path, "iterdir", autospec=True, side_effect=counting_dag_iterdir),
+            ):
+                hits_f11 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f11.get(dag_rule.resolve()), "over_cap")
+            self.assertEqual(dag_leaf_reads, 1, f"dag leaf should be parsed once via cache, got {dag_leaf_reads}")
+            self.assertGreaterEqual(dag_leaf_scans, 1)
+            self.assertLessEqual(dag_leaf_scans, guard_session.PLUGINS_JSON_MAX_VISITS)
+
