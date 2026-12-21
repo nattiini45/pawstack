@@ -483,17 +483,7 @@ class ExternalPackSourceTests(unittest.TestCase):
         rc, out = self.install(target, f)
         self.assertEqual(rc, 0)
         self.assertIn(f"source fixture: {rev1[:12]} -> {rev2[:12]}", out)
-        self.assertIn("keep installed skill", out)
-        self.assertIn("fixture-old", out)
-        self.assertTrue((target / "skills" / "fixture-old" / "SKILL.md").is_file())
-        with redirect_stdout(io.StringIO()) as buf:
-            rc = paw_install.main([
-                "--host", "capy", "--pack", "core,fixture:main", "--target-dir", str(target),
-                "--sources", str(f), "--sources-cache", str(self.cache), "--allow-removed-skills",
-            ])
-        self.assertEqual(rc, 0)
-        self.assertIn("prune retired file: skills/fixture-old/SKILL.md", buf.getvalue())
-        self.assertNotIn("prune retired file: skills/fixture-entry", buf.getvalue())
+        self.assertIn("prune retired file: skills/fixture-old/SKILL.md", out)
         self.assertFalse((target / "skills" / "fixture-old").exists())
 
         with redirect_stdout(io.StringIO()):

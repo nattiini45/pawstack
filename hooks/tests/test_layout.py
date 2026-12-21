@@ -1,7 +1,6 @@
-"""Per-change layout: parallel PRs that each add a skill never edit the same lines of a shared file."""
+"""Per-change layout: changelog.d/, third_party/, core/rules.d/, derived counts, and merge_sim."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -18,7 +17,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 try:
     import build as paw_build
     import changelog as paw_changelog
-    import sources as paw_sources
 finally:
     sys.path.pop(0)
 
@@ -87,199 +85,29 @@ class _TempRepo(unittest.TestCase):
                 shutil.copy2(src, dest / name)
         return dest
 
-    def add_skill(self, root: Path, name: str, pack: str, extra: str = "") -> None:
+    def add_skill(self, root: Path, name: str, pack: str, extra: str = "", manual: bool = False) -> None:
         _write(root / "skills" / name / "SKILL.md",
                f"---\nname: {name}\ndescription: Load to check a fixture. Test skill only.\npack: {pack}\n{extra}---\n# {name}\n\n1. Check.\n")
+        packs_path = root / "packs.json"
+        data = json.loads(packs_path.read_text(encoding="utf-8"))
+        data["packs"][pack]["skills"].append(name)
+        if manual and name not in data["manual_only"]:
+            data["manual_only"].append(name)
+        packs_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-class TestPacksFromFrontmatter(_TempRepo):
-    def test_packs_json_defines_packs_and_each_skill_names_its_pack(self) -> None:
-        raw = json.loads((ROOT / "packs.json").read_text(encoding="utf-8"))
-        self.assertNotIn("manual_only", raw)
-        for name, info in raw["packs"].items():
-            self.assertNotIn("skills", info, name)
+class TestPackCountsAndListing(_TempRepo):
+    def test_packs_json_lists_every_skill_once_and_matches_disk(self) -> None:
         data = paw_build.load_packs(ROOT)
         listed = [s for info in data["packs"].values() for s in info["skills"]]
         on_disk = sorted(p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md"))
         self.assertEqual(sorted(listed), on_disk)
         self.assertEqual(len(listed), len(set(listed)))
-        for info in data["packs"].values():
-            self.assertEqual(info["skills"], sorted(info["skills"]))
-        manual = sorted(s for s in on_disk if re.search(r"^manual_only: true$", (ROOT / "skills" / s / "SKILL.md").read_text(encoding="utf-8").split("\n---", 1)[0], re.M))
-        self.assertEqual(sorted(data["manual_only"]), manual)
-        self.assertIn("ship-deploy", manual)
-        self.assertNotIn("paid-spend", manual)
-
-    def test_load_packs_refuses_lists_in_packs_json_and_unknown_packs(self) -> None:
-        root = self.tmp
-        _write(root / "packs.json", json.dumps({"schema_version": 1, "packs": {"core": {"description": "d", "default": True, "hosts": None}}}))
-        self.add_skill(root, "fixture-a", "core")
-        self.assertEqual(paw_build.load_packs(root)["packs"]["core"]["skills"], ["fixture-a"])
-        self.add_skill(root, "fixture-b", "core", "manual_only: true\n")
-        self.assertEqual(paw_build.load_packs(root)["manual_only"], ["fixture-b"])
-        _write(root / "packs.json", json.dumps({"schema_version": 1, "packs": {"core": {"description": "d", "hosts": None, "skills": ["fixture-a"]}}}))
-        with self.assertRaisesRegex(ValueError, "pack: core"):
-            paw_build.load_packs(root)
-        _write(root / "packs.json", json.dumps({"schema_version": 1, "packs": {"core": {"hosts": None}}, "manual_only": []}))
-        with self.assertRaisesRegex(ValueError, "manual_only"):
-            paw_build.load_packs(root)
-        _write(root / "packs.json", json.dumps({"schema_version": 1, "packs": {"core": {"hosts": None}}}))
-        self.add_skill(root, "fixture-c", "nope")
-        with self.assertRaisesRegex(ValueError, "fixture-c.*'nope'"):
-            paw_build.load_packs(root)
-        self.add_skill(root, "fixture-c", "core", "manual_only: sometimes\n")
-        with self.assertRaisesRegex(ValueError, "manual_only must be true or false"):
-            paw_build.load_packs(root)
-
-    def test_an_incomplete_skill_catalog_is_refused(self) -> None:
-        for name, mutate, error in (
-                ("missing", lambda r: shutil.rmtree(r / "skills"), "skills: missing"),
-                ("empty", lambda r: shutil.rmtree(r / "skills") or (r / "skills").mkdir(), "skills: no skill folders"),
-                ("no SKILL.md", lambda r: (r / "skills" / "fixture-empty").mkdir(), "fixture-empty: missing SKILL.md"),
-                ("a file", lambda r: _write(r / "skills" / "stray.md", "# not a skill\n"), "skills/stray.md: not a skill folder")):
-            with self.subTest(name):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                root = self.copy_repo()
-                mutate(root)
-                with self.assertRaisesRegex(ValueError, error):
-                    paw_build.load_packs(root)
-                with self.assertRaisesRegex(ValueError, error):
-                    paw_build.build_host_bundle(root, "codex", "core")
-
-    def test_reinstall_keeps_a_skill_missing_from_this_build_until_allowed(self) -> None:
-        root = self.copy_repo()
-        target = self.tmp / "install"
-        cmd = ["--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target)]
-        first = _run(root / "scripts" / "install.py", *cmd)
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        before = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
-        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
-        cleaned = {k for k in ledger["files"] if "cleanup" in Path(k).parts}
-        self.assertTrue(cleaned, sorted(ledger["files"]))
-        shutil.rmtree(root / "skills" / "cleanup")
-        kept = _run(root / "scripts" / "install.py", *cmd)
-        self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
-        self.assertIn("keep installed skill", kept.stdout)
-        self.assertIn("cleanup", kept.stdout)
-        self.assertIn("--allow-removed-skills", kept.stdout)
-        after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
-        generated = ("build-manifest.json", ".pawstack-manifest.json")
-        self.assertEqual({k: v for k, v in after.items() if k not in generated},
-                         {k: v for k, v in before.items() if k not in generated})
-        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
-        self.assertTrue(cleaned <= set(ledger["files"]), "a kept skill stays tracked in the ledger")
-        confirmed = _run(root / "scripts" / "install.py", *cmd, "--allow-removed-skills")
-        self.assertEqual(confirmed.returncode, 0, confirmed.stdout + confirmed.stderr)
-        after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
-        self.assertFalse(any("cleanup" in Path(k).parts for k in after))
-        self.assertEqual(set(after), set(before) - cleaned)
-
-    def test_retained_skills_stay_registered_for_mcode_and_hark(self) -> None:
-        for host, registry, list_key in (("mcode", ".minimax-plugin/plugin.json", "skills"), ("hark", "hark-skills.json", "custom_skills")):
-            with self.subTest(host):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                root = self.copy_repo()
-                target = self.tmp / f"{host}-install"
-                base = ["--root", str(root), "--host", host, "--target-dir", str(target)]
-                first = _run(root / "scripts" / "install.py", *base, "--pack", "all")
-                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-                registered = json.loads((target / registry).read_text(encoding="utf-8"))[list_key]
-                self.assertGreater(len(registered), 20)
-
-                kept = _run(root / "scripts" / "install.py", *base, "--pack", "core")
-                self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
-                self.assertIn("keep installed skill", kept.stdout)
-                entries = json.loads((target / registry).read_text(encoding="utf-8"))[list_key]
-                if host == "mcode":
-                    self.assertEqual(len(entries), len(registered))
-                    self.assertEqual(sorted(entries), sorted(registered))
-                    for rel in entries:
-                        self.assertTrue((target / rel).is_file(), rel)
-                    summary = json.loads((target / "build-manifest.json").read_text(encoding="utf-8"))
-                    self.assertEqual(summary["files"][registry], hashlib.sha256((target / registry).read_bytes()).hexdigest())
-                else:
-                    self.assertEqual(sorted(e["name"] for e in entries), sorted(e["name"] for e in registered))
-                    summary = json.loads((target / "build-manifest.json").read_text(encoding="utf-8"))
-                    self.assertEqual(summary["files"][registry], hashlib.sha256((target / registry).read_bytes()).hexdigest())
-
-                pruned = _run(root / "scripts" / "install.py", *base, "--pack", "core", "--allow-removed-skills")
-                self.assertEqual(pruned.returncode, 0, pruned.stdout + pruned.stderr)
-                entries = json.loads((target / registry).read_text(encoding="utf-8"))[list_key]
-                self.assertLess(len(entries), len(registered))
-                if host == "hark":
-                    names = {e["name"] for e in entries}
-                    self.assertNotIn("game-terms", names)
-
-    def test_absent_installed_skill_files_are_not_reported_as_retained(self) -> None:
-        root = self.copy_repo()
-        target = self.tmp / "install"
-        base = ["--root", str(root), "--host", "codex", "--target-dir", str(target)]
-        first = _run(root / "scripts" / "install.py", *base, "--pack", "all")
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
-        gone = sorted({rel for rel in ledger["files"] if "game-terms" in Path(rel).parts})
-        self.assertTrue(gone)
-        for rel in gone:
-            (target / rel).unlink()
-        kept = _run(root / "scripts" / "install.py", *base, "--pack", "core")
-        self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
-        self.assertNotIn("keep installed skill (not in this build; pass --allow-removed-skills to remove it): game-terms", kept.stdout)
-        self.assertIn("missing installed skill file", kept.stdout)
-        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
-        self.assertFalse(set(gone) & set(ledger["files"]))
-        self.assertEqual(_run(root / "scripts" / "install.py", "--status", "--target-dir", str(target)).returncode, 0)
-
-    def test_a_toolkit_skill_cannot_use_a_builtin_skills_name(self) -> None:
-        root = self.copy_repo()
-        kit = self.write_toolkit("kit", ["cleanup"])
-        with self.assertRaisesRegex(ValueError, "skill 'cleanup' collides with pawstack"):
-            paw_build.build_host_bundle(root, "codex", "core,kit:main", toolkits=[paw_sources.load_toolkit("kit", "path", kit, None)])
-
-
-    def git_fixture(self, root: Path) -> None:
-        env = {**_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-               "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
-               "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
-        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
-            subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True)
-
-    def write_toolkit(self, name: str, skills: list[str]) -> Path:
-        kit = self.tmp / name
-        manifest = {"schema_version": 1, "name": name, "entry_skill": skills[0],
-                    "packs": {"main": {"description": "Fixture pack.", "hosts": None, "skills": skills}}}
-        _write(kit / "pawstack-pack.json", json.dumps(manifest))
-        for skill in skills:
-            _write(kit / "skills" / skill / "SKILL.md",
-                   f"---\nname: {skill}\ndescription: Load before fixture work. Example external skill for tests.\n---\n# {skill}\n\n1. Do the fixture step.\n")
-        return kit
-
-    def test_os_metadata_files_in_the_skills_folder_are_ignored_but_nothing_else_is(self) -> None:
-        root = self.copy_repo()
-        names = ("Thumbs.db", "desktop.ini", ".DS_Store")
-        for name in names:
-            with self.subTest(name):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                root = self.copy_repo()
-                expected = paw_build.load_packs(root)
-                _write(root / "skills" / name, "metadata\n")
-                self.assertEqual(paw_build.load_packs(root), expected)
-                if os.name != "nt" and hasattr(os, "symlink"):
-                    (root / "skills" / name).unlink()
-                    _symlink(self, root / "packs.json", root / "skills" / name)
-                    with self.assertRaisesRegex(ValueError, "not a skill folder"):
-                        paw_build.load_packs(root)
-        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-        root = self.copy_repo()
-        shutil.rmtree(root / "skills")
-        _write(root / "skills" / ".DS_Store", "metadata\n")
-        with self.assertRaisesRegex(ValueError, "no skill folders"):
-            paw_build.load_packs(root)
-        _write(root / "skills" / "stray.md", "# not a skill\n")
-        with self.assertRaisesRegex(ValueError, "skills/stray.md: not a skill folder"):
-            paw_build.load_packs(root)
+        self.assertTrue(set(data["manual_only"]) <= set(on_disk))
+        self.assertIn("ship-deploy", data["manual_only"])
+        self.assertNotIn("paid-spend", data["manual_only"])
 
     def test_os_metadata_files_in_credit_and_rule_directories_are_ignored(self) -> None:
-        root = self.copy_repo()
         for rel, call in (("third_party", lambda r: paw_build.build_host_bundle(r, "codex", "core")),
                           ("core/rules.d", paw_build.render_rules_table)):
             with self.subTest(rel):
@@ -294,8 +122,9 @@ class TestPacksFromFrontmatter(_TempRepo):
                     call(root)
                 (root / rel / "notes.txt").unlink()
                 if os.name != "nt" and hasattr(os, "symlink"):
-                    _symlink(self, tmp_copy := self.tmp / "link-target.md", root / rel / ".DS_Store")
+                    tmp_copy = self.tmp / "link-target.md"
                     _write(tmp_copy, "# x\n")
+                    _symlink(self, tmp_copy, root / rel / ".DS_Store")
                     with self.assertRaisesRegex(ValueError, f"{re.escape(rel)}/.DS_Store"):
                         call(root)
 
@@ -1400,7 +1229,7 @@ class TestTwoSkillPullRequestsMerge(_TempRepo):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("layout: per-change files", r.stdout)
         self.assertIn("merge: both PRs merged with no conflict", r.stdout)
-        self.assertEqual(r.stdout.count("shared files touched: none"), 2, r.stdout)
+        self.assertEqual(r.stdout.count("shared files touched: packs.json"), 2, r.stdout)
         self.assertNotIn("FAIL", r.stdout)
 
 

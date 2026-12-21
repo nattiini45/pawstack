@@ -3497,7 +3497,7 @@ def _paw_build():
 
 
 def _host_skill_count(host: str, pack: str = "all") -> int:
-    """Skills a host gets for a pack, derived from packs.json and skill frontmatter, never a literal."""
+    """Skills a host gets for a pack, derived from packs.json, never a literal."""
     paw_build = _paw_build()
     return len(paw_build.resolve_pack_skills(paw_build.load_packs(_HOOKS_ROOT.parent), pack, host=host))
 

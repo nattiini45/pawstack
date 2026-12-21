@@ -7,7 +7,7 @@ Public repo: everything committed, pushed or written in a PR is published. No pe
 - Per-change files, so parallel PRs never edit the same lines: one bullet in a new `changelog.d/<slug>.md` (never `CHANGELOG.md`); a new source's credit in a new `third_party/<slug>.md` (never a numbered `THIRD_PARTY.md` section); a new rule row in a new `core/rules.d/<slug>.md`.
 - `dist/` is generated and gitignored. Never edit it; rebuild.
 - `.devin-plugin/`, `rules/` and `adapters/devin/skills/` are the committed Devin plugin, generated from source. Never hand-edit; the Build command rewrites them, then commit them. Resolve a conflict there by rebuilding, not by hand-merging.
-- A skill is `skills/<name>/SKILL.md` with `pack:` (and `manual_only: true` where it applies) in its frontmatter; `packs.json` only defines packs. Skill lists and counts are derived (`build.py --list-packs`); never write one into `README.md`, a test or a script. Its tests go in a new `hooks/tests/test_skill_<name_with_underscores>.py` (hyphens become underscores, or `unittest discover` skips the file).
+- A skill is `skills/<name>/SKILL.md` plus its entry in `packs.json` (and `manual_only` where it applies). Skill counts and host totals are derived from `packs.json` (`build.py --list-packs`); never write a literal count into `README.md`, a test or `check_budgets.py`. Its tests go in a new `hooks/tests/test_skill_<name_with_underscores>.py` (hyphens become underscores, or `unittest discover` skips the file).
 - A harness is `adapters/<id>/manifest.json` plus `quirks.md`; scripts discover it, so `scripts/` needs no edit.
 
 ## Commands (Python 3.10+, stdlib only)

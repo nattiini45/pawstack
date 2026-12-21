@@ -329,64 +329,6 @@ def _remove_empty_parents(path: Path, stop: Path) -> None:
         path = path.parent
 
 
-def _bundle_skills(files: dict[str, bytes], skills_subdir: str) -> set[str]:
-    """Skill names shipped by a bundle: each direct `<skills_subdir>/<skill>/SKILL.md` entry point only."""
-    prefix = tuple(part for part in skills_subdir.strip("/").split("/") if part)
-    names = set()
-    for rel in files:
-        parts = Path(rel).parts
-        if len(parts) == len(prefix) + 2 and parts[:len(prefix)] == prefix and parts[-1] == "SKILL.md":
-            names.add(parts[-2])
-    return names
-
-
-def _skill_of(rel: str, skills_subdir: str) -> str | None:
-    """The skill folder a bundle-relative path lives under, or None for files outside the skills folder."""
-    prefix = tuple(part for part in skills_subdir.strip("/").split("/") if part)
-    parts = Path(rel).parts
-    if len(parts) > len(prefix) + 1 and parts[:len(prefix)] == prefix:
-        return parts[len(prefix)]
-    return None
-
-
-def _keep_registered(
-    bundle: dict[str, bytes], manifest: dict[str, Any], skills_subdir: str, kept: set[str], target_dir: Path
-) -> dict[str, bytes]:
-    """Keep retained skills listed in the MiniMax plugin manifest and the Hark skill export.
-
-    Updates the affected file hashes in build-manifest.json. Returns the bundle unchanged when the adapter has
-    no such registry or nothing is retained.
-    """
-    changed: list[str] = []
-    spec = manifest.get("plugin_manifest")
-    if spec and spec["file"] in bundle:
-        body = json.loads(bundle[spec["file"]])
-        entries = body.get("skills", [])
-        for skill in sorted(kept):
-            entry = f"{skills_subdir}/{skill}/SKILL.md"
-            if entry not in entries:
-                entries.append(entry)
-        body["skills"] = sorted(entries)
-        bundle[spec["file"]] = (json.dumps(body, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-        changed.append(spec["file"])
-    export = manifest.get("skill_export")
-    if export and export["file"] in bundle and (target_dir / export["file"]).is_file():
-        old = json.loads((target_dir / export["file"]).read_text(encoding="utf-8"))
-        payload = json.loads(bundle[export["file"]])
-        present = {entry.get("name") for entry in payload.get("custom_skills", [])}
-        added = [entry for entry in old.get("custom_skills", []) if entry.get("name") in kept and entry.get("name") not in present]
-        if added:
-            payload["custom_skills"] = sorted(payload.get("custom_skills", []) + added, key=lambda entry: entry["name"])
-            bundle[export["file"]] = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-            changed.append(export["file"])
-    if changed and "build-manifest.json" in bundle:
-        summary = json.loads(bundle["build-manifest.json"])
-        for rel in changed:
-            summary["files"][rel] = sha256_bytes(bundle[rel])
-        bundle["build-manifest.json"] = (json.dumps(summary, indent=2) + "\n").encode("utf-8")
-    return bundle
-
-
 def run_install(
     root: Path,
     host: str,
@@ -395,7 +337,6 @@ def run_install(
     repo_dir: Path | None,
     dry_run: bool,
     toolkits: list[Any] | None = None,
-    allow_removed_skills: bool = False,
 ) -> int:
     target_dir = target_dir.resolve()
     manifest, _ = paw_build.load_adapter(root, host)
@@ -409,17 +350,6 @@ def run_install(
     actions: list[str] = []
     prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
     new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
-    skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
-    new_skills = _bundle_skills(bundle, skills_subdir)
-    retained: dict[str, list[str]] = {}
-    if not allow_removed_skills:
-        for rel in sorted(prior_files):
-            skill = _skill_of(rel, skills_subdir)
-            dest = target_dir / rel
-            if skill is not None and skill not in new_skills and dest.is_file() and not dest.is_symlink():
-                retained.setdefault(skill, []).append(rel)
-        if retained:
-            bundle = _keep_registered(bundle, manifest, skills_subdir, set(retained), target_dir)
     for name in sorted(set(prior_sources) | set(new_sources)):
         old, new = prior_sources.get(name), new_sources.get(name)
         if old != new:
@@ -502,24 +432,9 @@ def run_install(
             if not dry_run:
                 atomic_write_bytes(settings_dest, merged_bytes)
 
-    # 4. Prune files owned in prior ledger that are no longer in this pack selection.
-    #    A skill the new bundle does not ship stays installed (and registered where the host keeps a list)
-    #    and stays tracked in the ledger unless --allow-removed-skills is passed, so an incomplete checkout
-    #    or a retired toolkit skill never silently removes an installed skill.
-    logged_kept: set[str] = set()
+    # 4. Prune files owned in prior ledger that are no longer in this pack selection
     for old_rel, old_sha in sorted(prior_files.items()):
         if old_rel in new_ledger_files:
-            continue
-        skill = _skill_of(old_rel, skills_subdir)
-        if skill is not None and skill not in new_skills and not allow_removed_skills:
-            dest = target_dir / old_rel
-            if dest.is_file() and not dest.is_symlink():
-                if skill not in logged_kept:
-                    logged_kept.add(skill)
-                    actions.append(f"keep installed skill (not in this build; pass --allow-removed-skills to remove it): {skill}")
-                new_ledger_files[old_rel] = sha256_bytes(dest.read_bytes())
-            else:
-                actions.append(f"missing installed skill file (not tracked again): {old_rel}")
             continue
         old_dest = target_dir / old_rel
         if old_dest.is_file() and not old_dest.is_symlink():
@@ -550,7 +465,7 @@ def run_install(
         "rules_block_sha256": sha256_bytes(bundle[rules_rel]),
         "live_hook_config": live_hook_cfg_rel,
         "git_hooks": git_hooks_written,
-        "files": dict(sorted(new_ledger_files.items())),
+        "files": new_ledger_files,
     }
     if new_sources:
         ledger_obj["sources"] = new_sources
@@ -678,11 +593,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-dir", default=None, help="Optional git repo path for per-repo git hook chaining")
     parser.add_argument("--root", default=None, help="Source repository root (default: parent of scripts/)")
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
-    parser.add_argument(
-        "--allow-removed-skills",
-        action="store_true",
-        help="Also remove installed skills the new build no longer ships; without it they stay installed and tracked in the ledger",
-    )
     parser.add_argument("--uninstall", action="store_true", help="Remove ledger-owned pawstack files & marked blocks")
     parser.add_argument("--status", action="store_true", help="Inspect installation ledger health")
     parser.add_argument("--sources", default=None, help="Private external pack sources file (see scripts/sources.py)")
@@ -734,8 +644,7 @@ def main(argv: list[str] | None = None) -> int:
             rc = max(
                 rc,
                 run_install(
-                    root, args.host, args.pack, target, rdir if i == 0 else None, dry_run=args.dry_run, toolkits=toolkits,
-                    allow_removed_skills=args.allow_removed_skills,
+                    root, args.host, args.pack, target, rdir if i == 0 else None, dry_run=args.dry_run, toolkits=toolkits
                 ),
             )
         return rc

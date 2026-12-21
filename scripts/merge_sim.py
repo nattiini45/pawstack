@@ -29,7 +29,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HAS_DATA_FILTER = hasattr(tarfile, "data_filter")
-PACK = "game-and-media"
+PACKS = ("game-and-media", "verify-and-qa")
 SKILL_STEMS = ("sim-alpha-check", "sim-beta-check")
 SIM_ENV = {
     "GIT_AUTHOR_NAME": "merge-sim", "GIT_AUTHOR_EMAIL": "merge-sim@example.invalid",
@@ -130,19 +130,36 @@ def camel(name: str) -> str:
     return "Test" + "".join(part.capitalize() for part in name.split("-"))
 
 
-def skill_files(repo: Path, name: str, manual: bool, current: bool) -> None:
+def register_in_packs(repo: Path, name: str, pack: str, manual: bool) -> None:
+    def packs(text: str) -> str:
+        block = re.search(r'("' + re.escape(pack) + r'": \{.*?"skills": \[\n)(.*?)(\n\s*\])', text, re.S)
+        if block is None:
+            raise RuntimeError(f"packs.json: pack {pack!r} has no skills array")
+        items = block.group(2) + f',\n        "{name}"'
+        text = text[:block.start(2)] + items + text[block.end(2):]
+        if manual:
+            m = re.search(r'("manual_only": \[\n)(.*?)(\n\s*\])', text, re.S)
+            if m is None:
+                raise RuntimeError("packs.json: missing manual_only array")
+            text = text[:m.end(2)] + f',\n    "{name}"' + text[m.end(2):]
+        return text
+    edit(repo, "packs.json", packs)
+
+
+def skill_files(repo: Path, name: str, pack: str, manual: bool) -> None:
     head = [f"name: {name}", f"description: Load to check {name.split('-')[1]} assets. Simulated skill for the merge test, never shipped."]
-    head.append(f"pack: {PACK}")
-    if manual and current:
+    head.append(f"pack: {pack}")
+    if manual:
         head.append("manual_only: true")
     write(repo, f"skills/{name}/SKILL.md", "---\n" + "\n".join(head) + f"\n---\n# {name}\n\n1. Read the asset.\n2. Report what fails.\n")
     write(repo, f"skills/{name}/NOTICE.md", f"Adapted from example.invalid/{name} (MIT). Simulated notice.\n")
 
 
-def add_skill_current(repo: Path, name: str, manual: bool) -> None:
-    skill_files(repo, name, manual, current=True)
+def add_skill_current(repo: Path, name: str, pack: str, manual: bool) -> None:
+    skill_files(repo, name, pack, manual)
+    register_in_packs(repo, name, pack, manual)
     write(repo, f"third_party/{name}.md", f"# {name} (MIT)\n\nSource: `example.invalid/{name}`. Simulated credit.\n")
-    write(repo, f"changelog.d/{name}.md", f"- **`{name}` skill** (`{PACK}`, on demand): simulated entry.\n")
+    write(repo, f"changelog.d/{name}.md", f"- **`{name}` skill** (`{pack}`, on demand): simulated entry.\n")
     write(repo, f"core/rules.d/{name}.md",
           f"| `E-{name}` | Simulated rule for {name} | [`skills/{name}/SKILL.md`](../skills/{name}/SKILL.md) | skill | `core` | in-repo | none |\n")
     write(repo, f"hooks/tests/test_skill_{name.replace('-', '_')}.py",
@@ -152,20 +169,11 @@ def add_skill_current(repo: Path, name: str, manual: bool) -> None:
           f"        self.assertTrue((Path(__file__).resolve().parents[2] / \"skills\" / \"{name}\" / \"NOTICE.md\").is_file())\n")
 
 
-def add_skill_legacy(repo: Path, name: str, manual: bool) -> None:
+def add_skill_legacy(repo: Path, name: str, pack: str, manual: bool) -> None:
     """The edits a skill PR made to shared files before changelog.d/ existed."""
-    skill_files(repo, name, manual, current=False)
-
-    def packs(text: str) -> str:
-        block = re.search(r'("' + re.escape(PACK) + r'": \{.*?"skills": \[\n)(.*?)(\n\s*\])', text, re.S)
-        items = block.group(2) + f',\n        "{name}"'
-        text = text[:block.start(2)] + items + text[block.end(2):]
-        if manual:
-            m = re.search(r'("manual_only": \[\n)(.*?)(\n\s*\])', text, re.S)
-            text = text[:m.end(2)] + f',\n    "{name}"' + text[m.end(2):]
-        return text
-    edit(repo, "packs.json", packs)
-    edit(repo, "CHANGELOG.md", lambda t: t.replace("## Unreleased\n\n", f"## Unreleased\n\n- **`{name}` skill** (`{PACK}`): simulated entry.\n", 1))
+    skill_files(repo, name, pack, manual=False)
+    register_in_packs(repo, name, pack, manual)
+    edit(repo, "CHANGELOG.md", lambda t: t.replace("## Unreleased\n\n", f"## Unreleased\n\n- **`{name}` skill** (`{pack}`): simulated entry.\n", 1))
     edit(repo, "THIRD_PARTY.md", lambda t: t.rstrip("\n") + f"\n\n---\n\n## 10. {name} (MIT)\n\nSource: `example.invalid/{name}`. Simulated credit.\n")
     edit(repo, "core/rules-table.md", lambda t: re.sub(r"(\| `E30` \|.*?`TestAudioDevSkills`)", lambda m: m.group(1) + f", `{camel(name)}`", t, count=1))
 
@@ -175,8 +183,11 @@ def add_skill_legacy(repo: Path, name: str, manual: bool) -> None:
         text = re.sub(r"\((\d+) skills\)", lambda m: m.group(0) if m.group(1) == "12" else f"({int(m.group(1)) + 1} skills)", text)
         text = re.sub(r"; (\d+) skills\)", lambda m: f"; {int(m.group(1)) + 1} skills)", text)
         text = re.sub(r"\(all (\d+) skills\)", lambda m: f"(all {int(m.group(1)) + 1} skills)", text)
-        return re.sub(r"(`" + re.escape(PACK) + r"` \(all compiled hosts — )(\d+) skills\): ",
-                      lambda m: f"{m.group(1)}{int(m.group(2)) + 1} skills): `{name}`, ", text, count=1)
+        bullet = re.sub(r"(`" + re.escape(pack) + r"` \(all compiled hosts — )(\d+) skills\): ",
+                        lambda m: f"{m.group(1)}{int(m.group(2)) + 1} skills): `{name}`, ", text, count=1)
+        if bullet != text:
+            return bullet
+        return text.replace(f"`{pack}` (", f"`{pack}` (`{name}`, ", 1)
     edit(repo, "README.md", readme)
 
     def tests(text: str) -> str:
@@ -238,7 +249,7 @@ def simulate(root: Path, base: str | None, level: str, work: Path) -> int:
     skills = fresh_names(repo)
     for i, name in enumerate(skills):
         git(repo, "checkout", "-q", "-b", f"pr-{name}", "main")
-        (add_skill_current if current else add_skill_legacy)(repo, name, manual=i == 1)
+        (add_skill_current if current else add_skill_legacy)(repo, name, PACKS[i], manual=i == 1)
         build_repo_files(repo)
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", f"add {name}")
