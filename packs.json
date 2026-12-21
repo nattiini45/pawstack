@@ -64,7 +64,8 @@
         "device-pass",
         "tear-model-test",
         "test-value",
-        "security-review"
+        "security-review",
+        "prune"
       ]
     },
     "ops-and-platform": {
@@ -162,6 +163,7 @@
     "eval-blind",
     "store-console-ops",
     "gateway-lifecycle-safety",
-    "memory-migration"
+    "memory-migration",
+    "prune"
   ]
 }
