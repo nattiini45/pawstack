@@ -109,7 +109,8 @@ CLOCK = r"""
       if (name === 'play' && owned.has(this) && this.playState === 'running') {
         const end = this.effect ? this.effect.getComputedTiming().endTime : 0;
         const local = animTime.get.call(this) ?? 0;
-        const restart = this.__rate > 0 && end !== Infinity && local >= end ? 0 : this.__rate < 0 && local <= 0 ? end : null;
+        const restart = this.__rate > 0 && (local < 0 || (end !== Infinity && local >= end)) ? 0
+          : this.__rate < 0 && (local <= 0 || local > end) ? end : null;
         if (restart !== null && restart !== Infinity) { animTime.set.call(this, restart); rebase(this, restart); }
         return undefined;
       }
@@ -184,8 +185,10 @@ CLOCK = r"""
     anchor(this, this.currentTime);
     this.__playing = true;
     nativePause.call(this);
-    this.dispatchEvent(new Event('playing'));
-    return Promise.resolve();
+    return new Promise(resolve => setTimeout(() => {
+      if (this.__playing) this.dispatchEvent(new Event('playing'));
+      resolve();
+    }, 0));
   };
   proto.pause = function () {
     vids.add(this);
@@ -273,6 +276,7 @@ CLOCK = r"""
     if (dtMs > 0) frameS = dtMs / 1000;
     advanced = await sync();
     vt += dtMs;
+    for (const v of vids) if (v.__playing && v.loop && v.duration) position(v);
     adopt();
     stepAnimations();
     if (y !== null) {

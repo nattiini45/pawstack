@@ -7080,8 +7080,37 @@ class TestMediaQaWebCapture(unittest.TestCase):
     def test_play_on_playing_media_fires_playing_once(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>window.__playing = 0;"
                                      "document.getElementById('v').addEventListener('playing', () => window.__playing++);</script>")
-        page.evaluate("() => { const v = document.getElementById('v'); v.play(); return v.play(); }")
+        page.evaluate("async () => { const v = document.getElementById('v'); const first = v.play(); v.play(); await first; }")
         self.assertEqual(page.evaluate("window.__playing"), 1)
+
+    def test_a_playing_listener_added_right_after_play_still_hears_it(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        heard = page.evaluate("async () => { const v = document.getElementById('v'); let n = 0; const p = v.play();"
+                              " v.addEventListener('playing', () => n++); await p; return n; }")
+        self.assertEqual(heard, 1)
+
+    def test_clearing_loop_in_the_wrapping_frame_continues_from_the_wrap(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted loop></video><script>"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.5) < 1e-9) document.getElementById('v').loop = false; };</script>",
+                                     frames=12)
+        page.evaluate("() => document.getElementById('v').play()")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        for n in range(3):
+            page.evaluate(self.STEP, [100])
+        page.evaluate(self.STEP, [200])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.1, delta=1e-6)
+        page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.2, delta=1e-6)
+
+    def test_play_rewinds_an_out_of_range_seek(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__once = document.getElementById('box').animate("
+                                     "[{ opacity: 1 }, { opacity: 0 }], { duration: 1000 });</script>")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [100])
+        page.evaluate("() => { window.__once.currentTime = -500; window.__once.play(); }")
+        page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate("() => window.__once.currentTime"), 100, delta=1e-6)
 
     def test_a_redundant_play_keeps_virtual_time(self) -> None:
         wc, page = self.browser_page(self.ANIM_PAGE)
