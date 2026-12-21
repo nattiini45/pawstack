@@ -7166,6 +7166,62 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(len(stalls), 1)
         self.assertTrue(stalls[0].startswith("media error"), stalls)
 
+    NATIVE_W = ("() => { let f = document.getElementById('nat'); if (!f) { f = document.createElement('iframe'); f.id = 'nat'; document.body.append(f); }"
+                " return Object.getOwnPropertyDescriptor(f.contentWindow.HTMLMediaElement.prototype, 'currentTime').get.call(document.getElementById('w')); }")
+
+    def test_a_fallback_source_plays_after_a_reported_failure(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        first = page.evaluate("async () => { const w = document.createElement('video'); w.id = 'w'; w.muted = true; w.src = 'missing.mp4'; document.body.append(w);"
+                              " await w.play().catch(() => {}); window.__arm(); return (await window.__step(0, null)).stalls.map(s => s.why); }")
+        self.assertEqual(len(first), 1)
+        page.evaluate("async () => { const w = document.getElementById('w'); w.src = 'v.mp4'; await w.play(); }")
+        self.assertEqual(page.evaluate(self.STEP, [0])["stalls"], [])
+        self.assertEqual(page.evaluate(self.STEP, [200])["stalls"], [])
+        now = page.evaluate("document.getElementById('w').currentTime")
+        self.assertGreater(now, 0.15)
+        self.assertAlmostEqual(page.evaluate(self.NATIVE_W), now, delta=0.002)
+
+    def test_an_autoplay_video_is_adopted_again_after_a_source_change(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted autoplay></video>")
+        self.clip("w.mp4", source="smptebars", frames=150)
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        page.evaluate(self.STEP, [100])
+        page.evaluate("async () => { const v = document.getElementById('v'); const ready = new Promise(s => v.addEventListener('canplay', s, { once: true }));"
+                      " v.src = 'w.mp4'; await ready; }")
+        self.assertEqual(page.evaluate(self.STEP, [0])["stalls"], [])
+        start = page.evaluate(self.NOW)
+        self.assertEqual(page.evaluate(self.STEP, [200])["stalls"], [])
+        self.assertEqual(page.evaluate("document.getElementById('v').paused"), False)
+        self.assertAlmostEqual(page.evaluate(self.NOW) - start, 0.2, delta=1e-6)
+        self.assertAlmostEqual(page.evaluate(self.NATIVE), page.evaluate(self.NOW), delta=0.002)
+
+    def test_an_explicit_pause_holds_an_autoplay_video_after_a_source_change(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted autoplay></video>")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        page.evaluate("async () => { const v = document.getElementById('v'); const ready = new Promise(s => v.addEventListener('canplay', s, { once: true }));"
+                      " v.src = 'v.mp4'; v.pause(); await ready; }")
+        page.evaluate(self.STEP, [0])
+        page.evaluate(self.STEP, [200])
+        self.assertEqual(page.evaluate("document.getElementById('v').paused"), True)
+
+    def test_a_reload_cancels_a_pending_seek(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>window.__recordFrame = t => {"
+                                     " if (t === 0) { const v = document.getElementById('v'); v.currentTime = 0.5; v.load(); } };</script>")
+        page.evaluate("() => window.__arm()")
+        self.assertEqual(page.evaluate(self.STEP, [0])["stalls"], [])
+        page.evaluate("async () => { const v = document.getElementById('v'); while (v.readyState < 3) await new Promise(s => setTimeout(s, 20)); await v.play(); }")
+        self.assertEqual(page.evaluate(self.STEP, [100])["stalls"], [])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.1, delta=0.002)
+
+    def test_play_honours_preload_none_in_any_case(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        seen = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.setAttribute('preload', 'NONE'); w.src = 'v.mp4';"
+                             " document.body.append(w); const r = await Promise.race([w.play().then(() => 'resolved', e => e.name),"
+                             " new Promise(s => setTimeout(() => s('timeout'), 5000))]); return [r, w.getAttribute('preload')]; }")
+        self.assertEqual(seen, ["resolved", "NONE"])
+
     def test_play_loads_media_marked_preload_none(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
         seen = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.preload = 'none'; w.src = 'v.mp4';"

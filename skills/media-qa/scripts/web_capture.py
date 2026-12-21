@@ -186,13 +186,14 @@ CLOCK = r"""
     const start = v.__start = {};
     v.__failed = false;
     start.promise = new Promise((resolve, reject) => {
-      const lazy = v.readyState < 3 && v.getAttribute('preload') === 'none';
+      const hint = v.getAttribute('preload');
+      const lazy = v.readyState < 3 && hint !== null && hint.toLowerCase() === 'none';
       const off = () => {
         v.removeEventListener('canplay', ready);
         v.removeEventListener('error', fail);
         start.abort = null;
         if (v.__start === start) v.__start = null;
-        if (lazy && v.getAttribute('preload') === 'auto') v.setAttribute('preload', 'none');
+        if (lazy && v.getAttribute('preload') === 'auto') v.setAttribute('preload', hint);
       };
       const fail = () => {
         off();
@@ -228,6 +229,11 @@ CLOCK = r"""
   };
   const reset = v => {
     v.__failed = false;
+    v.__dead = false;
+    v.__target = undefined;
+    touched.delete(v);
+    if (v.__cancel) v.__cancel();
+    if (v.autoplay) v.__adoptable = true;
     if (v.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
     halt(v, 'The play() request was interrupted by a new load request.');
     v.__playing = false;
@@ -247,6 +253,7 @@ CLOCK = r"""
   };
   proto.play = function () {
     vids.add(this);
+    this.__adoptable = false;
     if (this.__playing) return this.__start ? this.__start.promise : Promise.resolve();
     anchor(this, this.currentTime);
     this.__playing = true;
@@ -255,6 +262,7 @@ CLOCK = r"""
   };
   proto.pause = function () {
     vids.add(this);
+    this.__adoptable = false;
     halt(this, 'The play() request was interrupted by a call to pause().');
     if (this.__playing) {
       const pos = position(this);
@@ -265,8 +273,9 @@ CLOCK = r"""
   };
   Object.defineProperty(proto, 'paused', { get() { return !this.__playing; }, configurable: true });
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
-    if (vids.has(v) || !v.autoplay) return;
+    if ((vids.has(v) && !v.__adoptable) || !v.autoplay) return;
     vids.add(v);
+    v.__adoptable = false;
     anchor(v, v.currentTime);
     v.__playing = true;
     nativePause.call(v);
@@ -288,8 +297,10 @@ CLOCK = r"""
     const finish = why => {
       clearTimeout(timer);
       for (const e of events) v.removeEventListener(e, check);
+      if (v.__cancel === cancel) v.__cancel = null;
       resolve(why ? stall(v, goal(v), why) : null);
     };
+    const cancel = v.__cancel = () => finish(null);
     const check = () => {
       if (v.error) return finish('media error ' + v.error.code);
       if (v.seeking || v.readyState < 2) return;
