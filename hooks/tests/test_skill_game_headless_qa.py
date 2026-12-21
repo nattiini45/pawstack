@@ -57,8 +57,8 @@ class TestGodotHeadlessGate(unittest.TestCase):
         "LEAK_DONE\n"
         "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
         "   at: cleanup (core/object/object.cpp:2609)\n"
-        "ERROR: Cannot get path of node as it is not in a scene tree.\n"
-        "   at: get_path (scene/main/node.cpp:2463)\n"
+        "ERROR: ObjectDB cleanup failed at exit: a leaked node still held a reference.\n"
+        "   at: cleanup (core/object/object.cpp:2610)\n"
         "Leaked instance: Node:27078428144 - Node path: \n"
         "Leaked instance: Node3D:27095205361 - Node path: \n"
         "ERROR: 3 RID allocations of type 'N10RendererRD14TextureStorage7TextureE' were leaked at exit.\n"
@@ -178,6 +178,14 @@ class TestGodotHeadlessGate(unittest.TestCase):
             r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", *args])
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn(says, r.stderr)
+        keys = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "leaked_instances": 0, "shutdown_errors": 0}
+        for label, value in (("bool", True), ("negative", -1), ("float", 1.0)):
+            path = self.tmp / f"bad-{label}.json"
+            path.write_text(json.dumps(dict(keys, objectdb=value)), encoding="utf-8")
+            r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--leaks", str(path), "--",
+                                    *self.godot("PROBE_RUN_OK\n", 0)])
+            self.assertEqual(r.returncode, 2, (label, r.stdout + r.stderr))
+            self.assertIn("baseline", r.stderr)
 
     def test_saved_scene_read_back_catches_the_owner_chain_drop(self) -> None:
         dropped, full = self.tmp / "dropped.tscn", self.tmp / "full.tscn"
@@ -242,18 +250,27 @@ class TestGodotHeadlessGate(unittest.TestCase):
         usage = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--", sys.executable, "-c", "import sys; sys.exit(2)"])
         self.assertEqual(usage.returncode, 1, usage.stdout + usage.stderr)
         self.assertTrue(any("exit 2" in f and "expected 1" in f for f in json.loads(usage.stdout)["fails"]), usage.stdout)
-        diag = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-diag", "bad_test.gd", "--", *self.godot("bad_test.gd: error\n", 1)])
+        fault = "bad_test.gd:1: error: planted fault\n"
+        diag = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--expect-diag", "bad_test.gd:1: error", "--",
+                                   *self.godot(fault, 1)])
         self.assertEqual(diag.returncode, 0, diag.stdout)
-        other = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-diag", "bad_test.gd", "--", *self.godot("unknown option --frobnicate\n", 2)])
+        other = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--expect-diag", "bad_test.gd:1: error", "--",
+                                    *self.godot("unknown option --frobnicate\n", 2)])
         self.assertEqual(other.returncode, 1, other.stdout + other.stderr)
-        self.assertTrue(any("bad_test.gd" in f for f in json.loads(other.stdout)["fails"]), other.stdout)
+        self.assertTrue(any("bad_test.gd:1: error" in f for f in json.loads(other.stdout)["fails"]), other.stdout)
+        echo = sys.executable, "-c", "import sys; print('usage: linter bad_test.gd'); sys.exit(2)"
+        echoed = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-diag", "bad_test.gd", "--", *echo])
+        self.assertEqual(echoed.returncode, 0, "a filename alone can be an argument echoed by a usage error")
+        guarded = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--expect-diag", "bad_test.gd:1: error", "--", *echo])
+        self.assertEqual(guarded.returncode, 1, guarded.stdout + guarded.stderr)
         if os.name == "posix":
             killed = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--", sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"])
             self.assertEqual(killed.returncode, 1, killed.stdout + killed.stderr)
             self.assertTrue(any("signal" in f for f in json.loads(killed.stdout)["fails"]), killed.stdout)
 
     def test_a_clean_parent_that_leaves_stdout_open_fails_both_modes(self) -> None:
-        pidfile = self.tmp / "leftover.pid"
+        pids = self.tmp / "pids"
+        pids.mkdir()
         script = self.tmp / "loner.py"
         script.write_text(
             "import subprocess, sys\n"
@@ -266,16 +283,17 @@ class TestGodotHeadlessGate(unittest.TestCase):
         base = self.tmp / "base.json"
         try:
             r = _run_py(self.GATE, ["run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--write-leaks", str(base), "--",
-                                    sys.executable, "-B", str(script), str(pidfile)])
+                                    sys.executable, "-B", str(script), str(pids / "run.pid")])
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             v = json.loads(r.stdout)
             self.assertTrue(any("log ended before" in f or "incomplete" in f for f in v["fails"]), v)
             self.assertFalse(base.exists(), "an incomplete log never writes a leak baseline")
-            c = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--", sys.executable, "-B", str(script), str(pidfile)])
+            c = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--",
+                                    sys.executable, "-B", str(script), str(pids / "canary.pid")])
             self.assertEqual(c.returncode, 1, c.stdout + c.stderr)
             self.assertTrue(any("log ended before" in f or "incomplete" in f for f in json.loads(c.stdout)["fails"]), c.stdout)
         finally:
-            if pidfile.is_file():
+            for pidfile in sorted(pids.glob("*.pid")):
                 pid = int(pidfile.read_text(encoding="utf-8") or 0)
                 if pid:
                     if os.name == "posix":
@@ -393,7 +411,55 @@ class TestGodotHeadlessGate(unittest.TestCase):
         self.assertEqual(len(v["errors"]), 1, "an ERROR after an uncounted leak line is still an ordinary error")
 
     def test_malformed_allow_error_pattern_is_bad_input(self) -> None:
-        r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--allow-error", "[", "--",
-                                *self.godot("PROBE_RUN_OK\n", 0)])
+        for pattern in ("[", "a{999999999999999999}", "(" * 10000):
+            r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--allow-error", pattern, "--",
+                                    *self.godot("PROBE_RUN_OK\n", 0)])
+            self.assertEqual(r.returncode, 2, (pattern[:20], r.stdout + r.stderr))
+            self.assertIn("allow-error", r.stderr)
+
+    def test_an_unrelated_error_after_a_leak_summary_is_an_ordinary_error(self) -> None:
+        shutdown = self.godot(
+            "LEAK_DONE\n"
+            "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
+            "   at: cleanup (core/object/object.cpp:2609)\n"
+            "ERROR: ObjectDB cleanup failed at exit: a leaked node still held a reference.\n"
+            "ERROR: 3 RID allocations of type 'X' were leaked at exit.\n", 0)
+        base = self.tmp / "base.json"
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(base), "--", *shutdown)
+        self.assertEqual(code, 0, v)
+        self.assertEqual((v["leaks"]["shutdown_errors"], v["errors"]), (1, []), v)
+        self.assertEqual(json.loads(base.read_text(encoding="utf-8"))["shutdown_errors"], 1)
+        unrelated = self.godot(
+            "LEAK_DONE\n"
+            "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
+            "   at: cleanup (core/object/object.cpp:2609)\n"
+            "ERROR: Cannot get path of node as it is not in a scene tree.\n"
+            "   at: get_path (scene/main/node.cpp:2463)\n"
+            "ERROR: 3 RID allocations of type 'X' were leaked at exit.\n", 0)
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(base), "--", *unrelated)
+        self.assertEqual(code, 1, v)
+        self.assertEqual(v["leaks"]["shutdown_errors"], 0, "the unrelated error is not a shutdown leak diagnostic")
+        self.assertEqual(len(v["errors"]), 1, v)
+        fresh = self.tmp / "fresh.json"
+        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(fresh), "--", *unrelated)
+        self.assertEqual(code, 1, v)
+        self.assertFalse(fresh.exists(), "an unrelated error prevents baseline creation")
+
+    def test_a_failed_baseline_write_reports_and_keeps_the_previous_file(self) -> None:
+        import importlib.util
+
+        r = _run_py(self.GATE, ["run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--write-leaks",
+                                str(self.tmp / "missing" / "base.json"), "--", *self.godot("PROBE_RUN_OK\n", 0)])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("allow-error", r.stderr)
+        self.assertIn("cannot write baseline", r.stderr)
+        spec = importlib.util.spec_from_file_location("godot_gate_under_test", self.GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        keep = self.tmp / "keep.json"
+        keep.write_text('{"objectdb": 0}\n', encoding="utf-8")
+        with mock.patch.object(mod.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                mod.write_baseline(str(keep), {"objectdb": 9})
+        self.assertEqual(keep.read_text(encoding="utf-8"), '{"objectdb": 0}\n')
+        leftovers = sorted(p.name for p in self.tmp.iterdir() if p.name.startswith("keep.json"))
+        self.assertEqual(leftovers, ["keep.json"], "the temporary file is removed on failure")

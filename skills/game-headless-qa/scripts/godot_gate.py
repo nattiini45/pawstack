@@ -20,6 +20,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -33,6 +34,7 @@ LEAKS = {
     "resources_in_use": re.compile(r"(\d+) resources? still in use at exit", re.I),
 }
 LEAKED_INSTANCE = re.compile(r"^\s*Leaked instance:", re.I)
+SHUTDOWN_LEAK = re.compile(r"leak(?:ed|s|ing)?\b|still in use at exit|ObjectDB|RID allocations?", re.I)
 MIN_MARKER = 8
 HINTS = {
     103: "exit 103: gdUnit4 v6 refuses headless mode; pass --ignoreHeadlessMode or use v7. No test ran.",
@@ -111,11 +113,15 @@ def same_path(one: str, other: str) -> bool:
     return False
 
 
+def is_shutdown_diagnostic(line: str) -> bool:
+    """An engine ERROR line that names a leak or still-in-use resource, not an ordinary scene error."""
+    return bool(ENGINE_ERROR.search(line) and SHUTDOWN_LEAK.search(line))
+
+
 def leak_counts(lines: list[str]) -> tuple[dict, list[str]]:
     """Numeric leak counts, and the leak summary lines that carry no number the baseline could compare."""
     counts = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "leaked_instances": 0, "shutdown_errors": 0}
     unquantified: list[str] = []
-    started = False
     for line in lines:
         quantified = False
         for key, rx in LEAKS.items():
@@ -127,17 +133,30 @@ def leak_counts(lines: list[str]) -> tuple[dict, list[str]]:
             counts["leaked_instances"] += 1
             quantified = True
         if LEAK_START.search(line):
-            if quantified:
-                started = True
-            else:
+            if not quantified:
                 unquantified.append(line.strip())
-        elif started and ENGINE_ERROR.search(line):
+        elif is_shutdown_diagnostic(line):
             counts["shutdown_errors"] += 1
     return counts, unquantified
 
 
 def is_leak_line(line: str) -> bool:
     return bool(LEAKED_INSTANCE.search(line) or any(rx.search(line) for rx in LEAKS.values()))
+
+
+def write_baseline(path: str, leaks: dict) -> None:
+    """Write a leak baseline next to its destination and replace it atomically; a failure keeps the old file."""
+    target = Path(path)
+    data = json.dumps(leaks, indent=2, sort_keys=True) + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        os.replace(tmp, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -151,7 +170,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                          f"Print a string of {MIN_MARKER}+ characters only your script logs, such as PROBE_RUN_OK")
     try:
         allow = [re.compile(p) for p in a.allow_error]
-    except re.error as exc:
+    except (re.error, RecursionError, OverflowError) as exc:
         raise SystemExit(f"godot_gate run: bad --allow-error pattern: {exc}") from None
     for baseline in (a.leaks, a.write_leaks):
         if a.log and baseline and same_path(a.log, baseline):
@@ -161,14 +180,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         Path(a.log).write_text(out, encoding="utf-8")
     lines = [ANSI.sub("", ln) for ln in out.splitlines()]
     leaks, unquantified = leak_counts(lines)
-    in_leak_report = False
     script_errors, errors, allowed = [], [], []
     for ln in lines:
-        if is_leak_line(ln):
-            in_leak_report = True
         if SCRIPT_ERROR.search(ln):
             (allowed if any(r.search(ln) for r in allow) else script_errors).append(ln.strip())
-        elif ENGINE_ERROR.search(ln) and not in_leak_report and not LEAK_START.search(ln):
+        elif ENGINE_ERROR.search(ln) and not (is_leak_line(ln) or LEAK_START.search(ln) or is_shutdown_diagnostic(ln)):
             (allowed if any(r.search(ln) for r in allow) else errors).append(ln.strip())
     missing = [m for m in a.marker if not any(m in ln for ln in lines)]
     fails = []
@@ -192,15 +208,18 @@ def cmd_run(a: argparse.Namespace) -> int:
         if fails:
             leak_note = f"baseline not written to {a.write_leaks}: the run failed"
         else:
-            Path(a.write_leaks).write_text(json.dumps(leaks, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            try:
+                write_baseline(a.write_leaks, leaks)
+            except OSError as exc:
+                raise SystemExit(f"godot_gate run: cannot write baseline {a.write_leaks}: {exc}") from None
             leak_note = f"baseline written to {a.write_leaks}"
     elif a.leaks:
         try:
             base = json.loads(Path(a.leaks).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise SystemExit(f"godot_gate run: cannot read baseline {a.leaks}: {exc}") from None
-        if not isinstance(base, dict) or set(base) != set(leaks) or not all(isinstance(v, int) for v in base.values()):
-            raise SystemExit(f"godot_gate run: baseline {a.leaks} must hold the keys {sorted(leaks)} as integers")
+        if not isinstance(base, dict) or set(base) != set(leaks) or not all(type(v) is int and v >= 0 for v in base.values()):
+            raise SystemExit(f"godot_gate run: baseline {a.leaks} must hold the keys {sorted(leaks)} as non-negative integers")
         grew = {k: [base[k], v] for k, v in leaks.items() if v > base[k]}
         if grew:
             fails.append("leaks above baseline: " + ", ".join(f"{k} {b} -> {v}" for k, (b, v) in sorted(grew.items())))
