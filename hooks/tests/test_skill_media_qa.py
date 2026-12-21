@@ -64,9 +64,11 @@ class TestMediaQaTrailerTells(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def need_ffmpeg(self) -> None:
-        if not shutil.which("ffmpeg"):
-            self.skipTest("ffmpeg not on PATH")
+    def need_ffmpeg(self) -> tuple[str, dict[str, str]]:
+        exe = self.load().resolve_ffmpeg(cwd=str(self.tmp))
+        if not exe:
+            self.skipTest("eligible ffmpeg not on PATH")
+        return exe, {"PATH": str(Path(exe).parent)}
 
     def program(self, folder: Path, name: str = "ffmpeg") -> Path:
         """An executable stand-in on POSIX, or an empty .exe on Windows, where only the resolver looks at it."""
@@ -393,15 +395,15 @@ class TestMediaQaTrailerTells(unittest.TestCase):
             self.assertEqual(cmd[idx + 1], "0:1", cmd)
 
     def test_real_ffmpeg_counts_a_soundtrack_that_ends_early_as_dead_air(self) -> None:
-        self.need_ffmpeg()
+        exe, env = self.need_ffmpeg()
         clip = self.tmp / "short-audio.mp4"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+        subprocess.run([exe, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
                         "-af", "volume='if(lt(mod(t,1),0.5),0.9,0.15)':eval=frame", "-c:a", "aac", "-b:a", "96k",
                         str(self.tmp / "half.m4a")], check=True, capture_output=True, timeout=60)
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=10",
+        subprocess.run([exe, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=10",
                         "-i", str(self.tmp / "half.m4a"), "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4",
                         "-pix_fmt", "yuv420p", "-c:a", "copy", "-t", "10", str(clip)], check=True, capture_output=True, timeout=60)
-        r = _run_py(self.SCRIPT, [str(clip), "--json"], cwd=str(self.tmp))
+        r = _run_py(self.SCRIPT, [str(clip), "--json"], cwd=str(self.tmp), env=env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         doc = json.loads(r.stdout)
         self.assertGreaterEqual(doc["silent_ratio"], 0.45, "the second half of the 10 s clip has no audio")
@@ -409,16 +411,16 @@ class TestMediaQaTrailerTells(unittest.TestCase):
                       [{"severity": f["severity"], "tag": f["tag"]} for f in doc["findings"]])
 
     def test_real_ffmpeg_flags_a_fade_heavy_drone_trailer(self) -> None:
-        self.need_ffmpeg()
+        exe, env = self.need_ffmpeg()
         clip = self.tmp / "drone.mp4"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+        subprocess.run([exe, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
                         "-c:a", "aac", "-b:a", "64k", str(self.tmp / "tone.m4a")], check=True, capture_output=True, timeout=60)
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=10",
+        subprocess.run([exe, "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=10",
                         "-i", str(self.tmp / "tone.m4a"), "-filter_complex",
                         "[0:v]drawbox=x=20:y=20:w=280:h=140:color=red:t=fill:enable='between(t,0.6,2.0)'[v]",
                         "-map", "[v]", "-map", "1:a", "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest",
                         str(clip)], check=True, capture_output=True, timeout=60)
-        r = _run_py(self.SCRIPT, [str(clip), "--json"], cwd=str(self.tmp))
+        r = _run_py(self.SCRIPT, [str(clip), "--json"], cwd=str(self.tmp), env=env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         doc = json.loads(r.stdout)
         self.assertEqual((doc["width"], doc["height"]), (320, 180))
@@ -430,8 +432,53 @@ class TestMediaQaTrailerTells(unittest.TestCase):
         self.assertIn(("CRITICAL", "fade-to-black"), found)
         self.assertIn(("CRITICAL", "audio-flat"), found)
         self.assertIn(("WARN", "resolution"), found)
-        r = _run_py(self.SCRIPT, [str(clip)], cwd=str(self.tmp))
+        r = _run_py(self.SCRIPT, [str(clip)], cwd=str(self.tmp), env=env)
         self.assertEqual(r.returncode, 1)
         self.assertIn("CRITICAL", r.stdout)
         self.assertIn("fade-to-black", r.stdout)
         self.assertIn("look-change", r.stdout)
+
+    def test_exact_0_4s_median_shot_triggers_no_pacing_warning(self) -> None:
+        mod = self.load()
+        stats = mod.shot_stats([0.2, 0.6], 1.2)
+        self.assertEqual(stats["median_sec"], 0.4)
+        self.assertEqual(self.tags(self.checklist(shots=stats)), [])
+
+    def test_abnormal_probe_exit_fails_even_with_valid_metadata(self) -> None:
+        mod = self.load()
+        video = self.tmp / "trailer.mp4"
+        video.write_bytes(b"x")
+        base_runner = self.runner()
+
+        def crashed_probe(cmd, **kw):
+            if "showinfo" not in " ".join(cmd) and "blackdetect" not in " ".join(cmd) and "ametadata" not in " ".join(cmd):
+                return subprocess.CompletedProcess(cmd, -11, "", self.PROBE)
+            return base_runner(cmd, **kw)
+
+        with self.assertRaises(mod.ToolError):
+            mod.measure(str(video), "/opt/tools/ffmpeg", runner=crashed_probe)
+
+    def test_real_ffmpeg_preserves_audio_timestamp_gaps(self) -> None:
+        exe, env = self.need_ffmpeg()
+        gapped = self.tmp / "gapped.mkv"
+        explicit = self.tmp / "explicit.mkv"
+        subprocess.run([exe, "-v", "error", "-y",
+                        "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=5:d=31",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+                        "-filter_complex", "[1:a]asetpts=PTS+floor(T)*0.55/TB[a]",
+                        "-map", "0:v", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "aac", "-b:a", "64k",
+                        str(gapped)], check=True, capture_output=True, timeout=60)
+        subprocess.run([exe, "-v", "error", "-y",
+                        "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=5:d=31",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=31",
+                        "-filter_complex", "[1:a]volume=enable='gte(mod(t,1.55),1.0)':volume=0[a]",
+                        "-map", "0:v", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "aac", "-b:a", "64k",
+                        str(explicit)], check=True, capture_output=True, timeout=60)
+        rg = _run_py(self.SCRIPT, [str(gapped), "--json"], cwd=str(self.tmp), env=env)
+        re_ = _run_py(self.SCRIPT, [str(explicit), "--json"], cwd=str(self.tmp), env=env)
+        self.assertEqual(rg.returncode, 1, rg.stdout + rg.stderr)
+        self.assertEqual(re_.returncode, 1, re_.stdout + re_.stderr)
+        dg, de = json.loads(rg.stdout), json.loads(re_.stdout)
+        self.assertEqual(dg["silent_ratio"], de["silent_ratio"])
+        self.assertNotIn("audio-silence", [f["tag"] for f in dg["findings"]])
+

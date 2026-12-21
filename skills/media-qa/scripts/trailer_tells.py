@@ -16,6 +16,7 @@ Needs Python 3.10+ and ffmpeg on PATH.
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import json
 import math
 import os
@@ -126,8 +127,8 @@ def parse_audio(stderr: str, buckets: int) -> dict:
 
 
 def shot_stats(cuts: list[float], duration: float) -> dict:
-    times = sorted([0.0, *cuts, duration])
-    lengths = [times[i] - times[i - 1] for i in range(1, len(times))]
+    times = sorted([Decimal("0"), *(Decimal(str(c)) for c in cuts), Decimal(str(duration))])
+    lengths = [float(times[i] - times[i - 1]) for i in range(1, len(times))]
     if not lengths:
         return {"count": 0, "mean_sec": 0.0, "median_sec": 0.0, "cuts_per_sec": 0.0}
     return {"count": len(lengths), "mean_sec": round(sum(lengths) / len(lengths), 2),
@@ -164,7 +165,7 @@ def audio_spread(rms: list[float]) -> float | None:
 def checklist(m: dict) -> list[tuple[str, str, str]]:
     findings: list[tuple[str, str, str]] = []
     shots = m["shots"]
-    if shots["median_sec"] < 0.4:
+    if shots["median_sec"] < 0.4 - 1e-12:
         findings.append(("WARN", "pacing",
                          f"median shot {shots['median_sec']:g}s is under 0.4s: reads as music-video churn, not a trailer"))
     elif shots["median_sec"] > 15:
@@ -212,6 +213,8 @@ def _ffmpeg(ffmpeg: str, args: list[str], timeout: int, runner) -> tuple[int, st
 
 def measure(video: str, ffmpeg: str, scene_threshold: float = 0.15, runner=subprocess.run) -> dict:
     code, err = _ffmpeg(ffmpeg, ["-i", video], PROBE_TIMEOUT, runner)
+    if code not in (0, 1):
+        raise ToolError(f"probe failed (ffmpeg exit {code}): {err[-300:]}")
     if code == 0 and not err.strip():
         raise ToolError("ffmpeg printed nothing for the input")
     m = parse_probe(err)
@@ -239,7 +242,8 @@ def measure(video: str, ffmpeg: str, scene_threshold: float = 0.15, runner=subpr
         buckets = max(30, round(duration))
         samples = max(1, round(48000 * duration / buckets))
         whole = round(48000 * duration)
-        audio_filter = (f"aresample=48000,apad=whole_len={whole},asetnsamples=n={samples}:p=0,astats=metadata=1:reset=1,"
+        audio_filter = (f"aresample=48000:async=1:first_pts=0,apad=whole_len={whole},atrim=end_sample={whole},"
+                        f"asetnsamples=n={samples}:p=0,astats=metadata=1:reset=1,"
                         "ametadata=print:key=lavfi.astats.Overall.RMS_level,"
                         "ametadata=print:key=lavfi.astats.Overall.Peak_level")
         code, err = _ffmpeg(ffmpeg, ["-i", video, "-af", audio_filter, "-f", "null", "-"], PASS_TIMEOUT, runner)
