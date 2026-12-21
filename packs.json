@@ -47,7 +47,8 @@
       "default": false,
       "hosts": null,
       "skills": [
-        "ui-route"
+        "ui-route",
+        "ui-gate"
       ]
     },
     "verify-and-qa": {

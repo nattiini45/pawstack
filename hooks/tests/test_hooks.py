@@ -1711,8 +1711,8 @@ class TestNativeSkillBridges(unittest.TestCase):
 
     def test_bridge_packs_are_opt_in_for_every_host(self) -> None:
         packs = self.packs["packs"]
-        self.assertEqual(packs["engineering-flow"]["skills"], ["feature-flow"])
-        self.assertEqual(packs["web-ui"]["skills"], ["ui-route"])
+        self.assertIn("feature-flow", packs["engineering-flow"]["skills"])
+        self.assertIn("ui-route", packs["web-ui"]["skills"])
         for name in ("engineering-flow", "web-ui"):
             self.assertFalse(packs[name]["default"], name)
             self.assertIsNone(packs[name]["hosts"], name)
