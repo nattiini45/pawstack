@@ -6312,6 +6312,8 @@ class TestMediaQaWebCapture(unittest.TestCase):
             wc.frame_count(0, Fraction(60))
         self.assertIsNone(wc.pointer_at("none", 1.0, 100, 100))
         self.assertEqual(wc.pointer_at("0.25,0.5", 1.0, 200, 100), (50.0, 50.0))
+        self.assertEqual(wc.pointer_at("1,0.5", 1.0, 200, 100), (199, 50.0))
+        self.assertEqual(wc.pointer_at("0.5,1", 1.0, 200, 100), (100.0, 99))
         x, y = wc.pointer_at("drift", 3.0, 200, 100)
         self.assertTrue(0 < x < 200 and 0 < y < 100)
         for bad in ("2,0.5", "0.5", "left"):
@@ -6417,7 +6419,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
         wc = self.load()
 
         class Page:
-            def evaluate(self, script, args):
+            def evaluate(self, script, args=None):
                 self.script = script
                 return {"t": 0.25, "stalls": [{"src": "v.mp4", "why": "timeout"}]}
 
@@ -6426,7 +6428,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
         wc.step_page(Page(), 100.0, 12.0, 3, stalls)
         self.assertEqual([(s["frame"], s["why"]) for s in stalls], [("pre-roll", "timeout"), (3, "timeout")])
         source = self.SCRIPT.read_text(encoding="utf-8")
-        self.assertEqual((source.count("window.__advance(dt)\""), source.count("window.__finish(y)\"")), (1, 1))
+        self.assertEqual((source.count("window.__advance(dt, y)\""), source.count("window.__finish()\"")), (1, 1))
 
     def test_encoder_args_pin_rate_codec_and_bt709(self) -> None:
         wc = self.load()
@@ -6548,12 +6550,12 @@ class TestMediaQaWebCapture(unittest.TestCase):
                   "frames": [{"pts": 0, "best_effort_timestamp": 0}, {"pts": 1000, "best_effort_timestamp": 1000},
                              {"pts": 1000, "best_effort_timestamp": 2000}]}
         done = subprocess.CompletedProcess([], 0, stdout=json.dumps(probed), stderr="")
-        with mock.patch.object(wc.subprocess, "run", return_value=done):
+        with mock.patch.object(wc.subprocess, "run", return_value=done), mock.patch.object(wc, "need_tool", return_value="ffprobe"):
             p = wc.probe(clip)
         self.assertIn("frame 2 repeats the timestamp of frame 1", wc.spacing_failure(p, Fraction(30)) or "")
         probed["frames"][2] = {"best_effort_timestamp": 2000}
         done = subprocess.CompletedProcess([], 0, stdout=json.dumps(probed), stderr="")
-        with mock.patch.object(wc.subprocess, "run", return_value=done):
+        with mock.patch.object(wc.subprocess, "run", return_value=done), mock.patch.object(wc, "need_tool", return_value="ffprobe"):
             p = wc.probe(clip)
         self.assertIn("frame 2 has no timestamp", wc.spacing_failure(p, Fraction(30)) or "")
 
@@ -7031,6 +7033,26 @@ class TestMediaQaWebCapture(unittest.TestCase):
         after = page.evaluate("() => performance.now()")
         self.assertEqual(after - before, 100)
         self.assertEqual(page.evaluate("window.__moves"), [after])
+
+    def test_reassigning_the_document_timeline_keeps_virtual_stepping(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE)
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [100])
+        before = page.evaluate("() => window.__anim.currentTime")
+        page.evaluate("() => { window.__anim.timeline = document.timeline; }")
+        page.wait_for_timeout(300)
+        page.evaluate(self.STEP, [100])
+        self.assertEqual(page.evaluate("() => window.__anim.currentTime") - before, 100)
+
+    def test_pointer_moves_hit_the_panel_this_frame_scrolled_to(self) -> None:
+        wc, page = self.browser_page("<style>body{margin:0}.p{height:100vh}</style><div class=p id=one></div><div class=p id=two></div>"
+                                     "<div style='height:100vh'></div><video id=v src='v.mp4' muted></video><script>"
+                                     "window.__hits = []; addEventListener('pointermove', e => window.__hits.push(e.target.id));</script>")
+        page.evaluate("() => window.__arm()")
+        stalls = []
+        wc.step_page(page, 100, 0, 0, stalls, pointer=(20, 20))
+        wc.step_page(page, 100, page.evaluate("() => innerHeight"), 1, stalls, pointer=(20, 30))
+        self.assertEqual(page.evaluate("window.__hits"), ["one", "two"])
 
     def test_an_animation_moved_to_a_scroll_timeline_is_released(self) -> None:
         wc, page = self.browser_page("<style>body{margin:0;height:3000px}</style>" + self.ANIM_PAGE + "<script>"

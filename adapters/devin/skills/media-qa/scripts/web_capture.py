@@ -94,7 +94,7 @@ CLOCK = r"""
     Object.defineProperty(AP, 'timeline', {
       configurable: true,
       get() { return animTimeline.get.call(this); },
-      set(tl) { release(this); animTimeline.set.call(this, tl); },
+      set(tl) { if (animTimeline.get.call(this) !== tl) release(this); animTimeline.set.call(this, tl); },
     });
   }
   AP.updatePlaybackRate = function (r) { if (owned.has(this)) this.playbackRate = r; else nativeAnim.updatePlaybackRate.call(this, r); };
@@ -247,24 +247,24 @@ CLOCK = r"""
 
   window.__arm = () => { rec0 = vt; };
   let advanced = [];
-  window.__advance = async dtMs => {
+  window.__advance = async (dtMs, y) => {
     if (dtMs > 0) frameS = dtMs / 1000;
     advanced = await sync();
     vt += dtMs;
     adopt();
     stepAnimations();
-  };
-  window.__step = async (dtMs, y) => { await window.__advance(dtMs); return window.__finish(y); };
-  window.__finish = async y => {
-    const stalls = advanced;
-    advanced = [];
     if (y !== null) {
       const before = window.scrollY;
       window.scrollTo({ top: y, left: 0, behavior: 'instant' });
       const framed = window.scrollY === before ||
         await new Promise(resolve => { nativeFrame(() => resolve(true)); setTimeout(() => resolve(false), 5000); });
-      if (!framed) stalls.push({ src: 'scroll', target: y, at: Math.round(window.scrollY), why: 'no frame after scroll' });
+      if (!framed) advanced.push({ src: 'scroll', target: y, at: Math.round(window.scrollY), why: 'no frame after scroll' });
     }
+  };
+  window.__step = async (dtMs, y) => { await window.__advance(dtMs, y); return window.__finish(); };
+  window.__finish = async () => {
+    const stalls = advanced;
+    advanced = [];
     if (rec0 !== null && typeof window.__recordFrame === 'function') {
       try { window.__recordFrame((vt - rec0) / 1000); } catch (e) { console.error(e); }
     }
@@ -395,7 +395,7 @@ def pointer_at(mode: str, t: float, w: float, h: float) -> tuple[float, float] |
     m = re.fullmatch(r"(\d*\.?\d+),(\d*\.?\d+)", mode.strip())
     if not m or not (0 <= float(m[1]) <= 1 and 0 <= float(m[2]) <= 1):
         raise ValueError(f"bad --pointer {mode!r}; use none, drift or X,Y as fractions of the viewport")
-    return w * float(m[1]), h * float(m[2])
+    return min(w * float(m[1]), w - 1), min(h * float(m[2]), h - 1)
 
 
 def counts_as_page_error(text: str, url: str) -> bool:
@@ -655,10 +655,10 @@ def step_page(page, dt: float, y: float | None, frame, stalls: list[dict], point
     """Advance the page clock once; every failed video seek is kept with the frame (or phase) it happened in.
 
     The pointer moves after the clock advances, so its handlers see this frame's time."""
-    page.evaluate("([dt]) => window.__advance(dt)", [dt])
+    page.evaluate("([dt, y]) => window.__advance(dt, y)", [dt, y])
     if pointer:
         page.mouse.move(*pointer)
-    stepped = page.evaluate("([y]) => window.__finish(y)", [y])
+    stepped = page.evaluate("() => window.__finish()")
     stalls += [{**s, "frame": frame} for s in stepped["stalls"]]
     return stepped["t"]
 
