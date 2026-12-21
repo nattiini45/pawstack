@@ -3,8 +3,8 @@
 
 Zero external dependencies (Python 3.10+ stdlib only).
 
-  upstream_refs.py status                    which families are present and verified
-  upstream_refs.py fetch <family>|all        explicit opt-in: fetch the pinned commit as data
+  upstream_refs.py status                    which families are present and verified; links not fetched
+  upstream_refs.py fetch <family>|all        explicit opt-in: fetch the pinned commit as data (all: bridges only)
   upstream_refs.py path <family> <file>      verified absolute path of one guidance file
   upstream_refs.py list <family> [subdir]    guidance files under the family root
 
@@ -13,7 +13,8 @@ Checkouts live under --dir, `PAWSTACK_UPSTREAM_DIR`, or ~/.cache/pawstack/upstre
 clean family root and licence files (no edits, untracked files, hiding index flags or symlinks),
 and fails closed otherwise. `fetch` repairs only a slot it created: the new checkout is fetched
 first and the old one is kept beside it as <rev>.replaced-*; nothing is deleted, and any other
-directory in a slot is refused. Only Markdown is served: launchers, scripts and
+directory in a slot is refused. A family marked `"kind": "link"` is a pinned pointer that no skill
+routes to: `fetch all` skips it and `status` lists it unfetched without failing. Only Markdown is served: launchers, scripts and
 binaries in a checkout are never returned or run. Fetching disables git hooks, submodules and
 LFS filters, and checks out only the family root. Nothing here updates itself: changing a pin is
 a reviewed edit to PINS.
@@ -59,6 +60,166 @@ PINS: dict[str, dict[str, str]] = {
         "tree": "8eee1de185fd67ec6611ba5a04ac99a869e0a5d7",
         "licence": "Apache-2.0",
     },
+    "godot-skill": {
+        "url": "https://github.com/haxqer/godot-skill",
+        "rev": "037c03e9858ae748bf66c010aeb9942dbe9b93d6",
+        "root": "skill/godot",
+        "tree": "52cd11b6ad6ac2c532659edb5eea03609d34f44e",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "godot-agent-gda": {
+        "url": "https://github.com/aigengame/godot-agent",
+        "rev": "ae208aebd47b23cfe94debde67329dde799c9b25",
+        "root": "skills/gda",
+        "tree": "fea1639e3b3e913595bccb7791b7a0c711d9b061",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "gdharness": {
+        "url": "https://github.com/Aureliolo/gdharness",
+        "rev": "fe660acc980cc760f92814d092066ce48a3cda4a",
+        "root": "docs",
+        "tree": "8bbb163dc840e86c66567d9a5af0a50e11188634",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "godot-mcp-bridge": {
+        "url": "https://github.com/TomasLucasUTN/godot-mcp-bridge",
+        "rev": "dcaed680bc3bb696fd423ad7a1ddadc94d4e019c",
+        "root": "docs",
+        "tree": "96acf2628627184652d2e4d2aa5de764105d9a45",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "godot-mcp-native-gdmcp": {
+        "url": "https://github.com/yurineko73/Godot-MCP-Native",
+        "rev": "ea776cf5b7dfbe67604236b16232d50e93b05e63",
+        "root": "skills/gdmcp",
+        "tree": "56eb00e6011fdb6dfefaba3fbaa45a18590c234d",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "rider-skills": {
+        "url": "https://github.com/JetBrains/rider-skills",
+        "rev": "3d333c9730a800630b3afd61145458f017d9d953",
+        "root": "skills",
+        "tree": "cb54d683ba31fa7aa79b9cbc65b7c94c5d760ab8",
+        "licence": "Apache-2.0",
+        "kind": "link",
+    },
+    "cinetic": {
+        "url": "https://github.com/Leonxlnx/cinetic",
+        "rev": "3f7836b6b7b49f09c4b9768d8930b1ca8004164b",
+        "root": "skills",
+        "tree": "91b1400af90a0ac2be5d66cebcd8d315d49a8700",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "scenario-blender-expert": {
+        "url": "https://github.com/scenario-labs/skills",
+        "rev": "208936255772598e9e64f83a5f6873ea882c474f",
+        "root": "skills/dcc/blender/scenario-blender-expert",
+        "tree": "f758f20037db36e0400a5d4f3adab0d44526106c",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "img2threejs": {
+        "url": "https://github.com/img2threejs/img2threejs",
+        "rev": "959fb8ee7efb1d6a3fa29c670866517c60c0814f",
+        "root": "docs",
+        "tree": "30b83b1e03ff137605ede5518cf0f3d3c3d2c0e1",
+        "licence": "Apache-2.0",
+        "kind": "link",
+    },
+    "gltf-transform": {
+        "url": "https://github.com/donmccurdy/glTF-Transform",
+        "rev": "c5cfdeb0d57162b4d920104d2e8c203331f2810b",
+        "root": "packages/docs/src/lib/pages",
+        "tree": "4431582092eacb6e4914f0616846814d98013160",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "stylized-components": {
+        "url": "https://github.com/cortiz2894/stylized-components",
+        "rev": "1cece0a296b29299d1380c34feb5c158b2f04500",
+        "root": "src/components",
+        "tree": "29d39da15fa8380e66ca40035287e1cfd1a82813",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "handcast-abilities": {
+        "url": "https://github.com/achrefelouafi/HandCastAbilityThreeJS",
+        "rev": "3431252f7ad88059681d4b9b6484cb7483f7d0d6",
+        "root": "src",
+        "tree": "0523e8440356ef120aec1ce94b280e6d26b82a3b",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "ashfox": {
+        "url": "https://github.com/sigee-min/ashfox",
+        "rev": "53bc999e02b92f004700b7802d358ec6119a4037",
+        "root": "docs/skills/ashfox",
+        "tree": "f72ee6846240accae1c68bebcca05a51bd03d8a5",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "modly-cli": {
+        "url": "https://github.com/lightningpixel/modly",
+        "rev": "2adc5fce1be39d7b06dac5e606df5d43ea8334eb",
+        "root": "tools/modly-cli",
+        "tree": "af4ebaf52fbf3c2b9182f847b0699bcb66476f11",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "reference-asset-compiler": {
+        "url": "https://github.com/raydeStar/reference-asset-compiler",
+        "rev": "53cc8e338dc0b16211b914674d5f72aed7c45fdb",
+        "root": "skills/reference-asset-compiler",
+        "tree": "aa0406e445603896a12051c8fbb8867eacaffb43",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "meshy-modeling-spec": {
+        "url": "https://github.com/meshy-dev/meshy-dcc-core",
+        "rev": "85dd20edcfc07102afed167c168e08011ea32ca6",
+        "root": "python/meshy_dcc_core/skills/modeling-spec",
+        "tree": "6604fa85cad7bcf7158a551d4b926bcebc2cf678",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "anydoc": {
+        "url": "https://github.com/firecrawl/anydoc",
+        "rev": "6feb6c2aedd69b97fa8af112ffeb187dcf79986e",
+        "root": "skills/convert-documents-to-markdown",
+        "tree": "8559245000abebb500dfad53ef82fa383448b719",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "botmaker": {
+        "url": "https://github.com/techjanitor/botmaker",
+        "rev": "93eb3b6d3976b115a372598fa5c02c4f6ab63ed2",
+        "root": "skills/autonomous-ai-agents/botmaker",
+        "tree": "c1ec95802c5908728c50be0752643a6b324db77d",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "hermes-gameforge": {
+        "url": "https://github.com/DECRUX9812/hermes-plugin-gameforge",
+        "rev": "ee4a07a7fdf26139ae53ad23156b8b275e99743b",
+        "root": "skills",
+        "tree": "d089e0c86202f114e4d6d56fc204ca7b5e3fdce4",
+        "licence": "MIT",
+        "kind": "link",
+    },
+    "unreal-engine-skills": {
+        "url": "https://github.com/EpicGames/unreal-engine-skills-for-claude-code-plugin",
+        "rev": "0e27bde2b55c5d3f6948532f4296aaa3654d8f4b",
+        "root": "skills",
+        "tree": "9fb7d807e5dc97bf30f0e54dbb57901fc2957022",
+        "licence": "MIT",
+        "kind": "link",
+    },
 }
 READABLE_SUFFIXES = (".md",)
 DEFAULT_DIR = "~/.cache/pawstack/upstream"
@@ -70,6 +231,28 @@ _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_CONFIG_
 
 class Unavailable(Exception):
     """The family cannot be served; callers fall back and label it."""
+
+
+def _family_dir_symlink(base: Path, family: str) -> str | None:
+    """A symlinked family directory is refused by every command, not only by status."""
+    family_dir = base / family
+    if family_dir.is_symlink():
+        return f"{family}: family directory {family_dir} is a symlink; refused"
+    return None
+
+
+def _link_slot_state(family_dir: Path, rev: str) -> str:
+    """For status: "unfetched" when the slot simply does not exist, "present" when an entry is there to verify, else why not."""
+    for path in (family_dir, family_dir / rev):
+        if os.path.islink(path):
+            return f"cache path {path.name} is a symlink; refused"
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return "unfetched"
+        except OSError as exc:
+            return f"cache path cannot be inspected ({exc.strerror or exc})"
+    return "present"
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -115,6 +298,9 @@ def _pin(family: str) -> dict[str, str]:
 
 def verified_root(family: str, base: Path) -> Path:
     pin = _pin(family)
+    refused = _family_dir_symlink(base, family)
+    if refused:
+        raise Unavailable(refused)
     checkout = base / family / pin["rev"]
     hint = f"run: upstream_refs.py fetch {family}"
     repair = f"rerun: upstream_refs.py fetch {family}"
@@ -167,6 +353,9 @@ def list_guidance(family: str, sub: str, base: Path) -> list[str]:
 
 def fetch(family: str, base: Path) -> Path:
     pin = _pin(family)
+    refused = _family_dir_symlink(base, family)
+    if refused:
+        raise Unavailable(refused)
     dest = base / family / pin["rev"]
     stale = None
     if dest.exists() or dest.is_symlink():
@@ -223,6 +412,15 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "status":
             bad = 0
             for fam, pin in PINS.items():
+                if pin.get("kind") == "link":
+                    state = _link_slot_state(base / fam, pin["rev"])
+                    if state == "unfetched":
+                        print(f"{fam}: link, not fetched {pin['url']}@{pin['rev']} ({pin['licence']})")
+                        continue
+                    if state != "present":
+                        bad += 1
+                        print(f"{fam}: UNAVAILABLE - {state}")
+                        continue
                 try:
                     verified_root(fam, base)
                     print(f"{fam}: verified {pin['url']}@{pin['rev']} ({pin['licence']})")
@@ -231,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{fam}: UNAVAILABLE - {exc}")
             return 1 if bad else 0
         if a.cmd == "fetch":
-            for fam in (sorted(PINS) if a.family == "all" else [a.family]):
+            for fam in (sorted(f for f, p in PINS.items() if p.get("kind") != "link") if a.family == "all" else [a.family]):
                 root = fetch(fam, base)
                 notices = sorted(p.name for p in (base / fam / PINS[fam]["rev"]).glob("*") if p.name.startswith(("LICENSE", "NOTICE")))
                 print(f"{fam}: verified {PINS[fam]['url']}@{PINS[fam]['rev']} at {root} ({PINS[fam]['licence']}; read {', '.join(notices) or 'the upstream licence'} in the checkout)")

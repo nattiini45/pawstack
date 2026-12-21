@@ -2003,6 +2003,71 @@ class TestUpstreamRefsResolver(unittest.TestCase):
         self.assertFalse(marker.exists(), "a filter from the caller's git config ran during fetch")
         self.refs.guidance_path("fx", "SKILL.md", self.base)
 
+
+    def _with_link(self):
+        link = dict(self.pin, kind="link")
+        return mock.patch.dict(self.refs.PINS, {"lx": link})
+
+    def test_fetch_all_skips_link_families_and_fetches_one_on_request(self) -> None:
+        with self._with_link(), mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.refs.main(["--dir", str(self.base), "fetch", "all"]), 0)
+            self.assertTrue((self.base / "fx" / self.pin["rev"]).is_dir())
+            self.assertFalse((self.base / "lx").exists(), "fetch all pulled a link family")
+            self.assertEqual(self.refs.main(["--dir", str(self.base), "fetch", "lx"]), 0)
+            self.refs.guidance_path("lx", "SKILL.md", self.base)
+
+    def test_status_reports_an_obstructed_link_cache_path_as_unavailable(self) -> None:
+        self.refs.fetch("fx", self.base)
+        with self._with_link():
+            (self.base / "lx").write_text("not a directory\n", encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 1)
+            self.assertIn("lx: UNAVAILABLE", out.getvalue())
+            (self.base / "lx").unlink()
+            os.symlink(self.base / "missing-target", self.base / "lx")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 1)
+            self.assertIn("lx: UNAVAILABLE", out.getvalue())
+            self.assertNotIn("not fetched", out.getvalue())
+
+    def test_a_symlinked_family_directory_is_refused_by_every_command(self) -> None:
+        self.refs.fetch("fx", self.base)
+        with self._with_link():
+            self.refs.fetch("lx", self.base)
+            real = Path(self.tmp) / "elsewhere"
+            real.mkdir()
+            (self.base / "lx" / self.pin["rev"]).rename(real / self.pin["rev"])
+            (self.base / "lx").rmdir()
+            os.symlink(real, self.base / "lx")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 1)
+            self.assertIn("lx: UNAVAILABLE", out.getvalue())
+            self.assertIn("symlink", out.getvalue())
+            with self.assertRaisesRegex(self.refs.Unavailable, "symlink"):
+                self.refs.guidance_path("lx", "SKILL.md", self.base)
+            with self.assertRaisesRegex(self.refs.Unavailable, "symlink"):
+                self.refs.list_guidance("lx", "", self.base)
+            with self.assertRaisesRegex(self.refs.Unavailable, "symlink"):
+                self.refs.fetch("lx", self.base)
+            self.assertTrue((real / self.pin["rev"]).is_dir(), "a refused symlink is left untouched")
+
+    def test_status_lists_an_unfetched_link_without_failing_and_flags_a_tampered_one(self) -> None:
+        self.refs.fetch("fx", self.base)
+        with self._with_link():
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 0)
+            self.assertIn(f"lx: link, not fetched {self.pin['url']}@{self.pin['rev']} (MIT)", out.getvalue())
+            self.refs.fetch("lx", self.base)
+            (self.base / "lx" / self.pin["rev"] / "pkg/skill/SKILL.md").write_text("tampered\n", encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 1)
+            self.assertIn("lx: UNAVAILABLE", out.getvalue())
+
     def test_unreachable_upstream_leaves_nothing_and_cli_labels_the_fallback(self) -> None:
         with mock.patch.dict(self.refs.PINS["fx"], {"url": (Path(self.tmp) / "missing").as_uri()}):
             with self.assertRaisesRegex(self.refs.Unavailable, "offline or unavailable"):
@@ -8831,3 +8896,81 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
             self.assertIn(f'Every owner ask (pick, go, confirm, "reply X") goes once via {tool}, never prose', rules, host)
             if "chat" in tool:
                 self.assertIn("numbered question block", tool, f"{host}: '{tool}, never prose' contradicts itself")
+
+
+class TestUpstreamLinks(unittest.TestCase):
+    """Starred-repo links: pinned pointers in upstream_refs PINS with no skill text, fetched only on request."""
+
+    ROOT = _HOOKS_ROOT.parent
+    BRIDGES = {"engineering", "modern-web-guidance", "ui-sdk", "impeccable"}
+    HELD = ("Unity-Technologies/skills", "nowork-studio/notfair")
+
+    def setUp(self) -> None:
+        self.refs = _load_upstream_refs()
+        self.links = {k: v for k, v in self.refs.PINS.items() if v.get("kind") == "link"}
+
+    def test_bridges_stay_as_they_were_and_links_are_marked(self) -> None:
+        self.assertEqual(set(self.refs.PINS) - set(self.links), self.BRIDGES)
+        self.assertGreaterEqual(len(self.links), 20)
+        self.assertEqual(self.links["unreal-engine-skills"]["root"], "skills", "the plugin's hook folder is outside the sparse checkout and never served")
+        for fam, pin in self.refs.PINS.items():
+            self.assertIn(pin.get("kind", "bridge"), ("bridge", "link"), fam)
+
+    def test_each_link_is_pinned_licensed_and_credited(self) -> None:
+        import re
+
+        credit = (self.ROOT / "third_party" / "upstream-links.md").read_text(encoding="utf-8")
+        self.assertTrue(credit.splitlines()[0].startswith("# "), "credit file needs a heading")
+        for fam, pin in self.links.items():
+            self.assertRegex(fam, r"^[a-z0-9]+(-[a-z0-9]+)*$")
+            self.assertRegex(pin["rev"], r"^[0-9a-f]{40}$", fam)
+            self.assertRegex(pin["tree"], r"^[0-9a-f]{40}$", fam)
+            self.assertRegex(pin["url"], r"^https://github\.com/[\w.-]+/[\w.-]+$", fam)
+            self.assertIn(pin["licence"], ("MIT", "Apache-2.0"), fam)
+            self.assertTrue(pin["root"] and not pin["root"].startswith(("/", ".")) and ".." not in pin["root"], fam)
+            row = next((l for l in credit.splitlines() if f"`{fam}`" in l and pin["rev"] in l), "")
+            self.assertTrue(row, f"{fam}: no third_party/upstream-links.md row with its family name and commit")
+            self.assertIn(pin["url"].removeprefix("https://"), row, fam)
+            self.assertIn(f"`{pin['root']}`", row, fam)
+            self.assertIn(pin["licence"], row, fam)
+        self.assertEqual(len(set(p["url"] + p["root"] for p in self.links.values())), len(self.links))
+        for path in sorted((self.ROOT / "third_party").glob("*.md")):
+            self.assertRegex(path.read_text(encoding="utf-8").split("\n", 1)[0], r"^# .+ \(.+\)$", path.name)
+
+    def test_held_links_stay_out_until_the_owner_says(self) -> None:
+        for pin in self.refs.PINS.values():
+            for held in self.HELD:
+                self.assertNotIn(held, pin["url"])
+
+    def _routing_hits(self, text: str) -> list:
+        """Link family names or URLs that a skill text routes to through the resolver."""
+        import re
+
+        hits = []
+        for fam, pin in self.links.items():
+            if pin["url"].removeprefix("https://") in text:
+                hits.append({"kind": "url", "family": fam})
+            for cmd in ("list", "path", "fetch"):
+                quoted = r"""(?:["']?)""" + re.escape(fam) + r"""(?:["']?)\b"""
+                script = r"upstream_refs\.py[^\n]*\b" + re.escape(cmd) + r"\s+(?:--\s+)?" + quoted
+                token = r"\{\{UPSTREAM_REFS\}\}[^\n]*\b" + re.escape(cmd) + r"\s+(?:--\s+)?" + quoted
+                if re.search(script, text) or re.search(token, text):
+                    hits.append({"kind": "command", "family": fam})
+        return hits
+
+    def test_links_carry_no_skill_text(self) -> None:
+        self.assertEqual(self._routing_hits("run {{UPSTREAM_REFS}} list godot-skill"), [{"kind": "command", "family": "godot-skill"}],
+                         "a URL-free resolver command naming a link must be caught")
+        self.assertEqual(self._routing_hits("see github.com/haxqer/godot-skill"), [{"kind": "url", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits('python3 scripts/upstream_refs.py list "godot-skill"'), [{"kind": "command", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("python3 scripts/upstream_refs.py --dir ~/.cache list 'godot-skill'"),
+                         [{"kind": "command", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} fetch \"godot-skill\""), [{"kind": "command", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} --dir ~/.cache list 'godot-skill'"),
+                         [{"kind": "command", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} list -- godot-skill"),
+                         [{"kind": "command", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} path ui-sdk SKILL.md"), [])
+        for f in sorted((self.ROOT / "skills").rglob("*.md")):
+            hits = self._routing_hits(f.read_text(encoding="utf-8"))
+            self.assertEqual(hits, [], f"{f.relative_to(self.ROOT)} routes to a link family")

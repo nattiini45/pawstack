@@ -102,8 +102,10 @@ Hook hosts keep the line out of their rules file, so no host gets it twice. File
 
 ```sh
 python -B scripts/upstream_refs.py fetch all      # pinned commit, family folder only, hooks/submodules/LFS off
-python -B scripts/upstream_refs.py status         # verified / UNAVAILABLE per family
+python -B scripts/upstream_refs.py status         # verified / UNAVAILABLE per family; links listed unfetched
 ```
+
+`third_party/upstream-links.md` also lists link families: pinned pointers to tools from the starred-repo review that no skill routes to. `fetch all` skips them; `fetch <family>` reads one as data on request.
 
 Checkouts go to `~/.cache/pawstack/upstream` (override `--dir` or `PAWSTACK_UPSTREAM_DIR`), outside the install target. Installed skills call the installed copy (`<root>/scripts/upstream_refs.py path <family> <file>`), which re-verifies commit, tree id and a clean family root plus licence files (no edits, untracked files, hiding index flags or symlinks) on every read, and serves Markdown only. A fetched family folder can contain upstream scripts (impeccable's `scripts/` launcher, for example): they arrive as part of the pinned tree but are never served or run, and nothing downloads their binaries, CLIs or npm packages; the skills say so. `fetch` repairs only a slot it created, fetching the new checkout first and keeping the old one beside it (`<rev>.replaced-*`); any other directory in a slot is refused and left untouched. Without a verified checkout the skills use their own fallback and label it. Read each upstream licence in its checkout before relying on it.
 
