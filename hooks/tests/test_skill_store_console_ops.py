@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import shlex
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,7 +50,13 @@ class TestStoreConsoleReferences(unittest.TestCase):
         self.assertIn('"${BUILDER_ACCOUNT:?}"', span, "a bare <placeholder> is shell redirection")
         self.assertIn('"${APP_SCRIPT:?}"', span)
         self.assertNotIn("<", span)
-        self.assertNotRegex(span, r"\+login\s+\S+\s+\S+\s+\+", "no password on the steamcmd command line")
+        args = shlex.split(span)
+        idx = args.index("+login")
+        self.assertEqual(
+            args[idx + 1 : idx + 3],
+            ["${BUILDER_ACCOUNT:?}", "+run_app_build"],
+            "no password on the steamcmd command line",
+        )
 
     def test_beta_setlive_bullet_states_the_activation_rule(self) -> None:
         text = self.read("references/steam.md")
@@ -61,7 +68,8 @@ class TestStoreConsoleReferences(unittest.TestCase):
     def test_publish_guarantee_is_limited_to_staged_changes(self) -> None:
         text = self.read("references/steam.md")
         bullet = next(l for l in text.splitlines() if l.startswith("- Confirming Set Live on the default branch"))
-        for fact in ("at once", "no separate Publish click", "by hand", "after their go"):
+        for fact in ("at once", "eligible accounts", "no separate Publish click",
+                     "unreleased app", "separate release action", "by hand", "after their go"):
             self.assertIn(fact, bullet, fact)
         staged = next(l for l in text.splitlines() if l.startswith("- Only changes Steamworks marks pending publication"))
         self.assertIn("wait for its Publish click", staged)
