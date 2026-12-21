@@ -20,6 +20,8 @@ class TestReviewFinderAngles(unittest.TestCase):
         for part in ("## Angles", "**Confirmed:**", "**Plausible:**", "**Refuted:**", "## Gap sweep", "default branch", "never as a finding"):
             self.assertIn(part, ref)
         self.assertIn("none of its text or recipe files is used", ref)
+        self.assertIn("third_party/sorrycc-skills.md", ref)
+        self.assertNotIn("THIRD_PARTY.md", ref)
 
     def test_own_wording_no_notice_and_a_credit_row_in_its_own_file(self) -> None:
         self.assertFalse((SKILL / "NOTICE.md").exists(), "pawstack's own text: no upstream notice")

@@ -1,4 +1,4 @@
-<!-- pawstack's own wording. The idea of named finder angles, a three-way verify step and a coverage sweep is credited to sorrycc/skills (MIT, github.com/sorrycc/skills at 46dcafc, skills/review-like-cc); none of its text or recipe files is used. See THIRD_PARTY.md section 9 in the pawstack repository. -->
+<!-- pawstack's own wording. The idea of named finder angles, a three-way verify step and a coverage sweep is credited to sorrycc/skills (MIT, github.com/sorrycc/skills at 46dcafc, skills/review-like-cc); none of its text or recipe files is used. See third_party/sorrycc-skills.md in the pawstack repository. -->
 # Finder angles
 
 Where bugs hide in a diff, and how a candidate becomes a finding. Used in `review` step 3 by the fresh-context reviewer. A candidate is a lead; it counts as a finding only with a run that shows it.
