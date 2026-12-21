@@ -43,7 +43,7 @@ class TestTestValueSkill(unittest.TestCase):
         self.assertLessEqual(len(self.body().split("---", 2)[2].lstrip("\n").encode("utf-8")), 3072)
 
     def test_three_questions_four_moves_protected_classes_and_determinism(self) -> None:
-        body = self.body()
+        _, _, body = paw_build.parse_frontmatter(self.body(), "test-value")
         for phrase in ("Which mistake fails it", "Would a valid refactor fail it", "What already catches it"):
             self.assertIn(phrase, body)
         for move in ("**Add**", "**Reuse**", "**Consolidate**", "**Retire**", "**Keep**"):
@@ -96,12 +96,12 @@ class TestTestValueSkill(unittest.TestCase):
             sub = manifest["paths"]["skills_subdir"].strip("/")
             bundle = paw_build.build_host_bundle(ROOT, host, "verify-and-qa")
             notice = (SKILL / "NOTICE.md").read_text(encoding="utf-8")
-            if "hark-skills.json" in bundle:
-                payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
+            export = manifest.get("skill_export")
+            if export:
+                payload = json.loads(bundle[export["file"]].decode("utf-8"))
                 entry = next(s for s in payload["custom_skills"] if s["name"] == "test-value")
                 self.assertIn(notice, entry["content"], host)
                 self.assertIn("references/audit.md", entry["files"], host)
-                continue
             self.assertTrue(f"{sub}/test-value/SKILL.md" in bundle, host)
             self.assertEqual(bundle[f"{sub}/test-value/NOTICE.md"].decode("utf-8"), notice, host)
             self.assertTrue(f"{sub}/test-value/references/audit.md" in bundle, host)
