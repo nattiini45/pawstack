@@ -90,9 +90,12 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertEqual(self.run_log("close", "--by", "owner").returncode, 2, "no recovery on record")
         self.run_log("mitigate", "--what", "freed 20 GB of old artifacts", "--where", "forge host", "--kind", "temporary",
                      "--removal", "artifact retention policy restored", "--by", "agent")
-        self.run_log("recover", "--signal", "push p95", "--healthy", "< 2 s over 10 min", "--observed", "502s continue",
-                     "--verdict", "not-met", "--by", "agent")
-        self.assertEqual(self.run_log("close", "--by", "owner").returncode, 2, "recovery not met")
+        rec_nm = self.run_log("recover", "--signal", "push p95", "--healthy", "< 2 s over 10 min", "--observed", "502s continue",
+                              "--verdict", "not-met", "--by", "agent")
+        self.assertEqual(rec_nm.returncode, 0, rec_nm.stderr)
+        close_nm = self.run_log("close", "--by", "owner")
+        self.assertEqual(close_nm.returncode, 2, "recovery not met")
+        self.assertIn("not-met", close_nm.stderr)
         self.run_log("recover", "--signal", "push p95", "--healthy", "< 2 s over 10 min", "--observed", "0.8 s",
                      "--verdict", "met", "--by", "agent")
         self.run_log("add", "action", "--text", "restarted the runner", "--by", "agent")
@@ -475,6 +478,44 @@ class TestIncidentLiveSkill(unittest.TestCase):
             with self.assertRaises(mod.Broken) as ctx:
                 mod.read_chain(self.log)
         self.assertIn("line 1 is not JSON", str(ctx.exception))
+
+    def test_duplicate_json_keys_fail_verify_and_block_appends(self) -> None:
+        self.opened()
+        raw = self.log.read_text(encoding="utf-8")
+        # Construct an entry whose sha matches the last-key-wins dict, with a conflicting duplicate key.
+        entry = json.loads(raw.splitlines()[0])
+        dup_line = raw.splitlines()[0].replace('"title":', '"title": "fake", "title":', 1)
+        self.assertEqual(json.loads(dup_line), entry)
+        self.log.write_text(dup_line + "\n", encoding="utf-8")
+        before = self.log.read_bytes()
+        for argv in (("verify",), ("add", "observation", "--text", "after", "--by", "agent")):
+            r = self.run_log(*argv)
+            self.assertEqual(r.returncode, 1, argv)
+            self.assertIn("chain broken", r.stderr)
+            self.assertIn("line 1", r.stderr)
+        self.assertEqual(self.log.read_bytes(), before)
+
+    def test_non_regular_log_target_is_refused_without_hanging(self) -> None:
+        dir_target = self.tmp / "not_a_file"
+        dir_target.mkdir()
+        r = _run_py(self.SKILL / "scripts" / "incident_log.py", ["verify", "--log", str(dir_target)], cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("refused", r.stderr)
+        if hasattr(os, "mkfifo"):
+            fifo = self.tmp / "pipe.jsonl"
+            os.mkfifo(fifo)
+            r_fifo = _run_py(self.SKILL / "scripts" / "incident_log.py", ["verify", "--log", str(fifo)], cwd=str(self.tmp))
+            self.assertEqual(r_fifo.returncode, 2)
+            self.assertIn("refused", r_fifo.stderr)
+
+    def test_show_normalizes_carriage_returns_in_markdown_cells(self) -> None:
+        self.opened()
+        r = self.run_log("add", "observation", "--text", "line1\r\nline2\rline3\nline4", "--by", "agent")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        show = self.run_log("show")
+        self.assertEqual(show.returncode, 0, show.stderr)
+        self.assertNotIn("\r", show.stdout)
+        self.assertIn("line1 line2 line3 line4", show.stdout)
 
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)

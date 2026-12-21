@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import Path
@@ -108,9 +109,24 @@ def locked(log: Path):
         handle.close()
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {k!r}")
+        out[k] = v
+    return out
+
+
 def read_chain(log: Path) -> tuple[list[dict], str]:
-    if not log.exists():
+    try:
+        st = log.stat()
+    except FileNotFoundError:
         return [], GENESIS
+    except OSError as exc:
+        raise Refused(f"cannot stat {log}: {exc}") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise Refused(f"{log} is not a regular file")
     prev, entries = GENESIS, []
     try:
         with log.open("r", encoding="utf-8", newline="\n") as fh:
@@ -119,7 +135,7 @@ def read_chain(log: Path) -> tuple[list[dict], str]:
         raise Broken("the log is not valid UTF-8: a write was cut short or the file was corrupted") from exc
     for n, line in enumerate(lines, 1):
         try:
-            entry = json.loads(line)
+            entry = json.loads(line, object_pairs_hook=_no_duplicate_keys)
         except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             raise Broken(f"line {n} is not JSON") from exc
         if not isinstance(entry, dict):
@@ -202,7 +218,7 @@ def cmd_close(log: Path, entries: list[dict], prev: str, by: str) -> int:
 
 
 def cell(value) -> str:
-    return str(value).replace("|", "\\|").replace("\n", " ")
+    return str(value).replace("|", "\\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
 def cmd_show(entries: list[dict], head: str) -> int:
