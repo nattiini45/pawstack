@@ -1,6 +1,7 @@
 """Per-change layout: parallel PRs that each add a skill never edit the same lines of a shared file."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -172,6 +173,61 @@ class TestPacksFromFrontmatter(_TempRepo):
         after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
         self.assertFalse(any("cleanup" in Path(k).parts for k in after))
         self.assertEqual(set(after), set(before) - cleaned)
+
+    def test_retained_skills_stay_registered_for_mcode_and_hark(self) -> None:
+        for host, registry, list_key in (("mcode", ".minimax-plugin/plugin.json", "skills"), ("hark", "hark-skills.json", "custom_skills")):
+            with self.subTest(host):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                root = self.copy_repo()
+                target = self.tmp / f"{host}-install"
+                base = ["--root", str(root), "--host", host, "--target-dir", str(target)]
+                first = _run(root / "scripts" / "install.py", *base, "--pack", "all")
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                registered = json.loads((target / registry).read_text(encoding="utf-8"))[list_key]
+                self.assertGreater(len(registered), 20)
+
+                kept = _run(root / "scripts" / "install.py", *base, "--pack", "core")
+                self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+                self.assertIn("keep installed skill", kept.stdout)
+                entries = json.loads((target / registry).read_text(encoding="utf-8"))[list_key]
+                if host == "mcode":
+                    self.assertEqual(len(entries), len(registered))
+                    self.assertEqual(sorted(entries), sorted(registered))
+                    for rel in entries:
+                        self.assertTrue((target / rel).is_file(), rel)
+                    summary = json.loads((target / "build-manifest.json").read_text(encoding="utf-8"))
+                    self.assertEqual(summary["files"][registry], hashlib.sha256((target / registry).read_bytes()).hexdigest())
+                else:
+                    self.assertEqual(sorted(e["name"] for e in entries), sorted(e["name"] for e in registered))
+                    summary = json.loads((target / "build-manifest.json").read_text(encoding="utf-8"))
+                    self.assertEqual(summary["files"][registry], hashlib.sha256((target / registry).read_bytes()).hexdigest())
+
+                pruned = _run(root / "scripts" / "install.py", *base, "--pack", "core", "--allow-removed-skills")
+                self.assertEqual(pruned.returncode, 0, pruned.stdout + pruned.stderr)
+                entries = json.loads((target / registry).read_text(encoding="utf-8"))[list_key]
+                self.assertLess(len(entries), len(registered))
+                if host == "hark":
+                    names = {e["name"] for e in entries}
+                    self.assertNotIn("game-terms", names)
+
+    def test_absent_installed_skill_files_are_not_reported_as_retained(self) -> None:
+        root = self.copy_repo()
+        target = self.tmp / "install"
+        base = ["--root", str(root), "--host", "codex", "--target-dir", str(target)]
+        first = _run(root / "scripts" / "install.py", *base, "--pack", "all")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        gone = sorted({rel for rel in ledger["files"] if "game-terms" in Path(rel).parts})
+        self.assertTrue(gone)
+        for rel in gone:
+            (target / rel).unlink()
+        kept = _run(root / "scripts" / "install.py", *base, "--pack", "core")
+        self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+        self.assertNotIn("keep installed skill (not in this build; pass --allow-removed-skills to remove it): game-terms", kept.stdout)
+        self.assertIn("missing installed skill file", kept.stdout)
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertFalse(set(gone) & set(ledger["files"]))
+        self.assertEqual(_run(root / "scripts" / "install.py", "--status", "--target-dir", str(target)).returncode, 0)
 
     def test_a_toolkit_skill_cannot_use_a_builtin_skills_name(self) -> None:
         root = self.copy_repo()
