@@ -5024,14 +5024,17 @@ class TestBlenderAssetChecks(unittest.TestCase):
         self.assertNotEqual(argv[argv.index("--report") + 1], str(report), "Blender writes a private report, the launcher publishes it")
         self.assertTrue(json.loads(report.read_text(encoding="utf-8"))["pass"])
 
-    @unittest.skipIf(os.name == "nt", "the .bat stand-in quotes its own paths")
     def test_fake_blender_runs_from_an_interpreter_path_with_spaces(self) -> None:
         spaced = self.tmp / "py with spaces"
         spaced.mkdir()
-        (spaced / "python3").symlink_to(sys.executable)
+        interpreter = spaced / Path(sys.executable).name
+        try:
+            interpreter.symlink_to(sys.executable)
+        except OSError as exc:
+            self.skipTest(f"this account cannot create symlinks: {exc}")
         asset = self.tmp / "asset.blend"
         asset.write_bytes(b"BLENDER-fixture")
-        with mock.patch.object(sys, "executable", str(spaced / "python3")):
+        with mock.patch.object(sys, "executable", str(interpreter)):
             fake = self.fake_blender(self.tmp / "bin dir")
         r = self.launch("mesh", "--blend", str(asset), "--report", str(self.tmp / "out.json"), "--blender", str(fake))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
