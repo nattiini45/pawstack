@@ -249,7 +249,8 @@ def _path_is_within(candidate: str, root: str) -> bool:
     return cand.startswith(prefix)
 
 
-def _contains_engine_root(args: str, root_str: str) -> bool:
+def _contains_engine_tool(args: str, root_str: str) -> bool:
+    """True when root_str appears as the directory prefix of a build executable/script/DLL path."""
     if not root_str:
         return False
     hay = os.path.normcase(args)
@@ -261,51 +262,50 @@ def _contains_engine_root(args: str, root_str: str) -> bool:
         idx = hay.find(needle, start)
         if idx < 0:
             return False
-        before_ok = (idx == 0 or hay[idx - 1] in ' \t="\'')
+        before_ok = (idx == 0 or hay[idx - 1] in ' \t"\'')
         end = idx + len(needle)
-        after_ok = (end == len(hay) or hay[end] in ' \t"\'\\/')
-        if before_ok and after_ok:
-            return True
+        if before_ok and end < len(hay) and hay[end] in "\\/":
+            tail = args[end:]
+            seg_end = re.search(r'["\']|\s-(?=[A-Za-z])|\s+(?=\S*\.uproject\b)', tail)
+            seg = tail[:seg_end.start()] if seg_end else tail
+            m = BUILD.search(seg)
+            if m and ".uproject" not in seg[:m.end()].lower():
+                return True
         start = idx + 1
 
 
 def uses_engine(args: str, engine: Path, argv: list[str] | None = None, cwd: str | None = None) -> bool:
-    """True when a build-tool process runs from this engine root (by path components, resolving relative paths)."""
+    """True when a build-tool executable/script/DLL runs from this engine root (never inferred from project/output args)."""
     raw_eng = str(engine)
     real_eng = os.path.realpath(engine)
     if argv is None:
-        if _contains_engine_root(args, raw_eng) or _contains_engine_root(args, real_eng):
+        if _contains_engine_tool(args, raw_eng) or _contains_engine_tool(args, real_eng):
             return True
         tokens = _split_cmdline_tokens(args)
     else:
         tokens = argv
     for raw in tokens:
-        if raw.startswith("-") and "=" in raw:
-            candidates = [raw.split("=", 1)[1].strip("\"'")]
+        if not raw or raw.startswith("-"):
+            continue
+        tok = raw.strip("\"'")
+        if not tok or tok.lower().endswith(".uproject") or not BUILD.search(tok):
+            continue
+        if os.path.isabs(tok) or WIN_DRIVE_ABS.match(tok):
+            if WIN_DRIVE_ABS.match(tok) and not WINDOWS:
+                t_norm = tok.replace("\\", "/").lower()
+                e_norm = raw_eng.replace("\\", "/").rstrip("/").lower()
+                if t_norm == e_norm or t_norm.startswith(e_norm + "/"):
+                    return True
+            elif _path_is_within(tok, real_eng):
+                return True
+        elif cwd is not None:
+            joined = os.path.join(cwd, tok)
+            if _path_is_within(joined, real_eng):
+                return True
+            if not os.path.exists(joined):
+                return True
         else:
-            candidates = [raw]
-            if "=" in raw:
-                candidates.append(raw.split("=", 1)[1].strip("\"'"))
-        for tok in candidates:
-            if not tok:
-                continue
-            if os.path.isabs(tok) or WIN_DRIVE_ABS.match(tok):
-                if WIN_DRIVE_ABS.match(tok) and not WINDOWS:
-                    t_norm = tok.replace("\\", "/").lower()
-                    e_norm = raw_eng.replace("\\", "/").rstrip("/").lower()
-                    if t_norm == e_norm or t_norm.startswith(e_norm + "/"):
-                        return True
-                elif _path_is_within(tok, real_eng):
-                    return True
-            elif BUILD.search(tok) or "/" in tok or "\\" in tok:
-                if cwd is not None:
-                    joined = os.path.join(cwd, tok)
-                    if _path_is_within(joined, real_eng):
-                        return True
-                    if BUILD.search(tok) and not os.path.exists(joined):
-                        return True
-                elif BUILD.search(tok):
-                    return True
+            return True
     return False
 
 
@@ -675,7 +675,8 @@ def cmd_run(a) -> dict:
                          f"{a.min_tests} test(s) asked for checks nothing")
         elif ran < a.min_tests:
             fails.append(f"{ran} automation test(s) ran, expected at least {a.min_tests}: a filter that matches nothing passes empty")
-    elif ran == 0:
+    zero_already_reported = (a.min_tests is not None and ran == 0)
+    if not zero_already_reported and (0 in performed or 0 in found or ran == 0):
         fails.append("0 automation test(s) ran: a filter that matches nothing passes empty")
     if failed_tests:
         fails.append(f"{failed_tests} automation test(s) failed")

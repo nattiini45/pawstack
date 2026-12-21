@@ -1337,7 +1337,8 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             cwd=str(eng_root),
         )
         p_sib_uat = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)", str(sib_uat), "BuildCookRun"],
+            [sys.executable, "-c", "import time; time.sleep(30)", str(sib_uat), "BuildCookRun",
+             f"-project={eng_root / 'Samples' / 'Game.uproject'}"],
         )
         try:
             time.sleep(0.3)
@@ -1345,17 +1346,38 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             self.assertEqual(code, 1, v)
             build_pids = [b["pid"] for b in v["builds"]]
             self.assertIn(p_rel_ubt.pid, build_pids, v)
-            self.assertNotIn(p_sib_uat.pid, build_pids, "sibling engine UE_copy must not match UE by substring")
+            self.assertNotIn(p_sib_uat.pid, build_pids, "sibling engine UE_copy must not match UE by substring or project arg")
         finally:
             for p in (p_rel_ubt, p_sib_uat):
                 p.kill()
                 p.wait()
+        # F23: flattened listing of sibling tool with project/output under selected engine must not match.
+        self.assertFalse(mod.uses_engine(
+            f"{sib_uat} BuildCookRun -project={eng_root / 'Samples' / 'Game.uproject'}", eng_root))
+        self.assertFalse(mod.uses_engine(
+            f"{sib_uat} BuildCookRun {eng_root / 'Samples' / 'Game.uproject'}", eng_root))
 
-        # F19: explicit zero-test results fail even when --min-tests is omitted and --marker passes.
+        # F19: explicit zero-test results fail even when --min-tests is omitted, a later queue is positive, or Found 0 has no footer.
         zero_with_marker = "SCRATCH_JOB_OK\n" + self.EMPTY_TESTS_LOG
         code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--", *self.ue(zero_with_marker, 0))
         self.assertEqual(code, 1, v)
         self.assertEqual(v["tests_performed"], 0, v)
+        self.assertTrue(any("0 automation test(s) ran" in f for f in v["fails"]), v)
+        zero_then_positive = (
+            "SCRATCH_JOB_OK\n"
+            "LogAutomationController: Display: ...Automation Test Queue Empty 0 tests performed.\n"
+            "LogAutomationController: Display: Test Completed. Result={Success} Name={A} Path={Game.A}\n"
+            "LogAutomationController: Display: ...Automation Test Queue Empty 1 tests performed.\n"
+        )
+        code, v = self.gate("run", "--timeout", "10", "--min-tests", "1", "--", *self.ue(zero_then_positive, 0))
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("0 automation test(s) ran" in f for f in v["fails"]), v)
+        found_zero_no_footer = (
+            "SCRATCH_JOB_OK\n"
+            "LogAutomationCommandLine: Display: Found 0 automation tests based on 'Missing'\n"
+        )
+        code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--", *self.ue(found_zero_no_footer, 0))
+        self.assertEqual(code, 1, v)
         self.assertTrue(any("0 automation test(s) ran" in f for f in v["fails"]), v)
         # Non-automation marker-only run (ran is None) still passes.
         code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--", *self.ue("SCRATCH_JOB_OK\n", 0))
@@ -1373,13 +1395,36 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         self.assertEqual(len(v["allowed"]), 1, v)
         self.assertEqual(len(v["errors"]), 1, v)
 
-        # F21: --read-log and --result-file must not alias each other (pre- or post-launch).
+        # F21 & F24: --read-log and --result-file must not alias each other (pre- or post-launch).
         same_ev = self.tmp / "ev.log"
         same_ev.write_text("old\n", encoding="utf-8")
         r_alias = _run_py(self.GATE, ["run", "--timeout", "5", "--read-log", str(same_ev), "--result-file", str(same_ev), "--",
                                       *self.ue("LogInit: ok\n", 0)], cwd=str(self.tmp))
         self.assertEqual(r_alias.returncode, 2, r_alias.stdout + r_alias.stderr)
         self.assertIn("aliases", r_alias.stderr)
+        probe_src = self.tmp / "hl_probe_src"
+        probe_dst = self.tmp / "hl_probe_dst"
+        probe_src.write_text("x", encoding="utf-8")
+        hardlink_ok = False
+        with contextlib.suppress(OSError):
+            os.link(probe_src, probe_dst)
+            hardlink_ok = probe_dst.exists()
+        if hardlink_ok:
+            post_log = self.tmp / "post_run.log"
+            post_res = self.tmp / "post_result.json"
+            linker = self.tmp / "link_evidence.py"
+            linker.write_text(
+                "import os, pathlib, sys\n"
+                "p_log, p_res = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])\n"
+                "p_log.write_text('LogInit: ok\\n', encoding='utf-8')\n"
+                "os.link(p_log, p_res)\n",
+                encoding="utf-8",
+            )
+            r_post = _run_py(self.GATE, ["run", "--timeout", "5", "--read-log", str(post_log), "--result-file", str(post_res), "--",
+                                         sys.executable, "-B", str(linker), str(post_log), str(post_res)], cwd=str(self.tmp))
+            self.assertTrue(post_log.is_file(), "child must have run before post-launch alias check")
+            self.assertEqual(r_post.returncode, 2, r_post.stdout + r_post.stderr)
+            self.assertIn("aliases", r_post.stderr)
 
         # F22: new-inode log replacement whose prefix matches the old log must be scanned in full.
         if os.name == "posix":
