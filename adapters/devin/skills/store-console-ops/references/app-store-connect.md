@@ -8,7 +8,7 @@ Released binaries send one usage event per command to the maintainer's collector
 
 ```sh
 ASC_TELEMETRY_DISABLED=1 asc telemetry status
-ASC_TELEMETRY_DISABLED=1 asc builds list --app <app-id> --output table
+ASC_TELEMETRY_DISABLED=1 asc builds list --app "${APP_ID:?Set APP_ID to the numeric app ID}" --output table
 ```
 
 `DO_NOT_TRACK=1` and `asc --no-telemetry <command>` also turn it off for one run. `asc telemetry disable` turns it off for the user and deletes the local activity file; that change to the owner's machine is the owner's call. If `telemetry status` does not report it off, stop before any API call.

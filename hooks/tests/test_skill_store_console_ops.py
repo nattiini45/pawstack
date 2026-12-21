@@ -44,11 +44,14 @@ class TestStoreConsoleReferences(unittest.TestCase):
         self.assertIn("by hand", text)
         self.assertNotRegex(text, r"\+login\s+\S+\s+\S+\s+\+", "a password on the steamcmd command line leaks the login")
         self.assertNotRegex(text, r'"setlive"\s+"default"', "the default branch goes live by the owner's hand")
+        self.assertIn("without a Publish click", text, "a beta setlive is live at once, not queued for Publish")
+        self.assertIn("stages nothing", text)
+        self.assertIn("build id back", text)
 
     def test_ai_disclosure_draft_comes_from_asset_provenance_records(self) -> None:
         text = self.read("references/steam.md")
         for fact in ("pre-generated", "live-generated", "guardrails", "provenance", "tool", "model", "licence",
-                     "current Steamworks"):
+                     "current survey wording"):
             self.assertIn(fact, text, fact)
         self.assertIn("never from memory", text)
         self.assertIn("owner", text.split("AI disclosure", 1)[1])
@@ -63,6 +66,8 @@ class TestStoreConsoleReferences(unittest.TestCase):
         self.assertTrue(asc, "no asc command shown")
         for c in asc:
             self.assertTrue(c.startswith("ASC_TELEMETRY_DISABLED=1 asc "), c)
+            self.assertNotIn("<", c, f"bare <placeholder> is shell redirection: {c}")
+        self.assertIn('--app "${APP_ID:?', text)
         for banned in ("curl ", "| bash", "@latest", "brew install"):
             self.assertNotIn(banned, text, banned)
         for fact in (".p8", "keychain", "secret-handling", "pinned release"):
