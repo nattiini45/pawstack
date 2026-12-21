@@ -35,19 +35,23 @@ CONFIG_NAMES = {".mcp.json", "mcp.json", "mcp_config.json", ".mcp.json.example",
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox"}
 SERVER_KEYS = ("mcpServers", "servers", "mcp_servers", "context_servers")
 SHELLS = {"sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"}
-NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "--workspace", "--node-options"}
+NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "--workspace", "--node-options",
+                   "--loglevel", "--tag", "--location", "--script-shell", "--shell", "--before", "--cpu", "--os", "--libc"}
 NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
                   "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file",
-                  "--upgrade-package", "-P", "--config-file", "--exclude-newer", "--color",
-                  "--refresh-package", "--reinstall-package"}
+                  "--upgrade-package", "-P", "--config-file", "--exclude-newer", "--exclude-newer-package", "--color",
+                  "--refresh-package", "--reinstall-package", "--index-strategy", "--resolution", "--prerelease",
+                  "--fork-strategy", "--link-mode", "--python-preference", "--python-downloads",
+                  "--allow-insecure-host", "--keyring-provider", "--no-binary-package", "--only-binary-package",
+                  "--no-build-isolation-package", "--torch-backend"}
 UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
-_NUM = r"(?:0|[1-9]\d*)"
-_PRE = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+_NUM = r"(?:0|[1-9][0-9]*)"
+_PRE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _BLD = r"[0-9A-Za-z-]+"
-SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BLD}(?:\.{_BLD})*)?$")
-PEP440 = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[0-9A-Za-z.]+)?$")
+SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BLD}(?:\.{_BLD})*)?$", re.ASCII)
+PEP440 = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z.]+)?$", re.ASCII)
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
 
@@ -57,16 +61,20 @@ DOCKER_BOOL_LONG = {"--rm", "--init", "--interactive", "--tty", "--detach", "--p
                     "--disable-content-trust", "--quiet", "--help", "--debug", "--no-color"}
 DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "--net", "--user", "--workdir",
                      "--entrypoint", "--label", "--mount", "--add-host", "--env-file", "--cap-add", "--cap-drop",
-                     "--device", "--hostname", "--ip", "--memory", "--cpus", "--restart", "--log-driver", "--platform",
-                     "--ulimit", "--secret", "--config", "--cidfile", "--dns", "--gpus", "--pid", "--ipc", "--uts",
-                     "--shm-size", "--stop-signal", "--stop-timeout", "--tmpfs", "--volumes-from", "--link",
-                     "--expose", "--health-cmd", "--health-interval", "--health-timeout", "--health-retries",
-                     "--health-start-period", "--health-start-interval", "--runtime", "--security-opt", "--sysctl",
-                     "--memory-swap", "--memory-reservation", "--cpu-shares", "--cpuset-cpus", "--blkio-weight",
-                     "--group-add", "--pull", "--user", "--log-opt", "--label-file", "--dns-search", "--attach",
-                     "--annotation"}
+                     "--device", "--hostname", "--ip", "--ip6", "--memory", "--cpus", "--restart", "--log-driver",
+                     "--platform", "--ulimit", "--secret", "--config", "--cidfile", "--dns", "--dns-option", "--gpus",
+                     "--pid", "--pids-limit", "--ipc", "--uts", "--shm-size", "--stop-signal", "--stop-timeout",
+                     "--tmpfs", "--volumes-from", "--link", "--expose", "--health-cmd", "--health-interval",
+                     "--health-timeout", "--health-retries", "--health-start-period", "--health-start-interval",
+                     "--runtime", "--security-opt", "--sysctl", "--memory-swap", "--memory-reservation",
+                     "--memory-swappiness", "--kernel-memory", "--oom-score-adj", "--cpu-shares", "--cpu-quota",
+                     "--cpu-period", "--cpu-rt-period", "--cpu-rt-runtime", "--cpuset-cpus", "--cpuset-mems",
+                     "--blkio-weight", "--blkio-weight-device", "--device-read-bps", "--device-write-bps",
+                     "--device-read-iops", "--device-write-iops", "--group-add", "--pull", "--log-opt",
+                     "--label-file", "--dns-search", "--attach", "--annotation", "--mac-address", "--domainname",
+                     "--cgroup-parent", "--cgroupns", "--isolation", "--userns", "--storage-opt"}
 DOCKER_BOOL_SHORT = set("itdPq")
-DOCKER_VALUE_SHORT = set("evpuhwlma")
+DOCKER_VALUE_SHORT = set("cevpuhwlma")
 
 
 class UsageError(Exception):
@@ -360,10 +368,11 @@ def strip_jsonc(text: str) -> str:
             in_str = True
             kept.append(c)
         elif c == ",":
+            prev = next((ch for ch in reversed(kept) if ch not in " \t\r\n"), "")
             j = i + 1
             while j < len(text) and text[j] in " \t\r\n":
                 j += 1
-            if j < len(text) and text[j] in "}]":
+            if prev not in ("", "{", "[", ",") and j < len(text) and text[j] in "}]":
                 i += 1
                 continue
             kept.append(c)
@@ -432,6 +441,10 @@ def discover(root: Path) -> list[Path]:
             entries = sorted(d.iterdir())
         except OSError as exc:
             raise UsageError(f"{d}: cannot scan directory ({exc})") from exc
+        try:
+            in_codex = d.resolve().name == ".codex"
+        except (OSError, RuntimeError):
+            in_codex = d.name == ".codex"
         subdirs: list[Path] = []
         for p in entries:
             if p.is_symlink():
@@ -439,7 +452,7 @@ def discover(root: Path) -> list[Path]:
             if p.is_dir():
                 if p.name not in SKIP_DIRS:
                     subdirs.append(p)
-            elif p.is_file() and (p.name in CONFIG_NAMES or (p.name == "config.toml" and d.name == ".codex")):
+            elif p.is_file() and (p.name in CONFIG_NAMES or (p.name == "config.toml" and in_codex)):
                 hits.append(p)
         stack.extend(reversed(subdirs))
     return hits
