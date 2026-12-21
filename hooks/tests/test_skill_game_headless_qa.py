@@ -1432,24 +1432,34 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             self.assertEqual(r_post.returncode, 2, r_post.stdout + r_post.stderr)
             self.assertIn("aliases", r_post.stderr)
 
-            # F25: on a case-insensitive volume, saving --log Out.log must not create a missing --result-file out.log.
-            ci_upper = self.tmp / "CaseOut.log"
-            ci_lower = self.tmp / "caseout.log"
-            real_write_log = mod.write_log_atomic
-
-            def ci_write_log(path: str, content: str) -> None:
-                real_write_log(path, content)
-                if Path(path) == ci_upper and not ci_lower.exists():
-                    os.link(ci_upper, ci_lower)
-
-            import io
-            out_buf, err_buf = io.StringIO(), io.StringIO()
-            with (mock.patch.object(mod, "write_log_atomic", side_effect=ci_write_log),
-                  contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf)):
-                rc_ci = mod.main(["run", "--timeout", "10", "--log", str(ci_upper), "--result-file", str(ci_lower), "--",
+        # F25: on a case-insensitive volume, saving --log Out.log must not create a missing --result-file out.log.
+        ci_upper = self.tmp / "CaseOut.log"
+        ci_lower = self.tmp / "caseout.log"
+        import io
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with (mock.patch.object(mod, "_dir_is_case_insensitive", return_value=True),
+              contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf)):
+            rc_ci = mod.main(["run", "--timeout", "10", "--log", str(ci_upper), "--result-file", str(ci_lower), "--",
+                              *self.ue("LogInit: done\n", 0)])
+        self.assertEqual(rc_ci, 2, out_buf.getvalue() + err_buf.getvalue())
+        self.assertIn("aliases", err_buf.getvalue())
+        self.assertFalse(ci_upper.exists(), "saving stdout must not create the aliased log file")
+        self.assertFalse(ci_lower.exists(), "saving stdout must not create a missing result file")
+        # Nested nonexistent parents with case-only differences must also be refused before writing.
+        ci_nested_a = self.tmp / "SubDir" / "CaseOut.log"
+        ci_nested_b = self.tmp / "subdir" / "caseout.log"
+        out_buf2, err_buf2 = io.StringIO(), io.StringIO()
+        with (mock.patch.object(mod, "_dir_is_case_insensitive", return_value=True),
+              contextlib.redirect_stdout(out_buf2), contextlib.redirect_stderr(err_buf2)):
+            rc_nested = mod.main(["run", "--timeout", "10", "--log", str(ci_nested_a), "--result-file", str(ci_nested_b), "--",
                                   *self.ue("LogInit: done\n", 0)])
-            self.assertEqual(rc_ci, 2, out_buf.getvalue() + err_buf.getvalue())
-            self.assertIn("aliases", err_buf.getvalue())
+        self.assertEqual(rc_nested, 2, out_buf2.getvalue() + err_buf2.getvalue())
+        self.assertIn("aliases", err_buf2.getvalue())
+        self.assertFalse(ci_nested_a.exists())
+        self.assertFalse(ci_nested_b.exists())
+        # Probing the real filesystem leaves no stray temp files.
+        mod.same_path(str(ci_upper), str(ci_lower))
+        self.assertEqual(list(self.tmp.glob(".unreal_gate_case_*")), [])
 
         # F22: new-inode log replacement whose prefix matches the old log must be scanned in full.
         if os.name == "posix":
@@ -1468,6 +1478,132 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--read-log", str(rep_log), "--",
                                 sys.executable, "-B", str(replacer), str(rep_log))
             self.assertEqual(code, 0, v)
+
+    def test_f23_f26_f27_f28_f29_regressions(self) -> None:
+        import argparse
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("unreal_gate_f26_test", self.GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # F23: quoted project paths with spaces, positional args named RunUAT, and relative tails must not match engine.
+        eng_root = Path(self.engine())
+        sib_root = self.tmp / "UE_copy"
+        sib_uat = sib_root / "Engine" / "Build" / "BatchFiles" / "RunUAT.sh"
+        spaced_eng = self.tmp / "Epic Games" / "UE 5.9"
+        self.assertFalse(mod.uses_engine(
+            f'{sib_uat} BuildCookRun -project="{eng_root / "Samples" / "RunUAT Demo" / "Game.uproject"}"', eng_root))
+        self.assertFalse(mod.uses_engine(
+            f'{sib_uat} BuildCookRun "{eng_root / "Samples" / "RunUAT Demo" / "Game.uproject"}"', eng_root))
+        self.assertFalse(mod.uses_engine(
+            f"{sib_uat} BuildCookRun {eng_root / 'Samples' / 'RunUAT'}", eng_root))
+        self.assertFalse(mod.uses_engine(
+            f"{sib_uat} BuildCookRun {eng_root / 'Samples' / 'RunUAT'}", eng_root,
+            argv=[str(sib_uat), "BuildCookRun", str(eng_root / "Samples" / "RunUAT")]))
+        self.assertFalse(mod.uses_engine(
+            f"{sib_uat} BuildCookRun {eng_root / 'Samples' / 'Game'} foo/RunUAT.sh", eng_root))
+        self.assertTrue(mod.uses_engine(
+            f'{spaced_eng / "Engine" / "Build" / "BatchFiles" / "RunUAT.bat"} BuildCookRun', spaced_eng))
+        self.assertTrue(mod.uses_engine(
+            f'dotnet "{spaced_eng / "Engine" / "Binaries" / "DotNET" / "UnrealBuildTool" / "UnrealBuildTool.dll"}" -Project=Game.uproject',
+            spaced_eng))
+
+        # F26: Windows busy check sets UTF-8 PowerShell output encoding, preserves accented paths, and fails strict decode errors.
+        accented_dir = self.tmp / "Café"
+        accented_dir.mkdir()
+        accented_proj = accented_dir / "Game.uproject"
+        accented_proj.write_text("{}", encoding="utf-8")
+        seen_cmds: list[list[str]] = []
+
+        def fake_ps_run(cmd, **kwargs):
+            seen_cmds.append(list(cmd))
+            self.assertFalse(kwargs.get("text", False))
+            self.assertIsNone(kwargs.get("encoding"))
+            line = f'4242 "C:\\UE\\UnrealEditor.exe" "{accented_proj}" -log\n'.encode("utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout=line, stderr=b"")
+
+        with (mock.patch.object(mod, "WINDOWS", True),
+              mock.patch.object(mod.subprocess, "run", side_effect=fake_ps_run)):
+            verdict = mod.cmd_busy(argparse.Namespace(project=str(accented_proj), engine=None, mine=[]))
+        self.assertFalse(verdict["ok"], verdict)
+        self.assertEqual([e["pid"] for e in verdict["editors"]], [4242], verdict)
+        self.assertTrue(seen_cmds and "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);" in seen_cmds[0][-1], seen_cmds)
+        self.assertLess(
+            seen_cmds[0][-1].index("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);"),
+            seen_cmds[0][-1].index("Get-CimInstance"),
+            seen_cmds,
+        )
+        with (mock.patch.object(mod, "WINDOWS", True),
+              mock.patch.object(mod.subprocess, "run",
+                                return_value=subprocess.CompletedProcess(["powershell"], 0, stdout=b"4242 UnrealEditor Caf\xe9\\Game.uproject\n", stderr=b""))):
+            with self.assertRaises(mod.BadInput):
+                mod.processes()
+
+        # F27: timestamped/prefixed Fatal error and ERROR lines fail behind exit 0, while allow-list still matches raw line.
+        for bad_line in (
+            "[2026.12.21-10.00.00:000][  0]Fatal error: [File:RHI.cpp] GPU hung\n",
+            "[2026.12.21-10.00.00:000][  0]ERROR: Packaging failed\n",
+            "[2026.12.21-10.00.00:000][  0]LogInit: Display: Fatal error: device lost\n",
+        ):
+            code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--",
+                                *self.ue(bad_line + "SCRATCH_JOB_OK\n", 0))
+            self.assertEqual(code, 1, (bad_line, v))
+            self.assertTrue(v["errors"], (bad_line, v))
+        code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK",
+                            "--allow-error", r"\[  0\]Fatal error", "--",
+                            *self.ue("[2026.12.21-10.00.00:000][  0]Fatal error: expected\nSCRATCH_JOB_OK\n", 0))
+        self.assertEqual(code, 0, v)
+        self.assertEqual(len(v["allowed"]), 1, v)
+
+        # F28: KeyboardInterrupt kills the isolated child tree, waits/drains bounded, closes job handle, and re-raises.
+        r_fd, w_fd = os.pipe()
+        waits: list[float | None] = []
+        kills: list[tuple[int, object]] = []
+        closed_jobs: list[object] = []
+
+        class InterruptProc:
+            pid = 9001
+            _handle = 666
+            stdout = os.fdopen(r_fd, "rb")
+
+            def wait(proc_self, timeout=None):
+                waits.append(timeout)
+                if len(waits) == 1:
+                    raise KeyboardInterrupt()
+                return -9
+
+        def fake_kill_ki(proc, job=None):
+            kills.append((proc.pid, job))
+            with contextlib.suppress(OSError):
+                os.close(w_fd)
+
+        try:
+            with (mock.patch.object(mod, "WINDOWS", True),
+                  mock.patch.object(mod, "DRAIN_TIMEOUT", 0.5),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=InterruptProc()),
+                  mock.patch.object(mod, "_win_attach_job", return_value=8888),
+                  mock.patch.object(mod, "_win_resume"),
+                  mock.patch.object(mod, "_win_close_job", side_effect=closed_jobs.append),
+                  mock.patch.object(mod, "_kill_tree", side_effect=fake_kill_ki)):
+                with self.assertRaises(KeyboardInterrupt):
+                    mod.run_bounded(["UnrealEditor"], 5.0)
+            self.assertEqual(kills, [(9001, 8888)])
+            self.assertEqual(waits, [5.0, 0.5])
+            self.assertEqual(closed_jobs, [8888])
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(w_fd)
+
+        # F29: negative AutomationTool ExitCode records fail behind an exit-0 wrapper.
+        for neg_log, expected in (
+            ("SCRATCH_JOB_OK\nAutomationTool exiting with ExitCode=-1 (Error_Unknown)\n", "ExitCode=-1"),
+            ("SCRATCH_JOB_OK\nAutomationTool exiting with ExitCode=-1073741819\nAutomationTool exiting with ExitCode=0 (Success)\n",
+             "ExitCode=-1073741819"),
+        ):
+            code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--", *self.ue(neg_log, 0))
+            self.assertEqual(code, 1, (neg_log, v))
+            self.assertTrue(any(expected in f for f in v["fails"]), (expected, v))
 
     def test_malformed_allow_error_pattern_is_bad_input(self) -> None:
         for pattern in ("[", "a{999999999999999999}", "", "   "):

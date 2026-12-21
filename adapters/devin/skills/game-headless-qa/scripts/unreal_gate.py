@@ -39,7 +39,7 @@ WINDOWS = os.name == "nt"
 TEST_FAILED = re.compile(r"Result=\{(?:Fail|Failed|Error)\}", re.I)
 TEST_COMPLETED_PATH = re.compile(r"Test Completed\.\s*Result=\{([^}]*)\}.*?Path=\{([^}]+)\}", re.I)
 EXECUTED_TEST_RESULTS = {"success", "passed", "pass", "fail", "failed", "error", "warning", "warnings"}
-UAT_EXIT = re.compile(r"AutomationTool exiting with ExitCode=(\d+)", re.I)
+UAT_EXIT = re.compile(r"AutomationTool exiting with ExitCode=(-?\d+)", re.I)
 MATERIAL_FAIL = re.compile(r"Failed to compile Material", re.I)
 PYTHON_ERROR = re.compile(r"\bLogPython:\s+Error:", re.I)
 CONFLICT = re.compile(r"ConflictingInstance|conflicting instance of UnrealBuildTool", re.I)
@@ -127,10 +127,12 @@ def processes() -> list[tuple[int, str, list[str] | None, str | None]]:
         cmd = ["ps", "-axww", "-o", "pid=,args="]
     else:
         cmd = ["powershell", "-NoProfile", "-Command",
+               "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
                "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True).stdout
-    except (OSError, subprocess.SubprocessError) as exc:
+        raw = subprocess.run(cmd, capture_output=True, timeout=30, check=True).stdout
+        out = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
         raise BadInput(f"cannot list processes with {cmd[0]}: {exc}") from None
     rows: list[tuple[int, str, list[str] | None, str | None]] = []
     for line in out.splitlines():
@@ -253,16 +255,31 @@ _BUILD_TOOL_NAME = re.compile(
     r"^(?:UnrealBuildTool|AutomationTool|RunUAT)(?:\.(?:exe|dll|sh|bat|cmd))?$",
     re.I,
 )
-_BUILD_TOOL_TAIL = re.compile(
-    r'^[\\/](?:[^"\'=\r\n]*?[\\/])?(?:UnrealBuildTool|AutomationTool|RunUAT)(?:\.(?:exe|dll|sh|bat|cmd))?(?=$|[\s"\'])',
+_BUILD_TOOL_TAIL_EXACT = re.compile(
+    r'^[\\/](?:[^"\'=\r\n]*?[\\/])?(?:UnrealBuildTool|AutomationTool|RunUAT)(?:\.(?:exe|dll|sh|bat|cmd))?$',
     re.I,
 )
 
 
+def _has_build_tool_token(prefix: str) -> bool:
+    for raw in _split_cmdline_tokens(prefix):
+        tok = raw.strip("\"'")
+        if not tok or tok.startswith("-"):
+            continue
+        base = tok.replace("\\", "/").rsplit("/", 1)[-1]
+        if _BUILD_TOOL_NAME.fullmatch(base):
+            return True
+    return False
+
+
 def _preceded_by_flag(args: str, idx: int) -> bool:
-    prefix = args[:idx].rstrip()
+    prefix = args[:idx]
     if prefix and prefix[-1] in '"\'':
-        prefix = prefix[:-1].rstrip()
+        before_q = prefix[:-1]
+        if before_q.endswith("="):
+            return True
+        prefix = before_q
+    prefix = prefix.rstrip()
     if not prefix:
         return False
     prev = prefix.rsplit(None, 1)[-1]
@@ -270,7 +287,7 @@ def _preceded_by_flag(args: str, idx: int) -> bool:
 
 
 def _contains_engine_tool(args: str, root_str: str) -> bool:
-    """True when root_str appears as the directory prefix of a build executable/script/DLL path."""
+    """True when root_str appears as the directory prefix of the invoked build tool path."""
     if not root_str:
         return False
     hay = os.path.normcase(args)
@@ -282,19 +299,25 @@ def _contains_engine_tool(args: str, root_str: str) -> bool:
         idx = hay.find(needle, start)
         if idx < 0:
             return False
+        quoted = idx > 0 and hay[idx - 1] in '"\''
         before_ok = (idx == 0 or hay[idx - 1] in ' \t"\'') and not _preceded_by_flag(args, idx)
         end = idx + len(needle)
-        if before_ok and end < len(hay) and hay[end] in "\\/":
+        if before_ok and end < len(hay) and hay[end] in "\\/" and not _has_build_tool_token(args[:idx]):
             tail = args[end:]
-            seg_end = re.search(r'["\']|\s-(?=[A-Za-z])|\s+(?:[\\/]|[A-Za-z]:[\\/])|\s+\S*\.uproject\b', tail)
-            seg = tail[:seg_end.start()] if seg_end else tail
-            if _BUILD_TOOL_TAIL.match(seg):
+            if quoted:
+                q = args[idx - 1]
+                q_end = tail.find(q)
+                seg = tail[:q_end] if q_end >= 0 else tail
+            else:
+                m = re.match(r'^[^\s"\']+', tail)
+                seg = m.group(0) if m else ""
+            if seg and _BUILD_TOOL_TAIL_EXACT.fullmatch(seg):
                 return True
         start = idx + 1
 
 
 def uses_engine(args: str, engine: Path, argv: list[str] | None = None, cwd: str | None = None) -> bool:
-    """True when a build-tool executable/script/DLL runs from this engine root (never inferred from project/output args)."""
+    """True when the invoked build-tool executable/script/DLL runs from this engine root."""
     raw_eng = str(engine)
     real_eng = os.path.realpath(engine)
     if argv is None:
@@ -322,18 +345,14 @@ def uses_engine(args: str, engine: Path, argv: list[str] | None = None, cwd: str
             if WIN_DRIVE_ABS.match(tok) and not WINDOWS:
                 t_norm = tok.replace("\\", "/").lower()
                 e_norm = raw_eng.replace("\\", "/").rstrip("/").lower()
-                if t_norm == e_norm or t_norm.startswith(e_norm + "/"):
-                    return True
-            elif _path_is_within(tok, real_eng):
-                return True
-        elif cwd is not None:
+                return t_norm == e_norm or t_norm.startswith(e_norm + "/")
+            return _path_is_within(tok, real_eng)
+        if cwd is not None:
             joined = os.path.join(cwd, tok)
             if _path_is_within(joined, real_eng):
                 return True
-            if not os.path.exists(joined):
-                return True
-        else:
-            return True
+            return not os.path.exists(joined)
+        return True
     return False
 
 
@@ -487,9 +506,51 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
         else:
             pump.join(DRAIN_TIMEOUT)
             complete = eof[0] and not pump.is_alive()
+    except KeyboardInterrupt:
+        _kill_tree(proc, job)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=DRAIN_TIMEOUT)
+        pump.join(DRAIN_TIMEOUT)
+        raise
     finally:
         _win_close_job(job)
     return code, b"".join(list(chunks)).decode("utf-8", errors="replace"), complete
+
+
+def _dir_is_case_insensitive(directory: Path) -> bool:
+    """Return True when directory resides on a case-insensitive filesystem."""
+    if WINDOWS:
+        return True
+    if not directory.is_dir():
+        return False
+    fd: int | None = None
+    probe: str | None = None
+    try:
+        fd, probe = tempfile.mkstemp(prefix=".unreal_gate_case_Aa", dir=str(directory))
+        os.close(fd)
+        fd = None
+        probe_path = Path(probe)
+        swapped = probe_path.with_name(probe_path.name.swapcase())
+        return swapped.exists() and os.path.samefile(probe_path, swapped)
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        if probe is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(probe)
+
+
+def _resolve_parts(path: Path) -> tuple[Path, tuple[str, ...]]:
+    """Split path into (nearest existing resolved ancestor, non-existing trailing parts)."""
+    cur = path.resolve()
+    tail: list[str] = []
+    while not cur.exists() and cur.parent != cur:
+        tail.append(cur.name)
+        cur = cur.parent
+    return cur.resolve(), tuple(reversed(tail))
 
 
 def same_path(one: str, other: str) -> bool:
@@ -500,6 +561,14 @@ def same_path(one: str, other: str) -> bool:
     with contextlib.suppress(OSError):
         if first.exists() and second.exists() and os.path.samefile(first, second):
             return True
+    with contextlib.suppress(OSError):
+        a_base, a_tail = _resolve_parts(first)
+        b_base, b_tail = _resolve_parts(second)
+        same_base = (a_base == b_base) or (a_base.exists() and b_base.exists() and os.path.samefile(a_base, b_base))
+        if same_base and a_tail and len(a_tail) == len(b_tail):
+            if [p.casefold() for p in a_tail] == [p.casefold() for p in b_tail]:
+                if _dir_is_case_insensitive(a_base):
+                    return True
     return False
 
 
@@ -599,12 +668,16 @@ def cmd_run(a) -> dict:
         for label, evidence in (("--read-log", a.read_log), ("--result-file", a.result_file)):
             if evidence and same_path(a.log, evidence):
                 raise BadInput(f"--log {a.log} aliases {label} {evidence}: the captured stdout would overwrite the evidence; write the log elsewhere")
+        log_existed = Path(a.log).exists()
         try:
             write_log_atomic(a.log, out)
         except OSError as exc:
             raise BadInput(f"cannot write --log {a.log}: {exc}") from None
         for label, evidence in (("--read-log", a.read_log), ("--result-file", a.result_file)):
             if evidence and same_path(a.log, evidence):
+                if not log_existed:
+                    with contextlib.suppress(OSError):
+                        Path(a.log).unlink()
                 raise BadInput(f"--log {a.log} aliases {label} {evidence}: the captured stdout would overwrite the evidence; write the log elsewhere")
     fails = []
     if log_path is not None:
@@ -642,7 +715,7 @@ def cmd_run(a) -> dict:
             elif key not in seen_materials:
                 seen_materials.add(key)
                 materials.append(key[:300])
-        elif LOG_ERROR.search(ln):
+        elif LOG_ERROR.search(key):
             if is_allowed:
                 if key not in seen_allowed:
                     seen_allowed.add(key)
