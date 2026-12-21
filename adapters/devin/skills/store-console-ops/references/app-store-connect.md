@@ -8,6 +8,11 @@ Released binaries send one usage event per command to the maintainer's collector
 
 ```sh
 ASC_TELEMETRY_DISABLED=1 asc telemetry status
+```
+
+Confirm that it reports telemetry off, then make the call in a second step:
+
+```sh
 ASC_TELEMETRY_DISABLED=1 asc builds list --app "${APP_ID:?Set APP_ID to the numeric app ID}" --output table
 ```
 

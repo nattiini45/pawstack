@@ -44,9 +44,17 @@ class TestStoreConsoleReferences(unittest.TestCase):
         self.assertIn("by hand", text)
         self.assertNotRegex(text, r"\+login\s+\S+\s+\S+\s+\+", "a password on the steamcmd command line leaks the login")
         self.assertNotRegex(text, r'"setlive"\s+"default"', "the default branch goes live by the owner's hand")
-        self.assertIn("without a Publish click", text, "a beta setlive is live at once, not queued for Publish")
-        self.assertIn("stages nothing", text)
-        self.assertIn("build id back", text)
+        login = next(l for l in text.splitlines() if "+login" in l)
+        self.assertIn('"${BUILDER_ACCOUNT:?}"', login, "a bare <placeholder> is shell redirection")
+        self.assertIn('"${APP_SCRIPT:?}"', login)
+        self.assertNotIn("<", login.split("`")[1])
+
+    def test_beta_setlive_bullet_states_the_activation_rule(self) -> None:
+        text = self.read("references/steam.md")
+        bullet = next(l for l in text.splitlines() if l.startswith("- A beta `setlive`"))
+        for fact in ("at once", "without a Publish click", "limits its audience but stages nothing",
+                     "go first", "build id back"):
+            self.assertIn(fact, bullet, fact)
 
     def test_ai_disclosure_draft_comes_from_asset_provenance_records(self) -> None:
         text = self.read("references/steam.md")
@@ -68,6 +76,11 @@ class TestStoreConsoleReferences(unittest.TestCase):
             self.assertTrue(c.startswith("ASC_TELEMETRY_DISABLED=1 asc "), c)
             self.assertNotIn("<", c, f"bare <placeholder> is shell redirection: {c}")
         self.assertIn('--app "${APP_ID:?', text)
+        blocks = [b.splitlines()[1:] for b in text.split("```")[1::2] if b.startswith("sh")]
+        self.assertGreaterEqual(len(blocks), 2, "status and the first API call go in separate blocks")
+        self.assertIn("telemetry status", blocks[0][0], "the status check comes first")
+        self.assertTrue(all("builds list" not in line for line in blocks[0]), "no API call before the status is read")
+        self.assertIn("reports telemetry off", text)
         for banned in ("curl ", "| bash", "@latest", "brew install"):
             self.assertNotIn(banned, text, banned)
         for fact in (".p8", "keychain", "secret-handling", "pinned release"):

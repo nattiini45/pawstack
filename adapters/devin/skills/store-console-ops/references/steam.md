@@ -5,11 +5,11 @@ Prepare everything; the owner publishes. An agent never sets the default branch 
 
 ## Builder account and login
 - Uploads run as a separate Steam account with only Edit App Metadata and Publish App Changes to Steam, never the owner's admin account.
-- The owner logs steamcmd in once, by hand, typing the password and Steam Guard code (`browser-handoff`). Later runs reuse that session: `steamcmd +login <builder-account> +run_app_build <app-script> +quit`. No password in scripts, env, chat or logs.
+- The owner logs steamcmd in once, by hand, typing the password and Steam Guard code (`browser-handoff`). Later runs reuse that session: `steamcmd +login "${BUILDER_ACCOUNT:?}" +run_app_build "${APP_SCRIPT:?}" +quit`. No password in scripts, env, chat or logs.
 - The session lives in steamcmd's `config/config.vdf` and `ssfn*` files: never commit them. CI restores `config.vdf` from an encrypted secret or runs where steamcmd is already logged in. A repeated login prompt goes to the owner.
 
 ## Upload
-1. One app build script (`app_build_<appid>.vdf`) plus one depot script per depot, each mapping one OS's build folder; no `steam_appid.txt` in a shipped folder.
+1. One app build script (`app_build_<appid>.vdf`) plus one depot script per depot, one per OS build folder; no `steam_appid.txt` in a shipped folder.
 2. Dry run first: `"Preview" "1"` in the app build script reports what would upload and uploads nothing. Read it, then drop the line.
 3. CI uploads only to a beta branch, password-protected while testing; `setlive` in a script may name that beta branch and nothing else, and only after the owner's go (see below).
 4. The default branch (what every player gets) is set live by hand in Steamworks (SteamPipe, Builds), by the owner, after their go; read the branch list back.
