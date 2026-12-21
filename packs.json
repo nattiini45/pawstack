@@ -75,7 +75,8 @@
         "windows-host",
         "paid-spend",
         "heavy-run",
-        "browser-handoff"
+        "browser-handoff",
+        "incident-live"
       ]
     },
     "meta-and-specialized": {
