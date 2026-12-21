@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -3916,7 +3918,8 @@ class TestZStackNotice(unittest.TestCase):
             pixel = {"pixel-character-craft", "pixel-scene-craft", "pixel-water-and-25d-layers"}
             audio = set(TestAudioDevSkills.ADAPTED)
             media = {"media-qa"}
-            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel | audio | media) & shipped}, host)
+            blender = {"blender-baku"}
+            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel | audio | media | blender) & shipped}, host)
             core = paw_build.build_host_bundle(self.ROOT, host, "core")
             self.assertFalse([k for k in core if k.endswith("NOTICE.md")], f"{host}: core bundle carries a z-stack notice")
             if "hark-skills.json" in bundle:
@@ -4659,6 +4662,1110 @@ class TestGameSkillHelpers(unittest.TestCase):
             (root / "skills" / "game-terms" / "references" / "leak.md").symlink_to(secret)
             with self.assertRaisesRegex(ValueError, "symlinks are not shipped"):
                 paw_build.build_host_bundle(root, "claude-code", "game-and-media")
+
+
+class TestBlenderAssetChecks(unittest.TestCase):
+    """blender-baku's headless asset and export checks: pure logic runs without Blender, planted faults fail, the launcher maps exit codes."""
+
+    ROOT = _HOOKS_ROOT.parent
+    SKILL = _HOOKS_ROOT.parent / "skills" / "blender-baku"
+    ADAPTED = ("check_core.py", "mesh_check.py", "roundtrip_check.py", "run_check.py")
+    SOURCES = {"blender-skills": "Copyright (c) 2026 EL4CTEO", "blender-agent-studio": "Copyright (c) 2026 Bars"}
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def core(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("blender_check_core_under_test", self.SKILL / "scripts" / "check_core.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    # fixtures: plain dicts shaped like the bpy side's extraction ----------------
+    CUBE_V = [(x, y, z) for z in (0.0, 1.0) for y in (0.0, 1.0) for x in (0.0, 1.0)]
+    CUBE_F = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (1, 3, 7, 5), (3, 2, 6, 7), (2, 0, 4, 6)]
+
+    def cube(self, name="Box", offset=(0.0, 0.0, 0.0), size=1.0, uv=True, skinned=False):
+        verts = [[offset[i] + size * v[i] for i in range(3)] for v in self.CUBE_V]
+        faces = [list(f) for f in self.CUBE_F]
+        uvs = None
+        if uv:
+            uvs = []
+            for k in range(6):
+                u0, v0 = 0.05 + 0.3 * (k % 3), 0.05 + 0.45 * (k // 3)
+                uvs.append([[u0, v0], [u0 + 0.25, v0], [u0 + 0.25, v0 + 0.4], [u0, v0 + 0.4]])
+        ob = {"name": name, "verts": verts, "faces": faces, "uvs": uvs, "scale": [1.0, 1.0, 1.0], "skinned": skinned}
+        if skinned:
+            ob["weights"] = [[1.0] for _ in verts]
+        return ob
+
+    def merged(self, name, *parts):
+        verts, faces, uvs = [], [], []
+        for p in parts:
+            base = len(verts)
+            verts += p["verts"]
+            faces += [[base + i for i in f] for f in p["faces"]]
+            uvs += p["uvs"]
+        return {"name": name, "verts": verts, "faces": faces, "uvs": uvs, "scale": [1.0, 1.0, 1.0], "skinned": False}
+
+    def mesh_report(self, objects, **opts):
+        core = self.core()
+        return core.mesh_report(objects, core.mesh_options(**opts))
+
+    @staticmethod
+    def by_id(report) -> dict:
+        return {c["id"]: c for c in report["checks"]}
+
+    # packaging -----------------------------------------------------------------
+    def test_adapted_scripts_name_their_source_and_the_notice_carries_the_licence(self) -> None:
+        text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        section = text[text.index("## 11. Blender asset-check sources (MIT)"):]
+        notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8")
+        for repo, holder in self.SOURCES.items():
+            sub = section[section.index(f"### {repo} licence (MIT)\n"):]
+            start = sub.index("```\n") + 4
+            licence = sub[start:sub.index("```", start)]
+            self.assertIn(holder, licence, repo)
+            self.assertIn("Permission is hereby granted", licence, repo)
+            self.assertIn(licence, notice, repo)
+        el4 = next(row for row in section.splitlines() if row.startswith("| `github.com/EL4CTEO/blender-skills`"))
+        qa, export = el4.split("From `skills/blender-export-pipelines/scripts/check_export.py`:")
+        for credit in ("non-manifold and open-boundary edges", "zero-area faces", "faces on empty or missing material slots"):
+            self.assertIn(credit, qa)
+        for credit in ("meshes with no faces", "a missing active UV map", "non-finite UVs"):
+            self.assertIn(credit, export.split("From `")[0])
+        self.assertRegex(notice, r"github\.com/EL4CTEO/blender-skills at commit 164b01d081a3a45920402b527c0dddb4b02a3b14")
+        self.assertRegex(notice, r"github\.com/ifBars/blender-agent-studio at commit 3f4fc0a26825806beee455b7831ca56b3b70f045")
+        named = set()
+        for name in self.ADAPTED:
+            head = (self.SKILL / "scripts" / name).read_text(encoding="utf-8").splitlines()[:3]
+            line = next((h for h in head if "Adapted from " in h), "")
+            self.assertIn("NOTICE.md in this skill's folder", line, name)
+            found = set(__import__("re").findall(r"([a-z-]+) \(MIT\)", line))
+            self.assertTrue(found and found <= set(self.SOURCES), f"{name}: {line}")
+            named |= found
+        self.assertEqual(named, set(self.SOURCES), "every credited source is used by some file")
+        own = (self.SKILL / "scripts" / "make_test_asset.py").read_text(encoding="utf-8")
+        self.assertNotIn("Adapted from", own)
+        shipped = sorted(p.relative_to(self.SKILL).as_posix() for p in self.SKILL.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+        for rel in shipped:
+            self.assertTrue(rel in ("SKILL.md", "NOTICE.md") or rel.startswith(("scripts/", "references/")) and rel.endswith((".py", ".md")), rel)
+
+    def test_host_side_scripts_are_stdlib_only_and_never_open_the_network(self) -> None:
+        import ast
+
+        banned = {"socket", "urllib", "http", "ftplib", "requests", "ssl", "smtplib", "xmlrpc", "asyncio", "bpy", "numpy"}
+        for name in ("check_core.py", "run_check.py"):
+            tree = ast.parse((self.SKILL / "scripts" / name).read_text(encoding="utf-8"))
+            roots = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    roots |= {a.name.split(".")[0] for a in node.names}
+                elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                    roots.add(node.module.split(".")[0])
+            self.assertFalse(roots & banned, f"{name}: {sorted(roots & banned)}")
+            stdlib = getattr(sys, "stdlib_module_names", None)
+            if stdlib:
+                self.assertTrue(roots <= set(stdlib) | {"check_core"}, f"{name}: {sorted(roots - set(stdlib))}")
+
+    def test_skill_points_to_the_checks_and_stays_in_budget(self) -> None:
+        text = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
+        body = text.split("---", 2)[2]
+        self.assertLessEqual(len(body.encode("utf-8")), 8192)
+        for ref in ("scripts/run_check.py", "references/asset-checks.md", "scripts/make_test_asset.py"):
+            self.assertIn(ref, text)
+        ref = (self.SKILL / "references" / "asset-checks.md").read_text(encoding="utf-8")
+        for word in ("exit", "0", "1", "2", "--watertight", "schema", "--frames", "--tol"):
+            self.assertIn(word, ref)
+
+    # report contract -------------------------------------------------------------
+    def test_report_contract_maps_pass_fail_and_error_to_exit_codes(self) -> None:
+        core = self.core()
+        ok = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 2, severity="warning")])
+        self.assertEqual((ok["schema"], ok["ok"], ok["pass"], ok["failed"], ok["warnings"]), (core.SCHEMA, True, True, [], ["zero_length_edges"]))
+        self.assertEqual(core.exit_code(ok), 0)
+        bad = core.build_report("mesh", [core.item("uv_missing", 1, detail="one bad face")])
+        self.assertEqual((bad["pass"], bad["failed"], bad["exit_code"]), (False, ["uv_missing"], 1))
+        self.assertEqual(core.exit_code(bad), 1)
+        err = core.error_report("roundtrip", "no such file")
+        self.assertEqual((err["ok"], err["pass"], err["exit_code"], err["error"]), (False, False, 2, "no such file"))
+        self.assertEqual(core.exit_code(err), 2)
+        for garbage in (None, [], {}, {"schema": "other/1", "ok": True, "pass": True}, {**ok, "pass": True, "failed": ["uv_missing"]}):
+            self.assertEqual(core.exit_code(garbage), 2, garbage)
+        skipped = core.build_report("mesh", [core.skipped("z_fighting", "over --max-tris")])
+        self.assertEqual((skipped["pass"], skipped["exit_code"]), (False, 1))
+        json.dumps(bad, allow_nan=False)
+
+    def test_argument_errors_are_usage_errors(self) -> None:
+        core = self.core()
+        args = core.parse_mesh_args(["--blend", "a.blend", "--objects", "Body", "Hat"])
+        self.assertEqual((args.blend, args.objects), ("a.blend", ["Body", "Hat"]))
+        for argv in ([], ["--blend", "a.blend", "--eps", "-1"], ["--blend", "a.blend", "--max-uv-overlap", "nan"], ["--blend", "a.blend", "--bogus"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.parse_mesh_args(argv)
+        args = core.parse_roundtrip_args(["--blend", "a.blend", "--file", "out/Hero.FBX"])
+        self.assertEqual(args.format, "fbx")
+        for argv in (["--blend", "a.blend", "--format", "obj"], ["--blend", "a.blend", "--file", "x.obj"],
+                     ["--blend", "a.blend", "--tol", "-0.1"], ["--blend", "a.blend", "--frames", "5-1"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.parse_roundtrip_args(argv)
+
+    def test_frame_specs_include_the_last_frame_and_reject_nonsense(self) -> None:
+        core = self.core()
+        self.assertEqual(core.parse_frames("1-24:4"), [1, 5, 9, 13, 17, 21, 24])
+        self.assertEqual(core.parse_frames("1,12,24"), [1, 12, 24])
+        self.assertEqual(core.parse_frames("3"), [3])
+        self.assertEqual(core.parse_frames("1-3"), [1, 2, 3])
+        for bad in ("", "5-1", "1-4:0", "x", "1,,2", "1-4:-1"):
+            with self.assertRaises(ValueError, msg=bad):
+                core.parse_frames(bad)
+
+    # mesh faults -------------------------------------------------------------------
+    def test_clean_skinned_cube_passes_with_stats(self) -> None:
+        report = self.mesh_report([self.cube(skinned=True)])
+        self.assertTrue(report["pass"], report["failed"])
+        self.assertEqual(report["exit_code"], 0)
+        self.assertEqual(report["stats"]["objects"]["Box"]["tris"], 12)
+        self.assertEqual(report["stats"]["objects"]["Box"]["islands"], 1)
+        self.assertEqual(report["stats"]["totals"]["verts"], 8)
+        checks = self.by_id(report)
+        for cid in ("normals_inside_out", "normals_inconsistent", "non_manifold_edges", "loose_geometry", "zero_area_faces",
+                    "uv_missing", "uv_zero_area", "uv_overlap", "unweighted_verts", "floating_parts", "z_fighting"):
+            self.assertTrue(checks[cid]["pass"], cid)
+
+    def test_flipped_normals_are_caught(self) -> None:
+        one = self.cube()
+        one["faces"][1] = list(reversed(one["faces"][1]))
+        report = self.mesh_report([one])
+        self.assertEqual(report["exit_code"], 1)
+        self.assertIn("normals_inconsistent", report["failed"])
+        self.assertEqual(self.by_id(report)["normals_inconsistent"]["count"], 4)
+        inside_out = self.cube()
+        inside_out["faces"] = [list(reversed(f)) for f in inside_out["faces"]]
+        report = self.mesh_report([inside_out])
+        self.assertEqual(report["failed"], ["normals_inside_out"])
+
+    def test_missing_collapsed_and_overlapping_uvs_are_caught(self) -> None:
+        report = self.mesh_report([self.cube(uv=False)])
+        self.assertEqual(report["failed"], ["uv_missing"])
+        collapsed = self.cube()
+        collapsed["uvs"][2] = [[0.5, 0.5]] * 4
+        self.assertIn("uv_zero_area", self.mesh_report([collapsed])["failed"])
+        stacked = self.cube()
+        stacked["uvs"] = [stacked["uvs"][0]] * 6
+        report = self.mesh_report([stacked])
+        self.assertIn("uv_overlap", report["failed"])
+        self.assertTrue(self.mesh_report([stacked], max_uv_overlap=100.0)["pass"])
+
+    def test_unweighted_vertex_fails_only_on_skinned_meshes(self) -> None:
+        skinned = self.cube(skinned=True)
+        skinned["weights"][3] = []
+        report = self.mesh_report([skinned])
+        self.assertEqual(report["failed"], ["unweighted_verts"])
+        self.assertEqual(self.by_id(report)["unweighted_verts"]["count"], 1)
+        crowded = self.cube(skinned=True)
+        crowded["weights"][0] = [0.2] * 5
+        report = self.mesh_report([crowded])
+        self.assertTrue(report["pass"])
+        self.assertIn("weight_influences", report["warnings"])
+        self.assertEqual(self.by_id(self.mesh_report([self.cube()]))["unweighted_verts"]["detail"], "no skinned meshes")
+
+    def test_floating_part_fails_touching_part_passes_enclosed_part_warns(self) -> None:
+        body = self.cube("Body", size=1.0)
+        far = self.cube("Bolt", offset=(3.0, 0.0, 0.0), size=0.2)
+        report = self.mesh_report([body, far])
+        self.assertEqual(report["failed"], ["floating_parts"])
+        self.assertIn("Bolt", json.dumps(self.by_id(report)["floating_parts"]["where"]))
+        stuck = self.cube("Bolt", offset=(0.9, 0.4, 0.4), size=0.2)
+        self.assertTrue(self.mesh_report([body, stuck])["pass"])
+        island = self.merged("Body", body, self.cube(offset=(0.0, 0.0, 2.5), size=0.3))
+        self.assertEqual(self.mesh_report([island], max_uv_overlap=100.0)["failed"], ["floating_parts"])
+        inside = self.cube("Eye", offset=(0.4, 0.4, 0.4), size=0.2)
+        report = self.mesh_report([body, inside])
+        self.assertTrue(report["pass"], report["failed"])
+        self.assertIn("enclosed_parts", report["warnings"])
+
+    def test_z_fighting_zero_area_loose_and_scale_faults_are_caught(self) -> None:
+        lid = {"name": "Lid", "verts": [[0.1, 0.1, 1.0001], [0.9, 0.1, 1.0001], [0.9, 0.9, 1.0001], [0.1, 0.9, 1.0001]],
+               "faces": [[0, 1, 2, 3]], "uvs": [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        report = self.mesh_report([self.cube("Body"), lid])
+        self.assertIn("z_fighting", report["failed"])
+        self.assertIn("Body<->Lid", json.dumps(self.by_id(report)["z_fighting"]["where"]))
+        self.assertTrue(self.by_id(self.mesh_report([self.cube("Body"), lid], eps=0.00001))["z_fighting"]["pass"])
+        sliver = self.cube()
+        sliver["verts"] += [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        sliver["faces"].append([8, 9, 10])
+        sliver["uvs"].append([[0.95, 0.95], [0.99, 0.95], [0.97, 0.99]])
+        self.assertIn("zero_area_faces", self.mesh_report([sliver])["failed"])
+        loose = self.cube()
+        loose["verts"].append([5.0, 5.0, 5.0])
+        self.assertEqual(self.mesh_report([loose])["failed"], ["loose_geometry"])
+        mirrored = self.cube()
+        mirrored["scale"] = [-1.0, 1.0, 1.0]
+        self.assertEqual(self.mesh_report([mirrored])["failed"], ["negative_scale"])
+        big = self.cube()
+        report = self.mesh_report([big], max_tris=4)
+        self.assertEqual(sorted(report["failed"]), ["floating_parts", "z_fighting"])
+        self.assertTrue(self.by_id(report)["z_fighting"]["skipped"])
+        self.assertIn("open_boundary", self.mesh_report([lid])["warnings"])
+        self.assertIn("open_boundary", self.mesh_report([lid], watertight=True)["failed"])
+
+    def test_non_finite_geometry_and_transforms_are_hard_gates(self) -> None:
+        bad = self.cube()
+        bad["verts"][2] = [float("nan"), 0.0, 0.0]
+        report = self.mesh_report([bad, self.cube("Other", offset=(0.5, 0.5, 0.5))])
+        self.assertEqual(report["failed"], ["finite_geometry"])
+        self.assertIn("Box", json.dumps(self.by_id(report)["finite_geometry"]["where"]))
+        json.dumps(report, allow_nan=False)
+        moved = self.cube()
+        moved["transform"] = [0.0, float("inf"), 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+        self.assertEqual(self.mesh_report([moved])["failed"], ["finite_geometry"])
+
+    def test_zero_length_edges_and_empty_material_slots_warn(self) -> None:
+        nicked = self.cube()
+        nicked["verts"] += [[0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [1.5, 0.5, 0.5], [1.5, 0.5, 1.5]]
+        nicked["faces"].append([8, 9, 10, 11])
+        nicked["uvs"].append([[0.95, 0.95], [0.95, 0.95], [0.99, 0.95], [0.99, 0.99]])
+        report = self.mesh_report([nicked])
+        self.assertTrue(report["pass"], report["failed"])
+        self.assertIn("zero_length_edges", report["warnings"])
+        grey = self.cube()
+        grey["face_materials"], grey["slots"] = [0, 0, 0, 1, 1, 2], [True, False]
+        report = self.mesh_report([grey])
+        self.assertTrue(report["pass"])
+        self.assertIn("material_slots", report["warnings"])
+        self.assertEqual(self.by_id(report)["material_slots"]["count"], 3)
+        self.assertNotIn("material_slots", self.mesh_report([self.cube()])["warnings"])
+
+    def test_animated_source_that_never_deforms_warns(self) -> None:
+        core = self.core()
+        still = {"Body": {1: [[0.0, 0.0, 0.0]], 12: [[0.0, 0.0, 0.0]]}}
+        moving = {"Body": {1: [[0.0, 0.0, 0.0]], 12: [[0.0, 0.0, 0.2]]}}
+        self.assertFalse(core.motion_item(still, has_actions=True)["pass"])
+        self.assertEqual(core.motion_item(still, has_actions=True)["severity"], "warning")
+        self.assertTrue(core.motion_item(moving, has_actions=True)["pass"])
+        self.assertTrue(core.motion_item(still, has_actions=False)["pass"])
+
+    # round trip --------------------------------------------------------------------
+    def test_positions_follow_split_and_reordered_vertices_and_catch_an_offset_vertex(self) -> None:
+        core = self.core()
+        rest = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]]
+        bent = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.5], [0.0, 1.0, 0.0], [1.0, 1.0, 1.5]]
+        source = {1: rest, 12: bent}
+        order = [3, 1, 1, 0, 2, 2]
+        target = {f: [list(pts[i]) for i in order] for f, pts in source.items()}
+        res = core.compare_positions(source, target, 1e-4)
+        self.assertTrue(res["pass"], res)
+        self.assertEqual((res["frames"], res["unmatched_source_verts"]), (2, 0))
+        self.assertLess(res["max_error"], 1e-9)
+        shifted = {f: [list(p) for p in pts] for f, pts in target.items()}
+        shifted[12][1][0] += 0.05
+        res = core.compare_positions(source, shifted, 1e-4)
+        self.assertFalse(res["pass"])
+        self.assertEqual(res["worst_frame"], 12)
+        self.assertAlmostEqual(res["max_error"], 0.05, places=6)
+        self.assertEqual([f["frame"] for f in res["failed_frames"]], [12])
+        lost = {f: [list(pts[i]) for i in (0, 1, 2)] for f, pts in source.items()}
+        res = core.compare_positions(source, lost, 1e-4)
+        self.assertFalse(res["pass"])
+        self.assertEqual(res["unmatched_source_verts"], 1)
+        missing_frame = {1: target[1]}
+        self.assertFalse(core.compare_positions(source, missing_frame, 1e-4)["pass"])
+
+    def test_bones_actions_and_frame_ranges_compare_across_exporter_naming(self) -> None:
+        core = self.core()
+        src = {"bones": ["Root", "Mid", "Tip"], "actions": {"Wave": [1.0, 24.0]}}
+        fbx = {"bones": ["Root", "Mid", "Tip", "Tip_end"], "actions": {"TestRig|TestRig|Wave": [1.0, 24.0]}}
+        checks = {c["id"]: c for c in core.compare_rig(src, fbx, frame_tol=0.5)}
+        self.assertTrue(all(c["pass"] or c["severity"] == "warning" for c in checks.values()), checks)
+        self.assertFalse(checks["extra_bones"]["pass"])
+        self.assertEqual(checks["extra_bones"]["severity"], "warning")
+        bad = {"bones": ["Root", "Mid"], "actions": {"Wave": [1.0, 20.0]}}
+        checks = {c["id"]: c for c in core.compare_rig(src, bad, frame_tol=0.5)}
+        self.assertFalse(checks["bones"]["pass"])
+        self.assertIn("Tip", checks["bones"]["where"])
+        self.assertFalse(checks["frame_range"]["pass"])
+        none = {"bones": ["Root", "Mid", "Tip"], "actions": {}}
+        self.assertFalse({c["id"]: c for c in core.compare_rig(src, none, frame_tol=0.5)}["actions"]["pass"])
+
+    def test_a_repeated_bone_name_lost_from_one_armature_still_fails(self) -> None:
+        core = self.core()
+        src = {"bones": ["Root", "Root"], "actions": {}}
+        checks = {c["id"]: c for c in core.compare_rig(src, {"bones": ["Root"], "actions": {}})}
+        self.assertFalse(checks["bones"]["pass"])
+        self.assertEqual((checks["bones"]["count"], checks["bones"]["where"]), (1, ["Root"]))
+        checks = {c["id"]: c for c in core.compare_rig(src, {"bones": ["Root", "Root", "Root"], "actions": {}})}
+        self.assertTrue(checks["bones"]["pass"])
+        self.assertEqual((checks["extra_bones"]["count"], checks["extra_bones"]["where"]), (1, ["Root"]))
+
+    def test_tampered_glb_positions_are_found_by_the_reader_helper(self) -> None:
+        glb = self.tmp / "tiny.glb"
+        _write_tiny_glb(glb, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+        _shift_glb_vertex(glb, "Tri", 1, 0.05)
+        self.assertAlmostEqual(_read_glb_positions(glb, "Tri")[1][0], 1.05, places=6)
+
+    # review round 1 regressions ------------------------------------------------------
+    def test_report_path_may_not_alias_an_input_or_output(self) -> None:
+        core = self.core()
+        asset = self.tmp / "asset.blend"
+        asset.write_bytes(b"BLENDER-fixture")
+        with self.assertRaises(core.UsageError):
+            core.parse_mesh_args(["--blend", str(asset), "--report", str(self.tmp / "." / "asset.blend")])
+        for argv in (["--blend", str(asset), "--report", str(asset)],
+                     ["--blend", "other.blend", "--file", "Hero.glb", "--report", "Hero.glb"],
+                     ["--blend", "other.blend", "--out", "new.fbx", "--format", "fbx", "--report", "new.fbx"]):
+            with self.assertRaises(core.UsageError, msg=argv):
+                core.parse_roundtrip_args(argv)
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(asset), "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(asset.read_bytes(), b"BLENDER-fixture")
+        self.assertFalse((self.tmp / "argv.json").exists())
+        report = self.tmp / "out.json"
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(report), "--blender", str(fake))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        argv = json.loads((self.tmp / "argv.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(argv[argv.index("--report") + 1], str(report), "Blender writes a private report, the launcher publishes it")
+        self.assertTrue(json.loads(report.read_text(encoding="utf-8"))["pass"])
+
+    def test_fake_blender_runs_from_an_interpreter_path_with_spaces(self) -> None:
+        spaced = self.tmp / "py with spaces"
+        spaced.mkdir()
+        interpreter = spaced / Path(sys.executable).name
+        try:
+            interpreter.symlink_to(sys.executable)
+        except OSError as exc:
+            self.skipTest(f"this account cannot create symlinks: {exc}")
+        asset = self.tmp / "asset.blend"
+        asset.write_bytes(b"BLENDER-fixture")
+        with mock.patch.object(sys, "executable", str(interpreter)):
+            fake = self.fake_blender(self.tmp / "bin dir")
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(self.tmp / "out.json"), "--blender", str(fake))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_material_counts_live_in_stats_and_a_non_finite_object_keeps_exit_1(self) -> None:
+        good = dict(self.cube("Good"), materials=2)
+        bad = dict(self.cube("Bad", offset=(0.5, 0.5, 0.5)), materials=1)
+        bad["verts"][0] = [float("inf"), 0.0, 0.0]
+        report = self.mesh_report([good, bad])
+        self.assertEqual((report["exit_code"], report["failed"]), (1, ["finite_geometry"]))
+        self.assertEqual(report["stats"]["objects"]["Good"]["materials"], 2)
+        self.assertNotIn("Bad", report["stats"]["objects"])
+
+    def test_non_finite_positions_fail_on_any_frame_without_breaking_json(self) -> None:
+        core = self.core()
+        pts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+        source = {1: pts, 12: pts}
+        for side in ("target", "source"):
+            target = {1: [list(p) for p in pts], 12: [list(p) for p in pts]}
+            broken = {1: [list(p) for p in pts], 12: [[0.0, float("nan"), 0.0], [1.0, 0.0, 0.0]]}
+            res = core.compare_positions(broken, target, 1e-4) if side == "source" else core.compare_positions(source, broken, 1e-4)
+            self.assertFalse(res["pass"], side)
+            self.assertEqual([(f["frame"], f["side"], f["vertex"]) for f in res["failed_frames"]], [(12, side, 0)], side)
+            json.dumps(res, allow_nan=False)
+
+    def test_coincident_vertices_map_one_to_one_and_follow_their_own_motion(self) -> None:
+        core = self.core()
+        source = {1: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                  12: [[0.0, 0.0, 0.5], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]}
+        same = {f: [list(p) for p in pts] for f, pts in source.items()}
+        res = core.compare_positions(source, same, 1e-4)
+        self.assertTrue(res["pass"], res)
+        self.assertEqual(res["unmatched_source_verts"], 0)
+        swapped = {f: [list(pts[1]), list(pts[0]), list(pts[2])] for f, pts in source.items()}
+        self.assertTrue(core.compare_positions(source, swapped, 1e-4)["pass"])
+        split = {f: [list(pts[0]), list(pts[0]), list(pts[1]), list(pts[2])] for f, pts in source.items()}
+        res = core.compare_positions(source, split, 1e-4)
+        self.assertTrue(res["pass"], res)
+
+    def test_a_displaced_import_fails_fast_instead_of_searching_forever(self) -> None:
+        probe = self.tmp / "probe.py"
+        probe.write_text(
+            "import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('core', sys.argv[1])\n"
+            "core = importlib.util.module_from_spec(spec); spec.loader.exec_module(core)\n"
+            "src = [[(i % 13) / 13.0, ((i // 13) % 13) / 13.0, (i // 169) / 13.0] for i in range(2000)]\n"
+            "far = [[x + 1000.0, y, z] for x, y, z in src]\n"
+            "res = core.compare_positions({1: src}, {1: far}, 1e-4)\n"
+            "print(json.dumps({'pass': res['pass'], 'failed': res['failed_frames'][:1]}))\n",
+            encoding="utf-8")
+        r = _run_py(probe, [str(self.SKILL / "scripts" / "check_core.py")], cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["pass"])
+        self.assertIn("outside the source bounds", json.dumps(out["failed"]))
+
+    def test_each_imported_action_satisfies_one_source_action(self) -> None:
+        core = self.core()
+        src = {"bones": ["Root"], "actions": {"Run": [1.0, 24.0], "Run_Fast": [1.0, 12.0]}}
+        imported = {"bones": ["Root"], "actions": {"Run_Fast": [1.0, 12.0]}}
+        checks = {c["id"]: c for c in core.compare_rig(src, imported)}
+        self.assertFalse(checks["actions"]["pass"])
+        self.assertEqual(checks["actions"]["where"], ["Run"])
+        fbx = {"bones": ["Root"], "actions": {"Rig|Rig|Run": [1.0, 24.0], "Rig|Rig|Run_Fast": [1.0, 12.0]}}
+        self.assertTrue({c["id"]: c for c in core.compare_rig(src, fbx)}["actions"]["pass"])
+
+    def test_uv_overlap_ignores_shared_edges_and_measures_every_tile(self) -> None:
+        def flat(name, uvs):
+            verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.5, 0.0]]
+            faces = [[0, 1, 2], [0, 2, 3]] if len(uvs) == 2 else [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]
+            return {"name": name, "verts": verts, "faces": faces, "uvs": uvs, "scale": [1.0, 1.0, 1.0], "skinned": False}
+
+        diagonal = flat("Diag", [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]])
+        self.assertEqual(self.by_id(self.mesh_report([diagonal], max_uv_overlap=0.0))["uv_overlap"]["count"], 0.0)
+        c = 64.5 / 128
+        fan = flat("Fan", [[[0.0, 0.0], [1.0, 0.0], [c, c]], [[1.0, 0.0], [1.0, 1.0], [c, c]],
+                           [[1.0, 1.0], [0.0, 1.0], [c, c]], [[0.0, 1.0], [0.0, 0.0], [c, c]]])
+        self.assertEqual(self.by_id(self.mesh_report([fan], max_uv_overlap=0.0))["uv_overlap"]["count"], 0.0)
+        tile = [[1.1, 0.1], [1.4, 0.1], [1.4, 0.4]]
+        stacked = flat("Udim", [tile, tile])
+        report = self.mesh_report([stacked])
+        self.assertIn("uv_overlap", report["failed"])
+
+    def test_only_closed_parts_enclose(self) -> None:
+        roof = {"name": "Roof", "verts": [[-2.0, -2.0, 3.0], [2.0, -2.0, 3.0], [2.0, 2.0, 3.0], [-2.0, 2.0, 3.0]],
+                "faces": [[0, 1, 2, 3]], "uvs": [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        part = self.cube("Part", offset=(0.0, 0.0, 0.0), size=0.2)
+        report = self.mesh_report([roof, part])
+        self.assertIn("floating_parts", report["failed"])
+        self.assertNotIn("enclosed_parts", report["warnings"])
+        shell = self.cube("Shell", offset=(-1.0, -1.0, -1.0), size=3.0)
+        inner = self.cube("Inner", offset=(0.0, 0.0, 0.0), size=0.2)
+        far_box = self.cube("Far", offset=(10.0, 10.0, 10.0), size=1.0)
+        report = self.mesh_report([shell, inner, far_box, dict(roof, name="Lid", verts=[[x, y, 1.5] for x, y, _ in roof["verts"]])])
+        self.assertEqual([r["object"] for r in self.by_id(report)["enclosed_parts"]["where"]], ["Inner"])
+
+    # review round 2 regressions ------------------------------------------------------
+    def test_report_aliases_through_repeats_and_symlinked_folders_never_touch_inputs(self) -> None:
+        core = self.core()
+        asset = self.tmp / "asset.blend"
+        asset.write_bytes(b"BLENDER-fixture")
+        fake = self.fake_blender()
+        out = self.tmp / "out.json"
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(asset), "--report", str(out), "--blender", str(fake))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(asset.read_bytes(), b"BLENDER-fixture")
+        self.assertTrue(json.loads(out.read_text(encoding="utf-8"))["pass"])
+        r = self.launch("mesh", "--blend", str(asset), f"--report={asset}", "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(asset.read_bytes(), b"BLENDER-fixture")
+        real = self.tmp / "exports"
+        real.mkdir()
+        link = self.tmp / "via-link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return
+        with self.assertRaises(core.UsageError):
+            core.parse_roundtrip_args(["--blend", str(asset), "--out", str(real / "new.glb"), "--report", str(link / "new.glb")])
+
+    def test_coincident_sources_within_tolerance_still_map_one_to_one(self) -> None:
+        core = self.core()
+        source = {1: [[0.0, 0.0, 0.0], [1e-7, 0.0, 0.0], [1.0, 0.0, 0.0]], 2: [[0.0, 0.0, 0.0], [1e-7, 0.0, 0.0], [1.0, 0.0, 0.0]]}
+        target = {f: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]] for f in (1, 2)}
+        res = core.compare_positions(source, target, 1e-4)
+        self.assertEqual(res["unmatched_source_verts"], 0, res)
+        self.assertTrue(res["pass"], res)
+
+    def test_longer_fbx_action_suffixes_pair_first(self) -> None:
+        core = self.core()
+        self.assertEqual(core.match_actions(["Run", "Z|Run"], ["B|B|Run", "A|A|Z|Run"]), {"Run": "B|B|Run", "Z|Run": "A|A|Z|Run"})
+
+    def test_a_detached_part_around_the_main_part_is_floating_not_enclosed(self) -> None:
+        main = {"name": "Post", "verts": [[x, y, z] for z in (-2.0, 3.0) for y in (0.0, 1.0) for x in (0.0, 1.0)],
+                "faces": [list(f) for f in self.CUBE_F], "uvs": self.cube()["uvs"], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        ring = {"name": "Ring", "verts": [[x, y, z] for z in (0.2, 0.8) for y in (-0.2, 1.2) for x in (-0.2, 1.2)],
+                "faces": [[0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]],
+                "uvs": [[[0.1 + 0.2 * k, 0.1], [0.25 + 0.2 * k, 0.1], [0.25 + 0.2 * k, 0.3], [0.1 + 0.2 * k, 0.3]] for k in range(4)],
+                "scale": [1.0, 1.0, 1.0], "skinned": False}
+        report = self.mesh_report([main, ring])
+        self.assertIn("floating_parts", report["failed"])
+        self.assertNotIn("enclosed_parts", report["warnings"])
+
+    def test_non_finite_uvs_fail_and_never_reach_the_raster(self) -> None:
+        bad = self.cube()
+        bad["uvs"][0][1] = [float("inf"), 0.5]
+        for limit in (5.0, 100.0):
+            report = self.mesh_report([bad], max_uv_overlap=limit)
+            self.assertEqual(report["failed"], ["uv_non_finite"], limit)
+            json.dumps(report, allow_nan=False)
+
+    def test_a_thin_uv_sliver_over_many_tiles_is_measured_quickly(self) -> None:
+        sliver = self.cube()
+        sliver["uvs"][0] = [[0.5001, 0.0], [0.5002, 0.0], [0.50015, 5000.0], [0.50012, 2500.0]]
+        report = self.mesh_report([sliver])
+        self.assertFalse(self.by_id(report)["uv_overlap"]["skipped"], report["failed"])
+
+    def test_launcher_rejects_an_infinite_timeout_as_a_usage_error(self) -> None:
+        fake = self.fake_blender()
+        for value in ("inf", "nan", "0"):
+            r = self.launch("mesh", "--blend", "a.blend", "--timeout", value, "--blender", str(fake))
+            self.assertEqual(r.returncode, 2, f"{value}: {r.stdout}{r.stderr}")
+            self.assertIn("--timeout", json.loads(r.stdout)["error"])
+            self.assertFalse((self.tmp / "argv.json").exists(), value)
+
+    # review round 3 regressions ------------------------------------------------------
+    def test_report_never_overwrites_an_existing_file_that_is_not_a_report(self) -> None:
+        core = self.core()
+        notes = self.tmp / "notes.txt"
+        notes.write_text("owner notes", encoding="utf-8")
+        report = core.build_report("mesh", [core.item("uv_missing", 0)])
+        with self.assertRaises(core.UsageError):
+            core.publish_report(report, str(notes))
+        self.assertEqual(notes.read_text(encoding="utf-8"), "owner notes")
+        old = self.tmp / "old.json"
+        old.write_text(json.dumps(core.error_report("mesh", "earlier run")), encoding="utf-8")
+        core.publish_report(report, str(old))
+        self.assertTrue(json.loads(old.read_text(encoding="utf-8"))["pass"])
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", "asset.blend", "--report", str(notes), "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(notes.read_text(encoding="utf-8"), "owner notes")
+
+    def test_parts_touching_each_other_but_not_the_main_part_are_floating(self) -> None:
+        main = self.cube("Main", size=2.0)
+        a = self.cube("A", offset=(5.0, 0.0, 0.0), size=0.5)
+        b = self.cube("B", offset=(5.25, 0.25, 0.25), size=0.5)
+        for parts in ([main, a, b], [main, b, a]):
+            report = self.mesh_report(parts)
+            self.assertIn("floating_parts", report["failed"], [p["name"] for p in parts])
+            self.assertEqual(sorted(r["object"] for r in self.by_id(report)["floating_parts"]["where"]), ["A", "B"])
+
+    def test_crossing_edges_within_contact_tolerance_touch(self) -> None:
+        def strip(name, verts):
+            return {"name": name, "verts": verts, "faces": [[0, 1, 2, 3]], "uvs": [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]],
+                    "scale": [1.0, 1.0, 1.0], "skinned": False}
+
+        along_x = strip("AlongX", [[-1.0, -0.1, 0.0], [1.0, -0.1, 0.0], [1.0, 0.1, 0.0], [-1.0, 0.1, 0.0]])
+        along_y = strip("AlongY", [[-0.1, -1.0, 0.0015], [0.1, -1.0, 0.0015], [0.1, 1.0, 0.0015], [-0.1, 1.0, 0.0015]])
+        report = self.mesh_report([along_x, along_y])
+        self.assertNotIn("floating_parts", report["failed"], self.by_id(report)["floating_parts"])
+        apart = dict(along_y, verts=[[x, y, 0.01] for x, y, _ in along_y["verts"]])
+        self.assertIn("floating_parts", self.mesh_report([along_x, apart])["failed"])
+
+    def test_concave_uv_faces_do_not_fill_their_notch(self) -> None:
+        l_shape = [[0.9, 0.3], [0.3, 0.3], [0.3, 0.9], [0.1, 0.9], [0.1, 0.1], [0.9, 0.1]]
+        notch = [[0.5, 0.5], [0.8, 0.5], [0.8, 0.8], [0.5, 0.8]]
+        ob = {"name": "Bracket", "verts": [[float(i), 0.0, float(i % 2)] for i in range(10)],
+              "faces": [[0, 1, 2, 3, 4, 5], [6, 7, 8, 9]], "uvs": [l_shape, notch], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob], max_uv_overlap=0.0))["uv_overlap"]
+        self.assertEqual(check["count"], 0.0, check)
+
+    def test_launcher_rejects_reports_that_contradict_themselves_or_the_request(self) -> None:
+        fake = self.fake_blender()
+        for mode in ("liar", "wrongcheck", "badcode"):
+            r = self.launch("mesh", "--blend", "asset.blend", "--blender", str(fake), env={"FAKE_MODE": mode})
+            self.assertEqual(r.returncode, 2, f"{mode}: {r.stdout}{r.stderr}")
+            self.assertFalse(json.loads(r.stdout)["ok"], mode)
+
+    def test_gltf_is_an_input_format_only_and_timeouts_stay_in_range(self) -> None:
+        core = self.core()
+        self.assertEqual(core.parse_roundtrip_args(["--blend", "a.blend", "--file", "Hero.gltf"]).format, "glb")
+        for out in ("new.gltf", "new.fbx"):
+            with self.assertRaises(core.UsageError, msg=out):
+                core.parse_roundtrip_args(["--blend", "a.blend", "--format", "glb", "--out", out])
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", "a.blend", "--timeout", "1e10", "--blender", str(fake))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--timeout", json.loads(r.stdout)["error"])
+        self.assertFalse((self.tmp / "argv.json").exists())
+
+    # review round 4 regressions ------------------------------------------------------
+    def test_concave_faces_use_their_real_triangles_for_contact(self) -> None:
+        l_face = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.5, 0.0], [0.5, 0.5, 0.0], [0.5, 2.0, 0.0], [0.0, 2.0, 0.0]]
+        bracket = {"name": "Bracket", "verts": l_face, "faces": [[2, 3, 4, 5, 0, 1]],
+                   "tris": [[2, 3, 1, 0], [3, 0, 1, 0], [3, 4, 0, 0], [4, 5, 0, 0]],
+                   "uvs": [[[0.9, 0.3], [0.3, 0.3], [0.3, 0.9], [0.1, 0.9], [0.1, 0.1], [0.9, 0.1]]],
+                   "scale": [1.0, 1.0, 1.0], "skinned": False}
+        chip = {"name": "Chip", "verts": [[1.2, 1.2, 0.0], [1.4, 1.2, 0.0], [1.3, 1.4, 0.0]], "faces": [[0, 1, 2]],
+                "uvs": [[[0.1, 0.1], [0.5, 0.1], [0.3, 0.5]]], "scale": [1.0, 1.0, 1.0], "skinned": False}
+        report = self.mesh_report([bracket, chip])
+        self.assertIn("floating_parts", report["failed"])
+        self.assertEqual([r["object"] for r in self.by_id(report)["floating_parts"]["where"]], ["Chip"])
+        self.assertEqual(report["stats"]["objects"]["Bracket"]["tris"], 4)
+
+    def test_uv_overlap_compares_the_unrounded_share(self) -> None:
+        verts = [[float(i), 0.0, float(i % 2)] for i in range(12)]
+        ob = {"name": "Tiles", "verts": verts, "faces": [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]],
+              "uvs": [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]],
+                      [[0.001, 0.001], [0.006, 0.001], [0.006, 0.006], [0.001, 0.006]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob], max_uv_overlap=0.0))["uv_overlap"]
+        self.assertFalse(check["pass"], check)
+        self.assertGreater(check["count"], 0.0)
+
+    def test_reports_must_carry_every_contract_field(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 1, severity="warning")])
+        self.assertEqual(core.exit_code(good), 0)
+        for broken in ({k: v for k, v in good.items() if k != "exit_code"}, {**good, "exit_code": True},
+                       {**good, "warnings": []}, {**good, "check": "paint"}, {k: v for k, v in good.items() if k != "warnings"}):
+            self.assertEqual(core.exit_code(broken), 2, broken)
+
+    def test_launcher_rewraps_an_error_report_for_the_other_check(self) -> None:
+        fake = self.fake_blender()
+        r = self.launch("mesh", "--blend", "asset.blend", "--blender", str(fake), env={"FAKE_MODE": "wrongerror"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["check"], out["ok"], out["exit_code"]), ("mesh", False, 2), out)
+
+    # review round 5 regressions ------------------------------------------------------
+    def test_report_check_flags_must_match_their_counts(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 2, limit=3), core.skipped("z_fighting", "too big")])
+        self.assertEqual(core.exit_code(good), 1)
+        a, b, c = good["checks"]
+        for checks in ([{**a, "count": 4}, b, c], [a, {**b, "limit": None}, c], [a, {**b, "count": True}, c],
+                       [a, b, {**c, "pass": True}], [a, b, {k: v for k, v in c.items() if k != "skipped"}],
+                       [a, {**b, "count": float("nan")}, c]):
+            broken = {**good, "checks": checks}
+            self.assertEqual(core.exit_code(broken), 2, checks)
+
+    def test_uv_skip_names_the_cell_budget(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+                 [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]
+        ob = {"name": "Strip", "verts": verts, "faces": [[0, 1, 2, 3], [4, 5, 6]],
+              "uvs": [[[0.0, 0.0], [9.0, 0.0], [9.0, 0.01], [0.0, 0.01]], [[0.0, 0.0], [3.0, 0.0], [0.0, 3.0]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["uv_overlap"]
+        self.assertTrue(check["skipped"], check)
+        self.assertIn("65536 sample cells", check["detail"])
+        self.assertIn("Strip: 1", check["detail"])
+
+    # review round 6 regressions ------------------------------------------------------
+    def test_reports_need_unique_checks_and_no_error_text(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.item("zero_length_edges", 0)])
+        self.assertEqual(core.exit_code(good), 0)
+        a, b = good["checks"]
+        for broken in ({**good, "checks": [], "failed": []}, {**good, "checks": [a, {**b, "id": "uv_missing"}]},
+                       {**good, "error": "boom"}, {**good, "stats": []}, {**good, "checks": [a, {**b, "where": "x"}]},
+                       {**good, "checks": [a, {**b, "detail": None}]}):
+            self.assertEqual(core.exit_code(broken), 2, broken)
+
+    def test_huge_integer_counts_get_a_verdict_not_a_traceback(self) -> None:
+        core = self.core()
+        report = core.build_report("mesh", [core.item("uv_missing", 10 ** 400, limit=10 ** 401)])
+        self.assertEqual(core.exit_code(report), 0)
+        report = core.build_report("mesh", [core.item("uv_missing", 10 ** 401, limit=10 ** 400)])
+        self.assertEqual(core.exit_code(report), 1)
+        self.assertEqual(core.exit_code({**report, "checks": [{**report["checks"][0], "pass": True}], "failed": [],
+                                         "pass": True, "exit_code": 0}), 2)
+
+    def test_uv_overlap_stat_is_null_when_not_measured(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]
+        stacked = [[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]], [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9]]]
+        ob = {"name": "Stack", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": stacked,
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        off = self.mesh_report([ob], max_uv_overlap=100.0)["stats"]["objects"]["Stack"]
+        self.assertIsNone(off["uv_overlap_pct"], off)
+        huge = dict(ob, uvs=[stacked[0], [[0.0, 0.0], [3.0, 0.0], [0.0, 3.0]]])
+        stats = self.mesh_report([huge])["stats"]["objects"]["Stack"]
+        self.assertIsNone(stats["uv_overlap_pct"], stats)
+        self.assertEqual(stats["uv_unmeasured_faces"], 1)
+        measured = self.mesh_report([ob])["stats"]["objects"]["Stack"]
+        self.assertEqual((measured["uv_overlap_pct"], measured["uv_unmeasured_faces"]), (100.0, 0))
+
+    def test_a_broken_object_does_not_hide_one_sharing_its_name_prefix(self) -> None:
+        tri = {"verts": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "faces": [[0, 1, 2]],
+               "scale": [1.0, 1.0, 1.0], "skinned": False}
+        body = dict(tri, name="Body")
+        lod = dict(tri, name="Body:LOD", verts=[[float("nan"), 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                   uvs=[[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]])
+        report = self.mesh_report([body, lod])
+        self.assertIn("Body", report["stats"]["objects"])
+        self.assertNotIn("Body:LOD", report["stats"]["objects"])
+        self.assertIn("uv_missing", report["failed"])
+
+    # review round 7 regressions ------------------------------------------------------
+    def test_z_fighting_counts_overlapping_faces_that_share_a_vertex(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 0.2, 0.0], [0.2, 1.0, 0.0]]
+        ob = {"name": "Decal", "verts": verts, "faces": [[0, 1, 2], [0, 3, 4]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+        self.assertEqual(check["count"], 1)
+
+    def test_coplanar_neighbours_that_only_touch_do_not_z_fight(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 1.0, 0.0], [2.0, 2.0, 0.0],
+                 [1.0, 2.0, 0.0]]
+        ob = {"name": "Tiles", "verts": verts, "faces": [[0, 1, 2, 3], [2, 4, 5, 6]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.4, 0.4], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.9, 0.9], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        checks = self.by_id(self.mesh_report([ob]))
+        self.assertTrue(checks["z_fighting"]["pass"], checks["z_fighting"])
+        self.assertTrue(checks["back_to_back_faces"]["pass"], checks["back_to_back_faces"])
+
+    def test_reports_need_an_explicit_null_error_and_well_formed_skips(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.skipped("z_fighting", "too big")])
+        self.assertEqual(core.exit_code(good), 1)
+        a, b = good["checks"]
+        for broken in ({k: v for k, v in good.items() if k != "error"}, {**good, "checks": [a, {**b, "limit": 5}]},
+                       {**good, "checks": [a, {**b, "severity": "warning"}], "failed": [], "warnings": ["z_fighting"],
+                        "pass": True, "exit_code": 0},
+                       {**good, "checks": [a, {**b, "detail": "fine"}]}):
+            self.assertEqual(core.exit_code(broken), 2, broken)
+
+    # review round 8 regressions ------------------------------------------------------
+    def test_z_fighting_finds_partial_overlaps_between_sample_points(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [3.0, 0.5, 0.0], [5.0, -1.0, 0.0], [5.0, 2.0, 0.0]]
+        ob = {"name": "Wedge", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.9, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+        self.assertEqual(check["count"], 1)
+
+    def test_duplicate_faces_on_the_same_vertices_are_reported_both_ways(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        same = {"name": "Twin", "verts": verts, "faces": [[0, 1, 2], [0, 1, 2]], "uvs": uvs,
+                "scale": [1.0, 1.0, 1.0], "skinned": False}
+        self.assertEqual(self.by_id(self.mesh_report([same]))["z_fighting"]["count"], 1)
+        flipped = dict(same, faces=[[0, 1, 2], [0, 2, 1]])
+        self.assertEqual(self.by_id(self.mesh_report([flipped]))["back_to_back_faces"]["count"], 1)
+
+    def test_report_check_ids_must_belong_to_the_report_kind(self) -> None:
+        core = self.core()
+        mesh = core.build_report("mesh", [core.item("z_fighting", 0), core.item("positions", 0)])
+        self.assertEqual(core.exit_code(mesh), 2)
+        roundtrip = core.build_report("roundtrip", [core.item("positions", 0), core.item("uv_missing", 0)])
+        self.assertEqual(core.exit_code(roundtrip), 2)
+        self.assertEqual(core.exit_code(core.build_report("roundtrip", [core.item("positions", 0)])), 0)
+
+    # review round 9 regressions ------------------------------------------------------
+    def test_z_fighting_keeps_small_overlaps_on_large_faces(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [2048.0, 0.0, 0.0], [0.0, 2048.0, 0.0], [2047.0, 0.0, 0.0], [4095.0, 0.0, 0.0],
+                 [2047.0, 2048.0, 0.0]]
+        ob = {"name": "Slab", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+
+    def test_z_fighting_projects_along_the_normal_on_inclined_faces(self) -> None:
+        n, t1, t2 = (0.6, 0.0, 0.8), (0.8, 0.0, -0.6), (0.0, 1.0, 0.0)
+        w, off = 0.0005, 0.0009
+        a = [[0.0, 0.0, 0.0], [w * t1[0], 0.0, w * t1[2]], list(t2)]
+        b = [[p[i] + off * n[i] for i in range(3)] for p in a]
+        ob = {"name": "Strip", "verts": a + b, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+        self.assertEqual(check["count"], 1)
+
+    def test_skipped_checks_must_carry_count_and_limit(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.skipped("z_fighting", "too big")])
+        self.assertEqual(core.exit_code(good), 1)
+        a, b = good["checks"]
+        for key in ("count", "limit"):
+            broken = {**good, "checks": [a, {k: v for k, v in b.items() if k != key}]}
+            self.assertEqual(core.exit_code(broken), 2, key)
+
+    # review round 10 regressions -----------------------------------------------------
+    def test_z_fighting_measures_the_patch_width_not_the_face_size(self) -> None:
+        s = 2047.984375
+        verts = [[0.0, 0.0, 0.0], [2048.0, 0.0, 0.0], [0.0, 2048.0, 0.0], [s, 0.0, 0.0], [s + 2048.0, 0.0, 0.0],
+                 [s, 2048.0, 0.0]]
+        ob = {"name": "Slab", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+
+    def test_near_parallel_z_fighting_does_not_depend_on_face_order(self) -> None:
+        a = [[0.15, 0.84, 0.0], [0.081, -0.638, 0.0], [-0.384, 0.818, 0.0]]
+        b = [[-0.43, 0.144, 0.002], [-0.671, -0.018, 0.004], [-0.033, 0.328, -0.001]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        verdicts = []
+        for first, second in ((a, b), (b, a)):
+            ob = {"name": "Pair", "verts": first + second, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            checks = self.by_id(self.mesh_report([ob]))
+            verdicts.append((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]))
+        self.assertEqual(verdicts, [(0, 1), (0, 1)])
+        b_same = [b[0], b[2], b[1]]
+        verdicts = []
+        for first, second in ((a, b_same), (b_same, a)):
+            ob = {"name": "Pair", "verts": first + second, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            checks = self.by_id(self.mesh_report([ob]))
+            verdicts.append((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]))
+        self.assertEqual(verdicts, [(1, 0), (1, 0)])
+
+    def test_rotated_far_off_grids_do_not_z_fight_at_shared_corners(self) -> None:
+        n, ax, ay, off = 12, 0.7, 0.3, 1e4
+
+        def place(i, j):
+            x, y, z = i * 0.1, j * 0.1 * math.cos(ax), j * 0.1 * math.sin(ax)
+            return [x * math.cos(ay) + z * math.sin(ay) + off, y + off, -x * math.sin(ay) + z * math.cos(ay) + off]
+
+        verts = [place(i, j) for j in range(n + 1) for i in range(n + 1)]
+        faces = [[j * (n + 1) + i, j * (n + 1) + i + 1, (j + 1) * (n + 1) + i + 1, (j + 1) * (n + 1) + i]
+                 for j in range(n) for i in range(n)]
+        uvs = [[[(k % (n + 1)) / (n + 1), (k // (n + 1)) / (n + 1)] for k in f] for f in faces]
+        ob = {"name": "Grid", "verts": verts, "faces": faces, "uvs": uvs, "scale": [1.0, 1.0, 1.0], "skinned": False}
+        checks = self.by_id(self.mesh_report([ob]))
+        self.assertEqual((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]), (0, 0))
+
+    # review round 11 regressions -----------------------------------------------------
+    def test_z_fighting_keeps_precision_on_thin_patches_near_unit_coordinates(self) -> None:
+        d = 2.0 ** -28
+        verts = [[-1.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-d, -d, 0.0], [1.0, -d, 0.0]]
+        ob = {"name": "Thin", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        checks = self.by_id(self.mesh_report([ob]))
+        self.assertEqual((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]), (1, 0), checks["z_fighting"])
+
+    def test_z_fighting_verdict_survives_a_rigid_rotation(self) -> None:
+        tilted = [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.2e-9, 0.0]]
+        flat = [[0.0, 0.0, 0.0], [2.0 ** 0.5, 0.0, 0.0], [0.0, 1.2e-9, 0.0]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        counts = []
+        for tri in (tilted, flat):
+            ob = {"name": "Twin", "verts": tri + [list(p) for p in tri], "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            counts.append(self.by_id(self.mesh_report([ob]))["z_fighting"]["count"])
+        self.assertEqual(counts, [0, 0])
+
+    # review round 12 regressions -----------------------------------------------------
+    def test_coincident_inclined_faces_z_fight_at_zero_eps(self) -> None:
+        tri = [[1.82, 1.79, -1.77], [-1.66, 1.34, 0.94], [0.68, -0.77, 0.42]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        e1, e2 = [tri[1][i] - tri[0][i] for i in range(3)], [tri[2][i] - tri[0][i] for i in range(3)]
+        n = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
+        length = sum(x * x for x in n) ** 0.5
+        apart = [[p[i] + 1e-6 * n[i] / length for i in range(3)] for p in tri]
+        counts = []
+        for second in ([list(p) for p in tri], apart):
+            ob = {"name": "Twin", "verts": tri + second, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            checks = self.by_id(self.mesh_report([ob], eps=0.0))
+            counts.append((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]))
+        self.assertEqual(counts, [(1, 0), (0, 0)])
+
+    # review round 13 regressions -----------------------------------------------------
+    def test_zero_tolerance_z_fighting_does_not_depend_on_grid_cells(self) -> None:
+        cell = math.sqrt(2.0) / 2 ** (1 / 3)
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        counts = []
+        for z in (0.5 * cell, 3 * cell):
+            low, high = z - 8e-13, z + 2e-13
+            verts = [[0.0, 0.0, low], [1.0, 0.0, low], [0.0, 1.0, low], [0.0, 0.0, high], [1.0, 0.0, high], [0.0, 1.0, high]]
+            ob = {"name": "Pair", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            counts.append(self.by_id(self.mesh_report([ob], eps=0.0, contact_tol=0.0))["z_fighting"]["count"])
+        self.assertEqual(counts, [1, 1])
+
+    # launcher ----------------------------------------------------------------------
+    FAKE = (
+        "import json, os, sys\n"
+        "argv = sys.argv[1:]\n"
+        "open(os.environ['FAKE_LOG'], 'w', encoding='utf-8').write(json.dumps(argv))\n"
+        "mode = os.environ.get('FAKE_MODE', 'pass')\n"
+        "report = argv[argv.index('--report') + 1] if '--report' in argv else None\n"
+        "check = 'roundtrip' if argv[5].endswith('roundtrip_check.py') else 'mesh'\n"
+        "if mode == 'wrongcheck':\n"
+        "    check = 'roundtrip' if check == 'mesh' else 'mesh'\n"
+        "bad = {'id': 'positions' if check == 'roundtrip' else 'uv_missing', 'pass': False, 'severity': 'error', 'count': 1, 'limit': 0, 'detail': '', 'where': [], 'skipped': False}\n"
+        "base = {'schema': 'pawstack-blender-check/1', 'check': check, 'ok': True, 'warnings': [], 'stats': {}, 'error': None}\n"
+        "if mode == 'crash':\n"
+        "    sys.exit(1)\n"
+        "if mode == 'garbage':\n"
+        "    open(report, 'w').write('not json')\n"
+        "    sys.exit(0)\n"
+        "if mode == 'wrongerror':\n"
+        "    open(report, 'w').write(json.dumps(dict(base, check='roundtrip', ok=False, error='boom', exit_code=2)))\n"
+        "    sys.exit(2)\n"
+        "failing = mode in ('fail', 'liar')\n"
+        "body = dict(base, **{'pass': not failing, 'checks': [bad] if failing else [dict(bad, count=0, **{'pass': True})], 'failed': ['uv_missing'] if mode == 'fail' else [],\n"
+        "                     'exit_code': 1 if mode == 'fail' else 0})\n"
+        "if mode == 'badcode':\n"
+        "    body['exit_code'] = 1\n"
+        "open(report, 'w').write(json.dumps(body))\n"
+        "sys.exit(0 if mode in ('liar', 'badcode') else body['exit_code'])\n"
+    )
+
+    def fake_blender(self, folder: Path | None = None) -> Path:
+        """A stand-in Blender that logs its argv and writes a canned report: a shebang file, or a .bat on Windows."""
+        folder = folder or self.tmp
+        folder.mkdir(exist_ok=True)
+        (folder / "fake_blender.py").write_text(self.FAKE, encoding="utf-8")
+        if os.name == "nt":
+            fake = folder / "blender.bat"
+            fake.write_text(f'@"{sys.executable}" "%~dp0fake_blender.py" %*\r\n', encoding="utf-8")
+        else:
+            fake = folder / "blender"
+            script = shlex.quote(str(folder / "fake_blender.py"))
+            fake.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {script} "$@"\n', encoding="utf-8")
+            fake.chmod(0o755)
+        return fake
+
+    def launch(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess[str]:
+        base = {"FAKE_LOG": str(self.tmp / "argv.json"), "PATH": str(self.tmp / "empty-path"), "BLENDER": ""}
+        base.update(env or {})
+        return _run_py(self.SKILL / "scripts" / "run_check.py", list(args), cwd=str(self.tmp), env=base)
+
+    def test_launcher_fails_clearly_when_blender_is_missing(self) -> None:
+        r = self.launch("mesh", "--blend", "asset.blend")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["ok"], out["exit_code"]), (False, 2))
+        self.assertIn("Blender not found", out["error"])
+        self.assertIn("--blender", out["error"])
+        r = self.launch("mesh", "--blend", "asset.blend", "--blender", str(self.tmp / "nope"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("nope", json.loads(r.stdout)["error"])
+
+    def test_launcher_runs_plain_headless_blender_and_maps_reports_to_exit_codes(self) -> None:
+        fake = self.fake_blender()
+        log = self.tmp / "argv.json"
+        for mode, code in (("pass", 0), ("fail", 1), ("crash", 2), ("garbage", 2)):
+            r = self.launch("mesh", "--blend", "asset.blend", "--blender", str(fake), env={"FAKE_MODE": mode})
+            self.assertEqual(r.returncode, code, f"{mode}: {r.stdout}{r.stderr}")
+            out = json.loads(r.stdout)
+            self.assertEqual(out["exit_code"], code, mode)
+        argv = json.loads(log.read_text(encoding="utf-8"))
+        self.assertEqual(argv[:6], ["-b", "--factory-startup", "--python-exit-code", "1", "--python", str(self.SKILL / "scripts" / "mesh_check.py")])
+        self.assertEqual(argv[6], "--")
+        self.assertIn("--report", argv)
+        self.assertEqual(argv[argv.index("--blend") + 1], str(self.tmp / "asset.blend"))
+        report = self.tmp / "keep.json"
+        r = self.launch("roundtrip", "--blend", "asset.blend", "--report", str(report), env={"BLENDER": str(fake)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(report.read_text(encoding="utf-8"))["pass"])
+        self.assertEqual(json.loads(log.read_text(encoding="utf-8"))[5], str(self.SKILL / "scripts" / "roundtrip_check.py"))
+        on_path = self.fake_blender(self.tmp / "bin")
+        r = self.launch("which", env={"PATH": str(on_path.parent)})
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, str(on_path)))
+        r = self.launch("which", "--blender", str(fake), env={"PATH": str(on_path.parent), "BLENDER": str(on_path)})
+        self.assertEqual(r.stdout.strip(), str(fake))
+
+    def test_launcher_rejects_bad_arguments_before_starting_blender(self) -> None:
+        fake = self.fake_blender()
+        for args in (["mesh", "--blend", "a.blend", "--eps", "-1"], ["roundtrip", "--blend", "a.blend", "--format", "obj"],
+                     ["mesh"], ["paint", "--blend", "a.blend"]):
+            r = self.launch(*args, "--blender", str(fake))
+            self.assertEqual(r.returncode, 2, f"{args}: {r.stdout}{r.stderr}")
+            self.assertFalse((self.tmp / "argv.json").exists(), f"{args}: Blender was started")
+
+    # real Blender ------------------------------------------------------------------
+    def blender(self) -> str | None:
+        exe = os.environ.get("BLENDER") or shutil.which("blender")
+        return exe if exe and Path(exe).is_file() else None
+
+    def real(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-B", str(self.SKILL / "scripts" / "run_check.py"), *args, "--blender", self.blender()],
+                              cwd=str(self.tmp), env=_clean_env(None), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+
+    def make_asset(self, defect: str) -> Path:
+        out = self.tmp / f"asset-{defect}.blend"
+        r = subprocess.run([self.blender(), "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+                            str(self.SKILL / "scripts" / "make_test_asset.py"), "--", "--out", str(out), "--defect", defect],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        return out
+
+    def test_real_blender_passes_the_test_asset_and_catches_planted_faults(self) -> None:
+        if not self.blender():
+            self.skipTest("Blender not installed (set BLENDER or put blender on PATH)")
+        clean = self.make_asset("none")
+        r = self.real("mesh", "--blend", str(clean))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout)["stats"]["objects"]["Body"]["verts"] > 100)
+        for defect, check in (("flipped-normal", "normals_inconsistent"), ("missing-uv", "uv_missing"),
+                              ("unweighted-vertex", "unweighted_verts"), ("floating-part", "floating_parts"),
+                              ("z-fighting", "z_fighting"), ("zero-area-face", "zero_area_faces")):
+            r = self.real("mesh", "--blend", str(self.make_asset(defect)))
+            self.assertEqual(r.returncode, 1, f"{defect}: {r.stdout}{r.stderr}")
+            self.assertIn(check, json.loads(r.stdout)["failed"], defect)
+        glb = self.tmp / "asset.glb"
+        r = self.real("roundtrip", "--blend", str(clean), "--format", "glb", "--out", str(glb))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreater(json.loads(r.stdout)["positions"]["frames"], 1)
+        _shift_glb_vertex(glb, "Body", 40, 0.05)
+        r = self.real("roundtrip", "--blend", str(clean), "--file", str(glb))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("positions", json.loads(r.stdout)["failed"])
+        r = self.real("roundtrip", "--blend", str(clean), "--format", "fbx")
+        self.assertIn(r.returncode, (0, 2), r.stdout + r.stderr)
+        if r.returncode == 2:
+            self.assertIn("FBX", json.loads(r.stdout)["error"])
+
+
+def _glb_parts(path: Path):
+    import struct
+
+    data = path.read_bytes()
+    magic, _version, _length = struct.unpack_from("<4sII", data, 0)
+    assert magic == b"glTF"
+    jlen, _jtype = struct.unpack_from("<II", data, 12)
+    doc = json.loads(data[20:20 + jlen].decode("utf-8"))
+    bstart = 20 + jlen + 8
+    return data, doc, bstart
+
+
+def _glb_position_offset(doc: dict, mesh_name: str) -> tuple[int, int]:
+    mesh = next(m for m in doc["meshes"] if m["name"] == mesh_name)
+    acc = doc["accessors"][mesh["primitives"][0]["attributes"]["POSITION"]]
+    view = doc["bufferViews"][acc["bufferView"]]
+    return view.get("byteOffset", 0) + acc.get("byteOffset", 0), view.get("byteStride", 12)
+
+
+def _read_glb_positions(path: Path, mesh_name: str) -> list:
+    import struct
+
+    data, doc, bstart = _glb_parts(path)
+    off, stride = _glb_position_offset(doc, mesh_name)
+    count = doc["accessors"][next(m for m in doc["meshes"] if m["name"] == mesh_name)["primitives"][0]["attributes"]["POSITION"]]["count"]
+    return [struct.unpack_from("<3f", data, bstart + off + i * stride) for i in range(count)]
+
+
+def _shift_glb_vertex(path: Path, mesh_name: str, index: int, dx: float) -> None:
+    """Plant an export fault: move one vertex of a GLB mesh along X in place (bounds widened to stay valid)."""
+    import struct
+
+    data, doc, bstart = _glb_parts(path)
+    off, stride = _glb_position_offset(doc, mesh_name)
+    pos = bstart + off + index * stride
+    x, y, z = struct.unpack_from("<3f", data, pos)
+    buf = bytearray(data)
+    struct.pack_into("<3f", buf, pos, x + dx, y, z)
+    acc = doc["accessors"][next(m for m in doc["meshes"] if m["name"] == mesh_name)["primitives"][0]["attributes"]["POSITION"]]
+    if "max" in acc and x + dx > acc["max"][0]:
+        acc["max"][0] = x + dx
+        text = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+        jlen = struct.unpack_from("<I", data, 12)[0]
+        text += b" " * (jlen - len(text)) if len(text) <= jlen else b""
+        if len(text) == jlen:
+            buf[20:20 + jlen] = text
+    path.write_bytes(bytes(buf))
+
+
+def _write_tiny_glb(path: Path, points: list) -> None:
+    import struct
+
+    blob = b"".join(struct.pack("<3f", *p) for p in points) + struct.pack("<3H", 0, 1, 2) + b"\x00\x00"
+    doc = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": len(blob)}],
+           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 12 * len(points)}, {"buffer": 0, "byteOffset": 12 * len(points), "byteLength": 6}],
+           "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(points), "type": "VEC3", "max": [1.0, 1.0, 0.0], "min": [0.0, 0.0, 0.0]},
+                         {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}],
+           "meshes": [{"name": "Tri", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}]}
+    text = json.dumps(doc).encode("utf-8")
+    text += b" " * (-len(text) % 4)
+    body = struct.pack("<II", len(text), 0x4E4F534A) + text + struct.pack("<II", len(blob), 0x004E4942) + blob
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body)
 
 
 class TestPixelBaristaSkills(unittest.TestCase):
