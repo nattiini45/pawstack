@@ -8952,8 +8952,8 @@ class TestUpstreamLinks(unittest.TestCase):
                 hits.append({"kind": "url", "family": fam})
             for cmd in ("list", "path", "fetch"):
                 quoted = r"""(?:["']?)""" + re.escape(fam) + r"""(?:["']?)\b"""
-                script = r"upstream_refs\.py[^\n]*\b" + re.escape(cmd) + r"\s+" + quoted
-                token = r"\{\{UPSTREAM_REFS\}\}[^\n]*\b" + re.escape(cmd) + r"\s+" + quoted
+                script = r"upstream_refs\.py[^\n]*\b" + re.escape(cmd) + r"\s+(?:--\s+)?" + quoted
+                token = r"\{\{UPSTREAM_REFS\}\}[^\n]*\b" + re.escape(cmd) + r"\s+(?:--\s+)?" + quoted
                 if re.search(script, text) or re.search(token, text):
                     hits.append({"kind": "command", "family": fam})
         return hits
@@ -8967,6 +8967,8 @@ class TestUpstreamLinks(unittest.TestCase):
                          [{"kind": "command", "family": "godot-skill"}])
         self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} fetch \"godot-skill\""), [{"kind": "command", "family": "godot-skill"}])
         self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} --dir ~/.cache list 'godot-skill'"),
+                         [{"kind": "command", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} list -- godot-skill"),
                          [{"kind": "command", "family": "godot-skill"}])
         self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} path ui-sdk SKILL.md"), [])
         for f in sorted((self.ROOT / "skills").rglob("*.md")):
