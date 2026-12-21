@@ -377,19 +377,23 @@ CLOCK = r"""
   };
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const dispatchFrame = ids => new Promise(resolve => {
-    if (!ids.length) return resolve();
+    if (!ids.length) return resolve(null);
     const done = new Set();
+    let expired = false;
     const run = id => {
-      if (done.has(id)) return;
+      if (expired || done.has(id)) return;
       done.add(id);
       const cb = queue.get(id);
       if (cb) {
         queue.delete(id);
         try { cb(vt); } catch (e) { console.error(e); }
       }
-      if (done.size === ids.length) { clearTimeout(timer); resolve(); }
+      if (done.size === ids.length) { clearTimeout(timer); resolve(null); }
     };
-    const timer = setTimeout(() => { for (const id of ids) run(id); }, 1000);
+    const timer = setTimeout(() => {
+      expired = true;
+      resolve({ src: 'frame', target: ids.length - done.size, at: done.size, why: 'no native frame ran the requestAnimationFrame callbacks' });
+    }, 1000);
     for (const id of ids) nativeFrame(() => run(id));
   });
   const sync = async (cap = Infinity) => {
@@ -502,7 +506,8 @@ CLOCK = r"""
     adopt();
     stalls.push(...await sync());
     const deadline = realNow() + 5000;
-    await dispatchFrame([...queue.keys()]);
+    const missed = await dispatchFrame([...queue.keys()]);
+    if (missed) stalls.push(missed);
     stepAnimations();
     const unconfirmed = [];
     for (;;) {
@@ -674,6 +679,9 @@ def capture_failures(*, distinct_frames: int, frames: int, page_errors: list[str
     for s in (stalled_seeks or [])[:5]:
         if s.get("src") == "scroll":
             failures.append(f"{s.get('why')} to {s.get('target')} px at frame {s.get('frame')}")
+            continue
+        if s.get("src") == "frame":
+            failures.append(f"{s.get('why')} at frame {s.get('frame')} ({s.get('target')} not run)")
             continue
         failures.append(f"video seek {s.get('why', 'failed')} at frame {s.get('frame')}: {s.get('src')} wanted {s.get('target')} s, showed {s.get('at')} s")
     if stalled_seeks and len(stalled_seeks) > 5:
@@ -871,10 +879,14 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
 def reserve(directory: Path, prefix: str, suffix: str = "") -> Path:
     """A new empty file only this run owns, with the mode a normal write would get."""
     fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
-    os.close(fd)
-    mask = os.umask(0)
-    os.umask(mask)
-    os.chmod(name, 0o666 & ~mask)
+    try:
+        os.close(fd)
+        mask = os.umask(0)
+        os.umask(mask)
+        os.chmod(name, 0o666 & ~mask)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
     return Path(name)
 
 
@@ -1062,29 +1074,32 @@ def record(args: argparse.Namespace) -> int:
         tmp.unlink(missing_ok=True)
         raise UsageError("ffmpeg failed to encode the clip")
 
-    check = verify_clip(tmp, rate, total)
-    failures = check["failures"] + [f"virtual clock drift: {d}" for d in drift] + capture_failures(
-        distinct_frames=len(set(shots)), frames=total, page_errors=errors, unseekable=unseekable,
-        allow_static=args.allow_static, allow_page_errors=args.allow_page_errors, stalled_seeks=stalls,
-        unconfirmed=unconfirmed, repeated=repeated_frames(shots))
-    manifest = {
-        "tool": "web_capture.py record (virtual clock)",
-        "url": args.url, "browser": browser_version, "renderer": renderer,
-        "software_renderer": is_software_renderer(renderer),
-        "viewport": [w, h], "dpr": args.dpr, "output_size": check["size"],
-        "fps": rate_text(rate), "frames": check["frames"], "seconds": round(total / float(rate), 3),
-        "codec": check["codec"], "pix_fmt": check["pix_fmt"], "crf": args.crf, "preset": args.preset,
-        "color": "bt709 limited", "audio": "none", "encoder": ffmpeg_version[0] if ffmpeg_version else "",
-        "scroll": args.scroll, "pointer": args.pointer, "ready": args.ready,
-        "real_ms_per_frame": {"min": round(min(real_ms), 1), "median": round(statistics.median(real_ms), 1),
-                              "max": round(max(real_ms), 1)} if real_ms else {},
-        "wall_seconds": round(time.monotonic() - started, 1),
-        "distinct_frames": len(set(shots)), "repeated_frames": repeated_frames(shots)[:20],
-        "unconfirmed_frames": sorted({u["frame"] for u in unconfirmed})[:20], "page_errors": sorted(set(errors)), "unseekable_videos": unseekable,
-        "stalled_seeks": stalls[:20],
-        "verdict": "fail" if failures else "pass", "failures": failures,
-    }
-    final = publish(tmp, out, manifest, passed=not failures)
+    try:
+        check = verify_clip(tmp, rate, total)
+        failures = check["failures"] + [f"virtual clock drift: {d}" for d in drift] + capture_failures(
+            distinct_frames=len(set(shots)), frames=total, page_errors=errors, unseekable=unseekable,
+            allow_static=args.allow_static, allow_page_errors=args.allow_page_errors, stalled_seeks=stalls,
+            unconfirmed=unconfirmed, repeated=repeated_frames(shots))
+        manifest = {
+            "tool": "web_capture.py record (virtual clock)",
+            "url": args.url, "browser": browser_version, "renderer": renderer,
+            "software_renderer": is_software_renderer(renderer),
+            "viewport": [w, h], "dpr": args.dpr, "output_size": check["size"],
+            "fps": rate_text(rate), "frames": check["frames"], "seconds": round(total / float(rate), 3),
+            "codec": check["codec"], "pix_fmt": check["pix_fmt"], "crf": args.crf, "preset": args.preset,
+            "color": "bt709 limited", "audio": "none", "encoder": ffmpeg_version[0] if ffmpeg_version else "",
+            "scroll": args.scroll, "pointer": args.pointer, "ready": args.ready,
+            "real_ms_per_frame": {"min": round(min(real_ms), 1), "median": round(statistics.median(real_ms), 1),
+                                  "max": round(max(real_ms), 1)} if real_ms else {},
+            "wall_seconds": round(time.monotonic() - started, 1),
+            "distinct_frames": len(set(shots)), "repeated_frames": repeated_frames(shots)[:20],
+            "unconfirmed_frames": sorted({u["frame"] for u in unconfirmed})[:20], "page_errors": sorted(set(errors)), "unseekable_videos": unseekable,
+            "stalled_seeks": stalls[:20],
+            "verdict": "fail" if failures else "pass", "failures": failures,
+        }
+        final = publish(tmp, out, manifest, passed=not failures)
+    finally:
+        tmp.unlink(missing_ok=True)
     print(json.dumps({"clip": str(final), **{k: manifest[k] for k in ("fps", "frames", "output_size", "renderer", "real_ms_per_frame", "distinct_frames", "repeated_frames", "unconfirmed_frames", "verdict")}}))
     for f in failures:
         print(f"FAIL {f}")

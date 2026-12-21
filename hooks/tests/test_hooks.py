@@ -7685,12 +7685,18 @@ class TestMediaQaWebCapture(unittest.TestCase):
         plain = self.clip("plain.mp4", "testsrc2", frames=6)
         rotated = self.tmp / "rotated.mp4"
         wc = self.load()
+        def rotation_written() -> bool:
+            raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream_side_data=rotation:stream_tags=rotate",
+                                 "-of", "json", str(rotated)], capture_output=True, text=True, timeout=60)
+            return raw.returncode == 0 and ('"rotation"' in raw.stdout or '"rotate"' in raw.stdout)
+
         for args in (["-display_rotation", "90", "-i", str(plain), "-c", "copy"], ["-i", str(plain), "-c", "copy", "-metadata:s:v:0", "rotate=90"]):
             made = subprocess.run(["ffmpeg", "-v", "error", "-y", *args, str(rotated)], capture_output=True, timeout=60)
-            if made.returncode == 0 and wc.probe(rotated)["rotation"] % 180:
+            if made.returncode == 0 and rotation_written():
                 break
         else:
             self.skipTest("this ffmpeg cannot write display rotation metadata")
+        self.assertIn(wc.probe(rotated)["rotation"] % 360, (90, 270))
         self.assertEqual(wc.display_size(wc.probe(rotated)), (90, 160))
         out = self.tmp / "ab.mp4"
         r = self.run_tool("compare", str(before), str(rotated), str(out), "--width", "160")
@@ -7841,6 +7847,48 @@ class TestMediaQaWebCapture(unittest.TestCase):
             with self.assertRaises(OSError):
                 wc.compare(before, after, self.tmp / "ab.mp4", ["Before", "After"], "stack", 160, str(font))
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["after.mp4", "before.mp4", "font.ttf"])
+
+    def test_animation_callbacks_without_a_native_frame_are_a_stall_not_a_reorder(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__ran = []; window.__recordFrame = t => { if (t !== 0) return;"
+                                     " let b = 0; requestAnimationFrame(() => { window.__ran.push('a'); queueMicrotask(() => cancelAnimationFrame(b)); });"
+                                     " b = requestAnimationFrame(() => window.__ran.push('b')); };</script>",
+                                     before="window.requestAnimationFrame = () => 0;")
+        page.evaluate("() => window.__arm()")
+        stalls = page.evaluate(self.STEP, [0])["stalls"]
+        self.assertEqual([s["src"] for s in stalls], ["frame"], stalls)
+        self.assertNotIn("b", page.evaluate("window.__ran"))
+        failures = wc.capture_failures(distinct_frames=2, frames=2, page_errors=[], unseekable=[], allow_static=False,
+                                       allow_page_errors=False, stalled_seeks=[{**stalls[0], "frame": 0}])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("frame 0", failures[0])
+        self.assertIn("requestAnimationFrame", failures[0])
+
+    def test_reserve_removes_its_file_when_permission_setup_fails(self) -> None:
+        wc = self.load()
+        with mock.patch.object(wc.os, "chmod", side_effect=PermissionError(1, "Operation not permitted")):
+            with self.assertRaises(PermissionError):
+                wc.reserve(self.tmp, "o.mp4.prev-")
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_record_removes_its_clip_when_verification_raises(self) -> None:
+        import contextlib
+        import importlib.util
+
+        if importlib.util.find_spec("playwright") is None or not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("needs playwright and ffmpeg")
+        page_file = self.tmp / "page.html"
+        page_file.write_text("<!doctype html><p>still</p>", encoding="utf-8")
+        out = self.tmp / "clips" / "o.mp4"
+        wc = self.load()
+        with mock.patch.object(wc, "verify_clip", side_effect=wc.UsageError("ffprobe could not read the clip")), \
+                contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            code = wc.main(["record", page_file.as_uri(), str(out), "--seconds", "0.2", "--fps", "10", "--settle", "0",
+                            "--browser-path", os.environ.get("CHROME_PATH", "")])
+        if "browser step failed" in err.getvalue():
+            self.skipTest("no usable browser")
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertEqual(list(out.parent.iterdir()), [])
 
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
