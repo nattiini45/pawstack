@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -5438,6 +5439,44 @@ class TestBlenderAssetChecks(unittest.TestCase):
         for key in ("count", "limit"):
             broken = {**good, "checks": [a, {k: v for k, v in b.items() if k != key}]}
             self.assertEqual(core.exit_code(broken), 2, key)
+
+    # review round 10 regressions -----------------------------------------------------
+    def test_z_fighting_measures_the_patch_width_not_the_face_size(self) -> None:
+        s = 2047.984375
+        verts = [[0.0, 0.0, 0.0], [2048.0, 0.0, 0.0], [0.0, 2048.0, 0.0], [s, 0.0, 0.0], [s + 2048.0, 0.0, 0.0],
+                 [s, 2048.0, 0.0]]
+        ob = {"name": "Slab", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+
+    def test_near_parallel_z_fighting_does_not_depend_on_face_order(self) -> None:
+        a = [[0.15, 0.84, 0.0], [0.081, -0.638, 0.0], [-0.384, 0.818, 0.0]]
+        b = [[-0.43, 0.144, 0.002], [-0.671, -0.018, 0.004], [-0.033, 0.328, -0.001]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        verdicts = []
+        for first, second in ((a, b), (b, a)):
+            ob = {"name": "Pair", "verts": first + second, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            checks = self.by_id(self.mesh_report([ob]))
+            verdicts.append(checks["z_fighting"]["count"] + checks["back_to_back_faces"]["count"])
+        self.assertEqual(verdicts, [1, 1])
+
+    def test_rotated_far_off_grids_do_not_z_fight_at_shared_corners(self) -> None:
+        n, ax, ay, off = 12, 0.7, 0.3, 1e4
+
+        def place(i, j):
+            x, y, z = i * 0.1, j * 0.1 * math.cos(ax), j * 0.1 * math.sin(ax)
+            return [x * math.cos(ay) + z * math.sin(ay) + off, y + off, -x * math.sin(ay) + z * math.cos(ay) + off]
+
+        verts = [place(i, j) for j in range(n + 1) for i in range(n + 1)]
+        faces = [[j * (n + 1) + i, j * (n + 1) + i + 1, (j + 1) * (n + 1) + i + 1, (j + 1) * (n + 1) + i]
+                 for j in range(n) for i in range(n)]
+        uvs = [[[(k % (n + 1)) / (n + 1), (k // (n + 1)) / (n + 1)] for k in f] for f in faces]
+        ob = {"name": "Grid", "verts": verts, "faces": faces, "uvs": uvs, "scale": [1.0, 1.0, 1.0], "skinned": False}
+        checks = self.by_id(self.mesh_report([ob]))
+        self.assertEqual((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]), (0, 0))
 
     # launcher ----------------------------------------------------------------------
     FAKE = (

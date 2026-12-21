@@ -445,8 +445,8 @@ def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
     """True when two near-parallel triangles share a patch of positive area lying within eps of both planes. Both
     are taken relative to a's first corner, b is projected along n onto a's plane, both are flattened on the
     dominant plane of n and clipped against each other, and the patch is lifted back onto a's plane to measure its
-    distance from b's plane. The patch must be wider than rounding noise (1e-9 of the larger face's size); touching
-    along an edge or a corner has no area and does not count."""
+    distance from b's plane. Both the patch's longest chord and its width (twice its area over that chord) must
+    exceed rounding noise, 1e-9 of the faces' size; touching along an edge or a corner does not count."""
     origin = tri_a[0]
     rel_a = [_sub(p, origin) for p in tri_a]
     rel_b = [_sub(p, origin) for p in tri_b]
@@ -465,9 +465,10 @@ def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
     patch = _clip_convex(flat_a, flat_b)
     if len(patch) < 3:
         return False
-    edges = [_length(_sub(t[i], t[(i + 1) % 3])) for t in (rel_a, rel_b) for i in range(3)]
-    small = min(max(edges[:3]), max(edges[3:]))
-    if abs(_polygon_area2(patch)) <= 1e-9 * small * max(edges) * abs(n[k]):
+    size = max(_length(_sub(p, q)) for t in (rel_a, rel_b) for p in t for q in t)
+    across = max(math.hypot(p[0] - q[0], p[1] - q[1]) for p in patch for q in patch)
+    floor = 1e-9 * size * abs(n[k])
+    if across <= floor or abs(_polygon_area2(patch)) / across <= floor:
         return False
     for x, y in patch:
         p = [0.0, 0.0, 0.0]
@@ -660,7 +661,10 @@ def _contact_and_zfight(objs, opts):
             if tj <= ti or normals[tj] is None:
                 continue
             d = _dot(n, normals[tj])
-            if abs(d) < 0.999 or not _coplanar_overlap(n, [pts[i] for i in tris[ti]], normals[tj], [pts[i] for i in tris[tj]], eps):
+            if abs(d) < 0.999:
+                continue
+            tri_i, tri_j = [pts[i] for i in tris[ti]], [pts[i] for i in tris[tj]]
+            if not (_coplanar_overlap(n, tri_i, normals[tj], tri_j, eps) or _coplanar_overlap(normals[tj], tri_j, n, tri_i, eps)):
                 continue
             where = "<->".join(sorted({objs[islands[tri_island[t]]["object"]]["name"] for t in (ti, tj)}))
             (zf if d > 0 else back)[where] += 1
