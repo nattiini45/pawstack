@@ -934,7 +934,7 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
         placed.append(final)
         os.replace(staged, side)
         placed.append(side)
-    except OSError:
+    except BaseException:
         for target in placed:
             target.unlink(missing_ok=True)
         for backup, target in kept:

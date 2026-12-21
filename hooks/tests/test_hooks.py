@@ -7890,6 +7890,26 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(code, 2, err.getvalue())
         self.assertEqual(list(out.parent.iterdir()), [])
 
+    def test_an_interrupt_while_reserving_a_backup_rolls_publication_back(self) -> None:
+        wc = self.load()
+        out = self.tmp / "o.mp4"
+        out.write_bytes(b"good clip")
+        (self.tmp / "o.json").write_text('{"verdict": "pass"}', encoding="utf-8")
+        tmp = wc.partial_path(out)
+        tmp.write_bytes(b"new clip")
+        real_reserve = wc.reserve
+
+        def interrupted(directory, prefix, suffix=""):
+            if prefix == "o.json.prev-":
+                raise KeyboardInterrupt
+            return real_reserve(directory, prefix, suffix)
+
+        with mock.patch.object(wc, "reserve", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            wc.publish(tmp, out, {"verdict": "pass"}, passed=True)
+        self.assertEqual(out.read_bytes(), b"good clip")
+        self.assertEqual(json.loads((self.tmp / "o.json").read_text(encoding="utf-8"))["verdict"], "pass")
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["o.json", "o.mp4"])
+
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
         self.assertIn("window.top !== window", clock.split("window.__captureClock = true")[0])
