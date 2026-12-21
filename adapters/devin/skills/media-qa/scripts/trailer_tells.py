@@ -87,15 +87,20 @@ def parse_probe(stderr: str) -> dict:
     duration = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
     if not (math.isfinite(duration) and duration > 0):
         raise ToolError(f"duration of {duration}s is not usable")
-    vline = next((l for l in stderr.splitlines() if re.search(r"Stream #\d+:\d+.*: Video: ", l)), "")
+    vlines = [l for l in stderr.splitlines()
+              if re.search(r"Stream #\d+:\d+.*: Video: ", l) and "attached pic" not in l]
+    vline = vlines[0] if vlines else ""
     if not vline:
         raise ToolError("ffmpeg found no video stream")
+    sidx = re.search(r"Stream #\d+:(\d+)", vline)
+    if not sidx:
+        raise ToolError(f"cannot read the stream index from: {vline.strip()[:120]}")
     dims = re.search(r", (\d{2,5})x(\d{2,5})(?:[ ,]|$)", vline)
     if not dims:
         raise ToolError(f"cannot read the frame size from: {vline.strip()[:120]}")
     fps = re.search(r", ([\d.]+) fps\b", vline) or re.search(r", ([\d.]+) tbr\b", vline)
     return {"duration_sec": duration, "width": int(dims.group(1)), "height": int(dims.group(2)),
-            "fps": float(fps.group(1)) if fps else None,
+            "fps": float(fps.group(1)) if fps else None, "video_stream": int(sidx.group(1)),
             "has_audio": bool(re.search(r"Stream #\d+:\d+.*: Audio: ", stderr))}
 
 
@@ -126,7 +131,7 @@ def shot_stats(cuts: list[float], duration: float) -> dict:
     if not lengths:
         return {"count": 0, "mean_sec": 0.0, "median_sec": 0.0, "cuts_per_sec": 0.0}
     return {"count": len(lengths), "mean_sec": round(sum(lengths) / len(lengths), 2),
-            "median_sec": round(float(statistics.median(lengths)), 2),
+            "median_sec": float(statistics.median(lengths)),
             "cuts_per_sec": round(len(cuts) / duration, 3)}
 
 
@@ -134,7 +139,7 @@ def fade_fraction(cuts: list[float], windows: list[tuple[float, float]]) -> tupl
     if not cuts:
         return 0, 0.0
     faded = sum(1 for t in cuts if any(start - 0.1 <= t <= end + 0.1 for start, end in windows))
-    return faded, round(faded / len(cuts), 3)
+    return faded, faded / len(cuts)
 
 
 def stdev(values: list[float]) -> float:
@@ -148,6 +153,12 @@ def audible_buckets(rms: list[float]) -> list[float]:
     """Buckets at or above -50 dBFS, unless under three exist: then every bucket above digital silence."""
     audible = [v for v in rms if v >= SILENT_DB]
     return audible if len(audible) >= 3 else [v for v in rms if v > -100.0]
+
+
+def audio_spread(rms: list[float]) -> float | None:
+    """RMS spread over the audible buckets, or None when fewer than two are there to vary."""
+    usable = audible_buckets(rms)
+    return stdev(usable) if len(usable) >= 2 else None
 
 
 def checklist(m: dict) -> list[tuple[str, str, str]]:
@@ -174,11 +185,11 @@ def checklist(m: dict) -> list[tuple[str, str, str]]:
         if silent > 0.3:
             findings.append(("WARN", "audio-silence",
                              f"{_pct(silent)} of the track is under -50 dBFS: dead air where music should carry"))
-        spread = stdev(audible_buckets(rms))
-        if spread < 3:
+        spread = audio_spread(rms)
+        if spread is not None and spread < 3:
             findings.append(("CRITICAL", "audio-flat",
                              f"audio RMS stdev is {spread:.2f} dB: a steady drone; composed music swings 8-15 dB"))
-        elif spread < 6:
+        elif spread is not None and spread < 6:
             findings.append(("WARN", "audio-flat",
                              f"audio RMS stdev is {spread:.2f} dB: flatter than a composed track (8-15 dB)"))
         if m["peak_dbfs"] > -1:
@@ -207,7 +218,8 @@ def measure(video: str, ffmpeg: str, scene_threshold: float = 0.15, runner=subpr
     duration = m["duration_sec"]
 
     threshold = f"{scene_threshold:g}"
-    code, err = _ffmpeg(ffmpeg, ["-i", video, "-vf", f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"],
+    stream = f"0:{m['video_stream']}"
+    code, err = _ffmpeg(ffmpeg, ["-i", video, "-map", stream, "-vf", f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"],
                         PASS_TIMEOUT, runner)
     if code != 0:
         raise ToolError(f"shot detection failed (ffmpeg exit {code}): {err[-300:]}")
@@ -215,7 +227,7 @@ def measure(video: str, ffmpeg: str, scene_threshold: float = 0.15, runner=subpr
     if any(c > duration + 0.5 or c < 0 for c in cuts):
         raise ToolError(f"shot detection returned a cut outside the clip (0..{duration}s)")
 
-    code, err = _ffmpeg(ffmpeg, ["-i", video, "-vf", "blackdetect=d=0.2:pic_th=0.98", "-an", "-f", "null", "-"],
+    code, err = _ffmpeg(ffmpeg, ["-i", video, "-map", stream, "-vf", "blackdetect=d=0.2:pic_th=0.98", "-an", "-f", "null", "-"],
                         PASS_TIMEOUT, runner)
     if code != 0:
         raise ToolError(f"fade detection failed (ffmpeg exit {code}): {err[-300:]}")
@@ -251,11 +263,13 @@ def render(m: dict, findings: list[tuple[str, str, str]]) -> str:
              f"- **Duration:** {m['duration_sec']:.1f} s, {m['width']}x{m['height']}"
              + (f" at {m['fps']:g} fps" if m["fps"] else ""),
              f"- **Shots (scene threshold {m['scene_threshold']:g}):** {m['shots']['count']} | "
-             f"median {m['shots']['median_sec']:g} s | {m['shots']['cuts_per_sec']:g} cuts/s",
+             f"median {round(m['shots']['median_sec'], 2):g} s | {m['shots']['cuts_per_sec']:g} cuts/s",
              f"- **Fades to black:** {m['fade_cuts']} cuts inside black windows ({_pct(m['fade_fraction'])})"]
     if m["has_audio"]:
         silent = sum(1 for v in m["rms"] if v < SILENT_DB) / len(m["rms"])
-        lines.append(f"- **Audio:** {_pct(silent)} under -50 dBFS | RMS stdev {stdev(audible_buckets(m['rms'])):.2f} dB "
+        spread = audio_spread(m["rms"])
+        shown = f"{spread:.2f} dB" if spread is not None else "N/A"
+        lines.append(f"- **Audio:** {_pct(silent)} under -50 dBFS | RMS stdev {shown} "
                      f"| peak {round(m['peak_dbfs'], 1):g} dBFS")
     else:
         lines.append("- **Audio:** none")
@@ -295,8 +309,11 @@ def main(argv: list[str] | None = None, *, runner=subprocess.run, path_var: str 
     if args.json:
         doc = {k: v for k, v in m.items() if k != "rms"}
         doc["black_windows"] = [list(w) for w in m["black_windows"]]
+        doc["shots"] = {**m["shots"], "median_sec": round(m["shots"]["median_sec"], 2)}
+        doc["fade_fraction"] = round(m["fade_fraction"], 3)
         if m["has_audio"]:
-            doc["rms_stdev"] = round(stdev(audible_buckets(m["rms"])), 2)
+            spread = audio_spread(m["rms"])
+            doc["rms_stdev"] = round(spread, 2) if spread is not None else None
             doc["silent_ratio"] = round(sum(1 for v in m["rms"] if v < SILENT_DB) / len(m["rms"]), 3)
         else:
             doc["rms_stdev"] = doc["silent_ratio"] = None
