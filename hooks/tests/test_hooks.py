@@ -6530,6 +6530,8 @@ class TestMediaQaWebCapture(unittest.TestCase):
         coarse = {"time_base": Fraction(1, 60), "ticks": [0, 3, 4, 6, 8]}
         self.assertIn("frame 1 at 0.0500 s, expected 0.0333 s", wc.spacing_failure(coarse, Fraction(30)))
         self.assertIsNone(wc.spacing_failure({"time_base": Fraction(1, 60), "ticks": [0, 2, 4, 6, 8]}, Fraction(30)))
+        dup = wc.spacing_failure({"time_base": Fraction(1, 20), "ticks": [0, 1, 1, 2]}, Fraction(30))
+        self.assertIn("frame 2 repeats the timestamp of frame 1", dup or "")
         ntsc = [round(i * Fraction(1001, 30000) * 15360) for i in range(300)]
         self.assertIsNone(wc.spacing_failure({"time_base": Fraction(1, 15360), "ticks": ntsc}, Fraction(30000, 1001)))
 
@@ -6973,6 +6975,29 @@ class TestMediaQaWebCapture(unittest.TestCase):
             seen.append(page.evaluate("() => window.__anim.currentTime"))
         self.assertAlmostEqual(seen[1], 7000, delta=0.5, msg=seen)
         self.assertAlmostEqual(seen[4], 7300, delta=0.5, msg=seen)
+
+    def test_a_relative_seek_from_raf_keeps_the_elapsed_frame(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__recordFrame = t => { if (Math.abs(t - 0.3) < 1e-9)"
+                                     " requestAnimationFrame(() => { window.__anim.currentTime += 50; }); };</script>")
+        page.evaluate("() => window.__arm()")
+        seen = []
+        for n in range(5):
+            page.evaluate(self.STEP, [100])
+            seen.append(page.evaluate("() => window.__anim.currentTime"))
+        self.assertEqual([round(b - a, 3) for a, b in zip(seen, seen[1:])], [100, 150, 100, 100], seen)
+
+    def test_scroll_driven_animations_keep_their_scroll_timeline(self) -> None:
+        wc, page = self.browser_page("<style>body{margin:0;height:3000px}#bar{position:fixed;width:100px;height:10px;"
+                                     "animation:grow linear both;animation-timeline:scroll(root)}@keyframes grow{to{width:300px}}</style>"
+                                     "<div id=bar></div><video id=v src='v.mp4' muted></video>")
+        page.evaluate("() => window.__arm()")
+        widths = []
+        for n, y in enumerate((0, 1100, 2200)):
+            r = page.evaluate("([dt, y]) => window.__step(dt, y).then(() => getComputedStyle(document.getElementById('bar')).width)",
+                              [wc.step_ms(n, 10), y])
+            widths.append(round(float(r[:-2])))
+        max_y = page.evaluate("() => document.documentElement.scrollHeight - innerHeight")
+        self.assertEqual(widths, [100, round(100 + 200 * 1100 / max_y), round(100 + 200 * 2200 / max_y)])
 
     def test_a_scroll_with_no_native_frame_is_a_stall(self) -> None:
         wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video>",

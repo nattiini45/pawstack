@@ -95,6 +95,7 @@ CLOCK = r"""
   }
   const stepAnimations = () => {
     for (const a of document.getAnimations()) {
+      if (a.timeline !== document.timeline) continue;
       if (!owned.has(a)) {
         if (a.playState === 'finished' || a.playState === 'idle') continue;
         a.__rate = animRate.get.call(a);
@@ -242,6 +243,7 @@ CLOCK = r"""
     const stalls = await sync();
     vt += dtMs;
     adopt();
+    stepAnimations();
     if (y !== null) {
       const before = window.scrollY;
       window.scrollTo({ top: y, left: 0, behavior: 'instant' });
@@ -477,6 +479,8 @@ def spacing_failure(p: dict, rate: Fraction) -> str | None:
     for i, t in enumerate(ticks):
         if t is None:
             return f"frame {i} has no timestamp: uneven frame spacing cannot be ruled out"
+        if i and t <= ticks[i - 1]:
+            return f"frame {i} repeats the timestamp of frame {i - 1} or goes back: uneven frame spacing"
         at, want = (t - ticks[0]) * tick, Fraction(i) / rate
         if abs(at - want) > tick / 2:
             return f"frame {i} at {float(at):.4f} s, expected {float(want):.4f} s: uneven frame spacing"
