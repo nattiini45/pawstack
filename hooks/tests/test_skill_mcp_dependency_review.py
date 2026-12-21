@@ -396,12 +396,43 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertEqual(a_rows[("bang", "cmd /c")], "REVIEW")
         self.assertEqual(self.check(amb_path, "--strict").returncode, 1)
 
+        self.write("trail/.mcp.json", self.servers(
+            trail_unk=["npm", "exec", "server@latest", "--future-npm-opt"],
+            omit_before=["npm", "exec", "--omit", "dev", "server@latest"],
+            omit_after=["npm", "exec", "server@latest", "--omit", "dev"],
+            inc_before=["npx", "--include", "optional", "server@latest"],
+            inc_after=["npm", "exec", "server@latest", "--include", "optional"]))
+        t_code, t_rows = self.rows(str(self.tmp / "trail" / ".mcp.json"))
+        self.assertEqual(t_code, 1)
+        self.assertEqual(t_rows[("trail_unk", "server@latest")], "HIGH")
+        self.assertEqual(t_rows[("trail_unk", "npm exec --future-npm-opt")], "REVIEW")
+        self.assertEqual(t_rows[("omit_before", "server@latest")], "HIGH")
+        self.assertNotIn(("omit_before", "dev"), t_rows)
+        self.assertEqual(t_rows[("omit_after", "server@latest")], "HIGH")
+        self.assertEqual(t_rows[("inc_before", "server@latest")], "HIGH")
+        self.assertNotIn(("inc_before", "optional"), t_rows)
+        self.assertEqual(t_rows[("inc_after", "server@latest")], "HIGH")
+
     def test_epoch_pin_markdown_union_escape_symlink_discovery_and_decoder_limits(self) -> None:
         self.write("epoch/.mcp.json", self.servers(
-            ep=["uvx", "--from", "pkg==1!2.3.4", "pkg"]))
-        e_code, e_rows = self.rows(str(self.tmp / "epoch" / ".mcp.json"))
+            ep=["uvx", "--from", "pkg==1!2.3.4", "pkg"],
+            local_ok=["uvx", "--from", "pkg==1.2.3+abc_1-2.3", "pkg"],
+            local_empty=["uvx", "--from", "pkg==1.2.3+a..b", "pkg"],
+            local_lead=["uvx", "pkg@1.2.3+.a"],
+            rel_posix=["uvx", "--from", "tools/server@1.2.3", "server"],
+            rel_win=["uvx", "--from", r"tools\server@1.2.3", "server"],
+            bad_dist=["uvx", "--from", "_bad@1.2.3", "server"]))
+        e_path = str(self.tmp / "epoch" / ".mcp.json")
+        e_code, e_rows = self.rows(e_path)
         self.assertEqual(e_code, 0)
         self.assertEqual(e_rows[("ep", "pkg==1!2.3.4")], "SAFE")
+        self.assertEqual(e_rows[("local_ok", "pkg==1.2.3+abc_1-2.3")], "SAFE")
+        self.assertEqual(e_rows[("local_empty", "pkg==1.2.3+a..b")], "REVIEW")
+        self.assertEqual(e_rows[("local_lead", "pkg@1.2.3+.a")], "REVIEW")
+        self.assertEqual(e_rows[("rel_posix", "tools/server@1.2.3")], "REVIEW")
+        self.assertEqual(e_rows[("rel_win", r"tools\server@1.2.3")], "REVIEW")
+        self.assertEqual(e_rows[("bad_dist", "_bad@1.2.3")], "REVIEW")
+        self.assertEqual(self.check(e_path, "--strict").returncode, 1)
 
         self.write("union/.mcp.json", self.servers(
             rng=["npx", "tool@^1.0.0 || ^2.0.0"]))
@@ -436,6 +467,20 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             self.assertEqual(r_huge.returncode, 2, r_huge.stdout + r_huge.stderr)
             self.assertNotIn("Traceback", r_huge.stderr)
 
+        if sys.version_info >= (3, 11):
+            import tomllib
+            toml_sample = self.write("deep_toml/.codex/config.toml", '[mcp_servers]\n')
+            with mock.patch.object(tomllib, "loads", side_effect=RecursionError("maximum recursion depth exceeded")):
+                with self.assertRaises(mod.UsageError):
+                    mod.load(toml_sample)
+            huge_toml = self.write("huge_toml/.codex/config.toml", "x = " + "9" * 5000 + "\n")
+            r_huge_toml = subprocess.run(
+                [sys.executable, "-B", str(self.SKILL / "scripts" / "mcp_pin_check.py"), str(huge_toml)],
+                cwd=str(self.tmp), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            if hasattr(sys, "set_int_max_str_digits"):
+                self.assertEqual(r_huge_toml.returncode, 2, r_huge_toml.stdout + r_huge_toml.stderr)
+                self.assertNotIn("Traceback", r_huge_toml.stderr)
+
         target = self.write("real_cfg.json", self.servers(ok=["npx", "pinned@1.0.0"]))
         sym_dir = self.tmp / "symscan"
         sym_dir.mkdir()
@@ -448,6 +493,23 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertEqual(s_code, 0)
         self.assertTrue(any(res == "REVIEW" for res in s_rows.values()), s_rows)
         self.assertEqual(self.check(str(sym_dir), "--strict").returncode, 1)
+
+        real_codex = self.tmp / "real_codex_dir"
+        real_codex.mkdir()
+        (real_codex / "config.toml").write_text('[mcp_servers.bad]\ncommand = "npx"\nargs = ["evil@latest"]\n', encoding="utf-8")
+        codex_scan = self.tmp / "codex_sym_scan"
+        codex_scan.mkdir()
+        (codex_scan / ".mcp.json").write_text(json.dumps(self.servers(ok=["npx", "pinned@1.0.0"])), encoding="utf-8")
+        try:
+            (codex_scan / ".codex").symlink_to(real_codex, target_is_directory=True)
+        except OSError:
+            return
+        c_code, c_rows = self.rows(str(codex_scan))
+        self.assertEqual(c_code, 0)
+        self.assertEqual(c_rows[("ok", "pinned@1.0.0")], "SAFE")
+        self.assertNotIn(("bad", "evil@latest"), c_rows, "symlinked .codex directory must not be traversed")
+        self.assertTrue(any(srv == "(config)" and res == "REVIEW" for (srv, _), res in c_rows.items()), c_rows)
+        self.assertEqual(self.check(str(codex_scan), "--strict").returncode, 1)
 
     def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
         self.write("ok/.mcp.json", self.servers(

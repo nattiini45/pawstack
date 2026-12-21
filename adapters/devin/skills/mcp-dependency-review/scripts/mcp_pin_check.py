@@ -40,7 +40,7 @@ NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "-
                    "--logs-dir", "--logs-max", "--fetch-retries", "--fetch-timeout", "--cafile", "--proxy",
                    "--https-proxy", "--noproxy", "--user-agent", "--auth-type", "--cert", "--key", "--maxsockets",
                    "--min-release-age", "--otp", "--scope", "--which", "--cwd", "--dir", "--filter", "--config",
-                   "--config-file"}
+                   "--config-file", "--omit", "--include"}
 NPM_BOOL_FLAGS = {"-y", "--yes", "--no", "-q", "--quiet", "-s", "--silent", "-d", "--dd", "--ddd", "-v", "--verbose",
                   "--offline", "--prefer-offline", "--prefer-online", "--ignore-scripts", "--no-install", "--install",
                   "--workspaces", "--include-workspace-root", "--no-workspaces", "--no-package-lock", "--package-lock",
@@ -76,7 +76,8 @@ _NUM = r"(?:0|[1-9][0-9]*)"
 _PRE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _BLD = r"[0-9A-Za-z-]+"
 SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BLD}(?:\.{_BLD})*)?$", re.ASCII)
-PEP440 = re.compile(r"^(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z.]+)?$", re.ASCII)
+PEP440 = re.compile(r"^(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$", re.ASCII)
+PY_DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", re.ASCII)
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
 
@@ -148,19 +149,22 @@ def classify_npm(spec: str) -> dict:
 
 def classify_python(spec: str) -> dict:
     if spec.startswith(("-e", ".", "/", "~", "git+", "hg+", "svn+", "bzr+")) or "://" in spec or " @ " in spec or \
+            "/" in spec or "\\" in spec or re.match(r"^[A-Za-z]:[\\/]", spec) or \
             spec.endswith((".whl", ".tar.gz", ".zip")):
         return finding("REVIEW", spec, "local, URL or VCS source: review the source and its integrity")
     name = re.sub(r"\[[^\]]*\]", "", spec)
     if "$" in name or "{" in name:
         return finding("REVIEW", spec, "unresolved substitution in the selector")
     if "@" in name:
-        version = name.split("@", 1)[1]
+        dist_name, version = name.split("@", 1)
+        if not PY_DIST_NAME.fullmatch(dist_name):
+            return finding("REVIEW", spec, "non-literal distribution name")
         if version == "latest":
             return finding("HIGH", spec, "'@latest' resolves to whatever is newest")
         if PEP440.match(version):
             return finding("SAFE", spec, "exact version (direct selector only)")
         return finding("REVIEW", spec, "unrecognised version selector")
-    m = re.match(r"^[A-Za-z0-9._-]+\s*(===?)\s*(\S+)$", name)
+    m = re.match(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*(===?)\s*(\S+)$", name)
     if m:
         operand = m.group(2)
         if PEP440.match(operand):
@@ -224,7 +228,7 @@ def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bo
         i += 1
     if packages:
         return [*[classify_npm(p) for p in packages], *extra]
-    if positional and not has_call and not ambiguous:
+    if positional and not has_call:
         return [classify_npm(positional[0]), *extra]
     if extra:
         return extra
@@ -513,7 +517,7 @@ def load(path: Path) -> dict:
             raise UsageError(f"{path}: TOML needs Python 3.11 or newer") from exc
         try:
             return tomllib.loads(text)
-        except tomllib.TOMLDecodeError as exc:
+        except (tomllib.TOMLDecodeError, RecursionError, ValueError) as exc:
             raise UsageError(f"{path}: invalid TOML ({exc})") from exc
     try:
         try:
@@ -571,7 +575,7 @@ def discover(root: Path) -> tuple[list[Path], list[Path]]:
         for p in entries:
             is_config_name = p.name in CONFIG_NAMES or (p.name == "config.toml" and in_codex)
             if p.is_symlink():
-                if is_config_name:
+                if is_config_name or p.name == ".codex":
                     skipped_symlinks.append(p)
                 continue
             if p.is_dir():
