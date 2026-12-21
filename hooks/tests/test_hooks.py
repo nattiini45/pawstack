@@ -7997,6 +7997,29 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual(out.read_bytes(), b"good clip")
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["o.json", "o.mp4"])
 
+    def test_a_good_output_linked_to_a_failed_destination_is_never_replaced(self) -> None:
+        wc = self.load()
+        for name, failed, chain in (("o.mp4", "o.failed.mp4", False), ("o.json", "o.failed.json", False), ("o.mp4", "o.failed.mp4", True)):
+            with self.subTest(name=name, chain=chain):
+                for leftover in self.tmp.iterdir():
+                    leftover.unlink()
+                (self.tmp / failed).write_bytes(b"last good output")
+                if chain:
+                    (self.tmp / "hop").symlink_to(failed)
+                    (self.tmp / name).symlink_to("hop")
+                else:
+                    (self.tmp / name).symlink_to(failed)
+                before = sorted(p.name for p in self.tmp.iterdir())
+                tmp = wc.partial_path(self.tmp / "o.mp4")
+                tmp.write_bytes(b"failed clip")
+                with self.assertRaises(wc.UsageError):
+                    wc.publish(tmp, self.tmp / "o.mp4", {"verdict": "fail"}, passed=False)
+                self.assertTrue((self.tmp / name).is_symlink())
+                self.assertEqual((self.tmp / name).read_bytes(), b"last good output")
+                self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), before)
+                with self.assertRaises(wc.UsageError):
+                    wc.refuse_linked_outputs(self.tmp / "o.mp4")
+
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
         self.assertIn("window.top !== window", clock.split("window.__captureClock = true")[0])

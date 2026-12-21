@@ -908,6 +908,23 @@ def refuse_non_files(paths: list[Path]) -> None:
             raise UsageError(f"{path} exists and is not a regular file; pick another OUT")
 
 
+def _place(path: str) -> str:
+    return os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))
+
+
+def refuse_linked_outputs(out: Path) -> None:
+    """A failed capture goes to NAME.failed.*, so the last good clip or manifest must not be a link through those paths."""
+    failed = output_paths(out)[2:]
+    blocked = {_place(str(f)) for f in failed}
+    for good in output_paths(out)[:2]:
+        hop, seen = str(good), set()
+        while os.path.islink(hop) and hop not in seen and len(seen) < 40:
+            seen.add(hop)
+            hop = _place(os.path.join(os.path.dirname(hop), os.readlink(hop)))
+            if hop in blocked:
+                raise UsageError(f"{good} links to {Path(hop).name}, where a failed capture would be written; pick another OUT")
+
+
 def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
     """Move a finished capture into place. A failed one goes beside OUT as NAME.failed.mp4, so OUT keeps the last good clip.
 
@@ -917,6 +934,8 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
     side = final.with_suffix(".json")
     try:
         refuse_non_files([final, side])
+        if not passed:
+            refuse_linked_outputs(out)
     except UsageError:
         tmp.unlink(missing_ok=True)
         raise
@@ -1000,6 +1019,7 @@ def record(args: argparse.Namespace) -> int:
     need_tool("ffmpeg")
     need_tool("ffprobe")
     refuse_non_files(output_paths(out))
+    refuse_linked_outputs(out)
     try:
         from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:
