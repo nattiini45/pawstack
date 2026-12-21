@@ -138,7 +138,10 @@ def main(argv: list[str]) -> None:
         fail(f"rubric.md criterion keys must be distinct: {' '.join(dup)}")
     if "note" in keys:
         fail("rubric.md criterion keys must not be 'note' (the judge's note field)")
-    W = {m[1]: int(m[2]) for m in crits if m[2] is not None}
+    try:
+        W = {m[1]: int(m[2]) for m in crits if m[2] is not None}
+    except ValueError:
+        fail("rubric.md criterion weight is out of range")
     G = [m[1] for m in crits if m[3] is not None]
     C = [m[1] for m in crits if m[2] is None and m[3] is None]  # decided by a program, not a judge
     if not W or sum(W.values()) == 0:
@@ -157,7 +160,10 @@ def main(argv: list[str]) -> None:
     k = re.findall(r"^\s*(?:[-*]\s*)?k\s*[:=]\s*(\d+)\s*$", text(os.path.join(D, "PLAN.md")), re.M)
     if len(k) != 1:
         fail("PLAN.md needs exactly one 'k: <trials per arm and task>' line")
-    reps = int(k[0])
+    try:
+        reps = int(k[0])
+    except ValueError:
+        fail("PLAN.md k value is out of range")
     if reps < 2:
         fail("k must be at least 2")
 
@@ -368,7 +374,7 @@ def main(argv: list[str]) -> None:
             ci, verdict = "n/a", ""
         else:
             ci = f"{p[0]:+.1f} [{p[1]:+.1f}, {p[2]:+.1f}]"
-            win = floor is not None and p[1] > 0 and p[0] > floor
+            win = floor is not None and p[1] > 0 and p[0] > floor + 1e-12
             verdict = ("floor" if aa else "incomplete") if v == "aa" else "win" if win else "loss" if p[2] < 0 else "tie"
             if verdict in ("win", "tie") and hold:
                 verdict = "incomplete"
@@ -387,7 +393,8 @@ def main(argv: list[str]) -> None:
         print(f"{v:12}" + "".join(f"{x:16.1f}" for x in per) + f"{gap:6.1f}  {ci:>22} {verdict:>8}{pk:>7} {words:6.0f} {tok:6.0f}  ".replace("   nan", "   n/a")
               + " ".join(f"{c:6.1f}" for c in crit))
 
-    print("\njudge disagreement on the same trial, > 1 point or a different gate call (fix the criterion wording, then rejudge):")
+    advice = " (fix the criterion wording, then rejudge)" if SET == "tasks" else ""
+    print(f"\njudge disagreement on the same trial, > 1 point or a different gate call{advice}:")
     flag, compared = False, 0
     for v in arms:
         bs = [c for c in cells if CELL.match(c)[1] == v]

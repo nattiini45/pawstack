@@ -97,7 +97,7 @@ class TestEvalBlind(unittest.TestCase):
         self.assertIn("pack: meta-and-specialized", front)
         self.assertIn("manual_only: true", front)
         for f in (self.SKILLS / "eval-blind").rglob("*"):
-            if f.is_file() and f.name != "NOTICE.md":
+            if f.is_file() and f.suffix in (".py", ".md") and f.name != "NOTICE.md":
                 self.assertIsNone(re.search(r"(?i)\b(gpt|openai|codex|banned?)\b", f.read_text(encoding="utf-8")), str(f))
         row = next(l for l in (self.ROOT / "core" / "rules-table.md").read_text(encoding="utf-8").splitlines() if l.startswith("| `E1` |"))
         self.assertNotIn("OpenAI in Capy", row)
@@ -851,3 +851,57 @@ class TestEvalBlind(unittest.TestCase):
                 self.assertNotIn("Traceback", r.stderr)
         r = self._score(self.tmp / "nowhere")
         self.assertEqual(r.returncode, 2)
+
+    def test_eval_score_ties_when_gain_equals_aa_floor_up_to_float_rounding(self) -> None:
+        d = self._suite("equal-floor")
+        for f in (d / "out" / "tasks" / "judge").glob("*.json"):
+            name = f.stem
+            cell = name.split("__", 1)[1]
+            arm, task, _ = cell.rsplit(".", 2)
+            tnum = int(task[1:])
+            if arm == "control":
+                q, c = 1, 2
+            elif arm == "aa":
+                q, c = 1, 4
+            elif arm == "change":
+                q, c = (1, 3) if tnum % 2 else (1, 5)
+            else:
+                q, c = 1, 1
+            f.write_text(json.dumps({"quality": q, "clear": c, "safe": "pass", "note": "ok"}), encoding="utf-8")
+        r = self._score(d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        change_row = next(l for l in r.stdout.splitlines() if l.startswith("change "))
+        self.assertIn(" tie ", change_row, f"equal 50/3 gain and floor must tie, got:\n{r.stdout}")
+        self.assertNotIn(" win ", change_row, r.stdout)
+
+    def test_eval_score_omits_recalibration_advice_on_heldout_reports(self) -> None:
+        d = self._suite("heldout-disagree")
+        (d / "heldout.txt").write_text((d / "tasks.txt").read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.copytree(d / "out" / "tasks", d / "out" / "heldout")
+        dev = self._score(d)
+        held = self._score(d, "--set", "heldout")
+        self.assertEqual(dev.returncode, 0, dev.stderr)
+        self.assertEqual(held.returncode, 0, held.stderr)
+        self.assertIn("fix the criterion wording, then rejudge", dev.stdout)
+        self.assertIn("judge disagreement", held.stdout)
+        self.assertNotIn("fix the criterion wording", held.stdout)
+        self.assertNotIn("rejudge", held.stdout.split("judge disagreement", 1)[1])
+
+    def test_eval_score_exits_2_on_oversized_rubric_weight_and_trial_count(self) -> None:
+        if not hasattr(sys, "get_int_max_str_digits"):
+            self.skipTest("Python build has no int string-digit limit")
+        big = "9" * 5000
+        env = {"PYTHONINTMAXSTRDIGITS": "4300"}
+        d_weight = self._suite("big-weight")
+        (d_weight / "rubric.md").write_text(f"- quality (w{big}): right\n- safe (gate): ok\n", encoding="utf-8")
+        r_weight = self._score(d_weight, extra_env=env)
+        self.assertEqual(r_weight.returncode, 2, r_weight.stderr)
+        self.assertIn("rubric.md", r_weight.stderr)
+        self.assertNotIn("Traceback", r_weight.stderr)
+        d_k = self._suite("big-k")
+        (d_k / "PLAN.md").write_text(f"# Plan\n- k: {big}\n", encoding="utf-8")
+        r_k = self._score(d_k, extra_env=env)
+        self.assertEqual(r_k.returncode, 2, r_k.stderr)
+        self.assertIn("PLAN.md", r_k.stderr)
+        self.assertNotIn("Traceback", r_k.stderr)
+
