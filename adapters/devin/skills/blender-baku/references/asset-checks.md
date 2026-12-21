@@ -70,6 +70,19 @@ Samples every mesh's evaluated world-space vertices on each frame (`--frames 1,1
 
 An exporter or importer that is not available is exit 2, not a pass. `--out` must be a new path ending in `.glb` or `.fbx` to match `--format` (`.gltf` is read as `--file` input only); without it the export lives in a temporary folder. Only the active action of each armature drives the comparison: check other actions by making each active in a copy of the file.
 
+## Bounds fit for a generated replacement
+
+A remeshed or generated mesh that stands in for an existing one is a different mesh of the same surface, so faces cannot be matched. Measure it by surface distance in the source mesh's local units: one uniform scale and offset taken from the axis-aligned bounding boxes, never a rotation. Sample evenly both ways (result surface against the source, source surface against the placed result), up to 20,000 points per side. Sample face interiors, not vertices alone: a hole has no vertex to sample, so vertex-only distance passes it. Distances are fractions of the source's bounding-box diagonal:
+
+- at most 5% of either side's sampled points may lie farther than 2%;
+- none may lie farther than 10%.
+
+One exception, result-to-source pass only: a point that lies behind the nearest source face inside a closed source volume passes, because copied parts are closed with hidden contact or cap faces. Only such verified hidden contact or cap samples are exempt; every other point keeps both bounds, and the source-to-result check stays complete. A result outside either bound is not a replacement for that mesh: fix it, or get the owner's call before using it.
+
+## Measure the reference first
+
+Before modelling from a reference image, measure it. Without a known edge, a ruler or a calibration point, the image gives proportions only: never write a size in millimetres or metres from pixels alone, and record where each number came from.
+
 ## Prove the install first
 
 `scripts/make_test_asset.py` writes a small rigged asset (`TestRig`, skinned `Body` tube and `Hat` box, action `Wave`, frames 1-24) that passes both checks. `--defect flipped-normal|missing-uv|unweighted-vertex|floating-part|z-fighting|zero-area-face` plants one fault; each must exit 1 naming its check. For the round trip, move one vertex in the exported GLB's position buffer and re-run with `--file`: `positions` must fail.

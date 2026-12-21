@@ -20,3 +20,4 @@ Run Blender steps as `blender -b --python-exit-code 1 --python <script> -- <flag
 - The rigger tunes to a pigeon-like build (scale factor from height); long necks, long tails and raptors show their misfits in the sheets first.
 - `--custom-anim-script` runs Python inside Blender: owner-written or reviewed files only.
 - Ubuntu's Blender logs a Draco `ERROR` on every glTF export; it is harmless when the file is written.
+- Rigging a humanoid or quadruped with Rigify instead: place the meta-rig from mesh slices measured by height, give elbows and knees a slight bend (straight limbs crash the pole-angle step), never generate from a hidden meta-rig, bind with automatic weights, and check test poses from several views before animating.

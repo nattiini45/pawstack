@@ -25,3 +25,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Ideas credited, nothing copied
+
+The Rigify line in `references/pipeline.md` is pawstack's own wording. Its idea (a measured meta-rig, bent limbs, no generation from a hidden meta-rig, automatic weights, test poses) is credited to github.com/laurentvv/generator-assets at commit 2645d610e79411a781776fbceaf35cd7d9cb9ea6. No text or code from it is copied, so no licence from it applies here; the THIRD_PARTY.md file in the pawstack repository lists it.
