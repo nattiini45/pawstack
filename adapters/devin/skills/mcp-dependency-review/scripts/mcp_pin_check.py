@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""mcp_pin_check.py - static pin check of MCP server configs (Python 3.10+, standard library only).
+
+  mcp_pin_check.py [PATH ...] [--json] [--strict] [--allow-empty]
+
+PATH is a config file or a directory searched for known config names (default: the current directory;
+.git, node_modules and virtualenvs are skipped). Reads JSON and JSONC (`mcpServers`, `servers`,
+`mcp_servers`, `context_servers`, `mcp.servers`) and Codex TOML (`[mcp_servers.*]`, Python 3.11+).
+
+Each package or image a server would start is classified, as text only:
+  SAFE    exact version (npm `pkg@1.2.3`, Python `pkg==1.2.3` or `pkg@1.2.3`) or a full sha256 image digest
+  MEDIUM  a version range (`^`, `~`, `>=`, `==1.*`, ...)
+  HIGH    no version, a dist-tag such as `@latest` or `@next`, or an image tag without a digest
+  REVIEW  anything a version rule cannot judge: local paths, URLs, VCS sources, shells, unknown launchers
+SAFE covers the direct selector only, not the dependency tree, provenance or the server's behaviour.
+
+Nothing found in a config is ever executed, installed or resolved, and no network call is made.
+Values of env, headers and URL queries are never printed.
+Exit status: 0 no HIGH or MEDIUM (and no REVIEW with --strict), 1 otherwise, 2 usage, read or parse error,
+or nothing checked without --allow-empty.
+"""
+# pawstack's own code. Classification rules adapted from ECC's mcp-dependency-review skill (MIT); licence notice: NOTICE.md in this skill's folder.
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+CONFIG_NAMES = {".mcp.json", "mcp.json", "mcp_config.json", ".mcp.json.example", "mcp.json.example"}
+TOML_PATHS = (".codex/config.toml",)
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox"}
+MAX_DEPTH = 5
+SERVER_KEYS = ("mcpServers", "servers", "mcp_servers", "context_servers")
+SHELLS = {"sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"}
+NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "--workspace", "--node-options"}
+NPM_PKG_FLAGS = {"-p", "--package"}
+NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
+DOCKER_BOOL = {"--rm", "--init", "--interactive", "--tty", "--detach", "--privileged", "--read-only",
+               "--publish-all", "--no-healthcheck", "--oom-kill-disable", "--sig-proxy", "--disable-content-trust"}
+UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
+                  "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file"}
+UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
+SEMVER = re.compile(r"^[=v]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+PEP440 = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[0-9A-Za-z.]+)?$")
+DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
+
+
+class UsageError(Exception):
+    pass
+
+
+def finding(result: str, reference: str, why: str) -> dict:
+    return {"result": result, "reference": reference, "why": why}
+
+
+def classify_npm(spec: str) -> dict:
+    if spec.startswith((".", "/", "~", "file:", "link:")) or re.match(r"^[A-Za-z]:[\\/]", spec):
+        return finding("REVIEW", spec, "local path: no version rule applies")
+    if "://" in spec or spec.startswith(("git+", "git:", "github:", "gitlab:", "bitbucket:", "npm:")) or \
+            (not spec.startswith("@") and "/" in spec):
+        return finding("REVIEW", spec, "URL, VCS or alias source: review the source and its integrity")
+    _, sep, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
+    if not sep or not version:
+        return finding("HIGH", spec, "no version: a later run can start different code")
+    if SEMVER.match(version):
+        return finding("SAFE", spec, "exact version (direct selector only)")
+    if re.search(r"[\^~<>=*| ,]", version) or re.fullmatch(r"[xX]|\d+(?:\.(?:\d+|[xX])){0,2}", version):
+        return finding("MEDIUM", spec, "version range: resolution can move inside it")
+    return finding("HIGH", spec, f"dist-tag '{version}' can be moved to other code")
+
+
+def classify_python(spec: str) -> dict:
+    if spec.startswith(("-e", ".", "/", "~", "git+", "hg+", "svn+", "bzr+")) or "://" in spec or " @ " in spec or \
+            spec.endswith((".whl", ".tar.gz", ".zip")):
+        return finding("REVIEW", spec, "local, URL or VCS source: review the source and its integrity")
+    name = re.sub(r"\[[^\]]*\]", "", spec)
+    if "@" in name:
+        version = name.split("@", 1)[1]
+        if version == "latest":
+            return finding("HIGH", spec, "'@latest' resolves to whatever is newest")
+        if PEP440.match(version):
+            return finding("SAFE", spec, "exact version (direct selector only)")
+        return finding("REVIEW", spec, "unrecognised version selector")
+    m = re.match(r"^[A-Za-z0-9._-]+\s*(===?)\s*([^,;\s]+)$", name)
+    if m and "*" not in m.group(2):
+        return finding("SAFE", spec, "exact version (direct selector only)")
+    if re.search(r"[<>=!~,*]", name):
+        return finding("MEDIUM", spec, "version range: resolution can move inside it")
+    if re.match(r"^[A-Za-z0-9._-]+$", name):
+        return finding("HIGH", spec, "no version: a later run can start different code")
+    return finding("REVIEW", spec, "unrecognised selector")
+
+
+def classify_image(image: str) -> dict:
+    if "$" in image or "{" in image:
+        return finding("REVIEW", image, "image name comes from a variable")
+    if DIGEST.search(image):
+        return finding("SAFE", image, "full sha256 digest (direct image only)")
+    if "@sha256:" in image or "@" in image:
+        return finding("REVIEW", image, "malformed digest: needs 64 hex characters")
+    return finding("HIGH", image, "tag without digest: tags, 'latest' included, can move")
+
+
+def npm_like(args: list[str], label: str) -> list[dict]:
+    packages, positional, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            positional.extend(args[i + 1:])
+            break
+        key = a.split("=", 1)[0]
+        if key in NPM_CALL_FLAGS:
+            return [finding("REVIEW", f"{label} {key}", "shell string: the package cannot be isolated")]
+        if key in NPM_PKG_FLAGS:
+            if "=" in a:
+                packages.append(a.split("=", 1)[1])
+            elif i + 1 < len(args):
+                packages.append(args[i + 1])
+                i += 1
+        elif key in NPM_VALUE_FLAGS:
+            i += 0 if "=" in a else 1
+        elif not a.startswith("-"):
+            positional.append(a)
+            if not packages:
+                break
+        i += 1
+    if packages:
+        return [classify_npm(p) for p in packages]
+    if positional:
+        return [classify_npm(positional[0])]
+    return [finding("REVIEW", label, "no package found in the arguments")]
+
+
+def docker_like(args: list[str], label: str) -> list[dict]:
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if not a.startswith("-"):
+            break
+        if "=" in a or a in DOCKER_BOOL or re.match(r"^-[itdP]+$", a):
+            i += 1
+        else:
+            i += 2
+    if i >= len(args):
+        return [finding("REVIEW", label, "no image found in the arguments")]
+    return [classify_image(args[i])]
+
+
+def uv_like(args: list[str], label: str) -> list[dict]:
+    out, base, i = [], None, 0
+    while i < len(args):
+        a = args[i]
+        key, has_eq = a.split("=", 1)[0], "=" in a and a.startswith("--")
+        value = a.split("=", 1)[1] if has_eq else (args[i + 1] if i + 1 < len(args) else "")
+        if key == "--with":
+            out.append(classify_python(value))
+            i += 1 if has_eq else 2
+            continue
+        if key in ("--from", "--spec"):
+            base = value
+            i += 1 if has_eq else 2
+            continue
+        if key in UV_REVIEW_FLAGS:
+            out.append(finding("REVIEW", f"{label} {key}", "editable or requirements file: review the source"))
+            i += 1 if has_eq else 2
+            continue
+        if key in UV_VALUE_FLAGS:
+            i += 1 if has_eq else 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        if base is None:
+            base = a
+        break
+    if base is None:
+        return out or [finding("REVIEW", label, "no package found in the arguments")]
+    return [classify_python(base), *out]
+
+
+def tool_name(command: str) -> str:
+    name = re.split(r"[\\/]", command.strip())[-1].lower()
+    return re.sub(r"\.(cmd|exe|bat|ps1)$", "", name)
+
+
+def classify_command(argv: list[str]) -> list[dict]:
+    if not argv or not isinstance(argv[0], str) or not argv[0].strip():
+        return [finding("REVIEW", "(none)", "no command")]
+    tool, args = tool_name(argv[0]), [str(a) for a in argv[1:]]
+    if tool == "cmd" and args[:1] and args[0].lower() in ("/c", "/k") and len(args) > 1:
+        return classify_command(args[1:])
+    if tool in SHELLS:
+        flag = next((a for a in args if a.lower() in ("-c", "-command", "/c", "/k", "-lc")), "")
+        return [finding("REVIEW", f"{tool} {flag}".strip(), "shell wrapper: the started code cannot be isolated")]
+    if tool == "npx" or tool == "bunx":
+        return npm_like(args, tool)
+    if (tool == "npm" and args[:1] in (["exec"], ["x"])) or (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) \
+            or (tool == "bun" and args[:1] == ["x"]):
+        return npm_like(args[1:], f"{tool} {args[0]}")
+    if tool in ("docker", "podman", "nerdctl"):
+        if args[:1] == ["run"]:
+            return docker_like(args[1:], tool)
+        if args[:2] == ["container", "run"]:
+            return docker_like(args[2:], tool)
+        return [finding("REVIEW", f"{tool} {' '.join(args[:1])}".strip(), "container command other than run")]
+    if tool == "uvx":
+        return uv_like(args, tool)
+    if tool == "uv" and args[:2] == ["tool", "run"]:
+        return uv_like(args[2:], "uv tool run")
+    if tool == "pipx" and args[:1] == ["run"]:
+        return uv_like(args[1:], "pipx run")
+    return [finding("REVIEW", tool, "local binary or unknown launcher: no version rule applies")]
+
+
+def safe_url(url: str) -> str:
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^@/?#]*@)?([^/?#]*)([^?#]*)", url.strip())
+    return f"{m.group(1)}://{m.group(2)}{m.group(3)}" if m else "(unparsable url)"
+
+
+def classify_server(entry) -> list[dict]:
+    if not isinstance(entry, dict):
+        return [finding("REVIEW", "(entry)", "server entry is not an object")]
+    out = []
+    if isinstance(entry.get("image"), str):
+        out.append(classify_image(entry["image"]))
+    url = next((entry[k] for k in ("url", "serverUrl", "httpUrl") if isinstance(entry.get(k), str)), None)
+    if url:
+        out.append(finding("REVIEW", safe_url(url), "remote server: its host decides what code runs"))
+    command = entry.get("command")
+    if isinstance(command, list):
+        out.extend(classify_command([str(c) for c in command] + list(entry.get("args") or [])))
+    elif isinstance(command, str):
+        args = entry.get("args") or []
+        out.extend(classify_command([command, *args] if isinstance(args, list) else [command, str(args)]))
+    return out or [finding("REVIEW", "(entry)", "no command, image or url")]
+
+
+def strip_jsonc(text: str) -> str:
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            out.append(c)
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def load(path: Path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UsageError(f"{path}: cannot read ({exc})") from exc
+    if path.suffix == ".toml":
+        try:
+            import tomllib
+        except ImportError as exc:
+            raise UsageError(f"{path}: TOML needs Python 3.11 or newer") from exc
+        try:
+            return tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise UsageError(f"{path}: invalid TOML ({exc})") from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        try:
+            return json.loads(strip_jsonc(text))
+        except json.JSONDecodeError as exc:
+            raise UsageError(f"{path}: invalid JSON ({exc.msg} at line {exc.lineno})") from exc
+
+
+def servers_of(data) -> dict:
+    if not isinstance(data, dict):
+        return {}
+    found = {}
+    for key in SERVER_KEYS:
+        if isinstance(data.get(key), dict):
+            found.update(data[key])
+    mcp = data.get("mcp")
+    if isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict):
+        found.update(mcp["servers"])
+    return found
+
+
+def discover(root: Path) -> list[Path]:
+    hits = []
+    for rel in TOML_PATHS:
+        if (root / rel).is_file():
+            hits.append(root / rel)
+
+    def walk(d: Path, depth: int) -> None:
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            return
+        for p in entries:
+            if p.is_symlink():
+                continue
+            if p.is_dir() and depth < MAX_DEPTH and p.name not in SKIP_DIRS:
+                walk(p, depth + 1)
+            elif p.is_file() and p.name in CONFIG_NAMES:
+                hits.append(p)
+
+    walk(root, 0)
+    return hits
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Static pin check of MCP server configs; never runs a server.")
+    ap.add_argument("paths", nargs="*", help="config files or directories (default: current directory)")
+    ap.add_argument("--json", action="store_true", help="print findings as JSON")
+    ap.add_argument("--strict", action="store_true", help="REVIEW results also fail")
+    ap.add_argument("--allow-empty", action="store_true", help="exit 0 when no config is found")
+    a = ap.parse_args(argv)
+    try:
+        files = []
+        for raw in a.paths or ["."]:
+            p = Path(raw)
+            if p.is_dir():
+                files.extend(discover(p))
+            elif p.is_file():
+                files.append(p)
+            else:
+                raise UsageError(f"{raw}: no such file or directory")
+        rows = []
+        for f in files:
+            for name, entry in servers_of(load(f)).items():
+                for item in classify_server(entry):
+                    rows.append({"config": f.as_posix(), "server": str(name), **item})
+    except UsageError as exc:
+        print(f"mcp_pin_check: {exc}", file=sys.stderr)
+        return 2
+    if not files and not a.allow_empty:
+        print("mcp_pin_check: no MCP config found; nothing checked (pass --allow-empty to accept)", file=sys.stderr)
+        return 2
+    failing = {"HIGH", "MEDIUM"} | ({"REVIEW"} if a.strict else set())
+    code = 1 if any(r["result"] in failing for r in rows) else 0
+    counts = {k: sum(r["result"] == k for r in rows) for k in ("HIGH", "MEDIUM", "REVIEW", "SAFE")}
+    if a.json:
+        print(json.dumps({"configs": [f.as_posix() for f in files], "counts": counts, "findings": rows}, indent=2))
+        return code
+    print("| Config | Server | Reference | Result | Why |\n|---|---|---|---|---|")
+    for r in rows:
+        print(f"| {r['config']} | {r['server']} | `{r['reference']}` | {r['result']} | {r['why']} |")
+    print(f"\n{len(files)} config(s), {len(rows)} reference(s): " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+    print("No server was run. SAFE covers the direct selector only; this is not a full MCP security review.")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
