@@ -21,6 +21,11 @@ class TestPaidSpendProvenance(unittest.TestCase):
                      "never in a public or shipped asset folder"):
             self.assertIn(fact, line, fact)
 
+    def test_changelog_names_private_storage_not_a_sidecar_beside_the_asset(self) -> None:
+        text = (ROOT / "changelog.d" / "starred-repo-lessons.md").read_text(encoding="utf-8")
+        self.assertIn("private storage outside served and packaged folders", text)
+        self.assertNotIn("sidecar beside", text)
+
     def test_credit_file_names_its_pin(self) -> None:
         text = (ROOT / "third_party" / "scenario-godot-plugin.md").read_text(encoding="utf-8")
         self.assertEqual(text.splitlines()[0], "# scenario-godot-plugin (MIT)")

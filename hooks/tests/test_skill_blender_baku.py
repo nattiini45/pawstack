@@ -20,6 +20,8 @@ class TestBlenderBakuBoundsFit(unittest.TestCase):
                      "bounding-box diagonal", "20,000", "face interiors, not vertices alone"):
             self.assertIn(fact, text, fact)
         self.assertIn("proportions only", text)
+        self.assertIn("Only such verified hidden contact or cap samples are exempt", text)
+        self.assertIn("source-to-result check stays complete", text)
         body = self.body()
         self.assertIn("references/asset-checks.md", body)
         self.assertIn("bounds fit", body)

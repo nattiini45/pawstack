@@ -77,7 +77,7 @@ A remeshed or generated mesh that stands in for an existing one is a different m
 - at most 5% of either side's sampled points may lie farther than 2%;
 - none may lie farther than 10%.
 
-A part inside a closed source volume passes too (its points behind the nearest source face): that covers copied parts closed with hidden contact or cap faces. A result outside either bound is not a replacement for that mesh: fix it, or get the owner's call before using it.
+One exception, result-to-source pass only: a point that lies behind the nearest source face inside a closed source volume passes, because copied parts are closed with hidden contact or cap faces. Only such verified hidden contact or cap samples are exempt; every other point keeps both bounds, and the source-to-result check stays complete. A result outside either bound is not a replacement for that mesh: fix it, or get the owner's call before using it.
 
 ## Measure the reference first
 
