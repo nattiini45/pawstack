@@ -207,15 +207,31 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             self.assertEqual(safe_rows[(server, "tool@1.2.3")], "SAFE", server)
         self.write("res/.mcp.json", self.servers(
             strat=["uvx", "--from", "main-pkg==1.0.0", "--index-strategy", "unsafe-best-match", "--with", "unpinned-dep", "cmd"],
-            resol=["uv", "tool", "run", "--from", "main-pkg==1.0.0", "--resolution", "lowest", "--with", "unpinned-dep2", "cmd"]))
+            resol=["uv", "tool", "run", "--from", "main-pkg==1.0.0", "--resolution", "lowest", "--with", "unpinned-dep2", "cmd"],
+            cfg_sep=["uvx", "--from", "main-pkg==1.0.0", "--config-setting", "k=v", "--with", "extra-cfg", "cmd"],
+            cfg_eq=["uvx", "--from", "main-pkg==1.0.0", "--config-setting=k=v", "--with", "extra-cfgeq", "cmd"],
+            cfg_short=["uv", "tool", "run", "--from", "main-pkg==1.0.0", "-C", "k=v", "--with", "extra-c", "cmd"],
+            cfg_attached=["uvx", "--from", "main-pkg==1.0.0", "-Ck=v", "--with", "extra-catt", "cmd"],
+            unknown_opt=["uvx", "--from", "main-pkg==1.0.0", "--future-flag", "val", "--with", "extra-unk", "cmd"]))
         res_code, res_rows = self.rows(str(self.tmp / "res" / ".mcp.json"))
         self.assertEqual(res_code, 1)
-        self.assertEqual(res_rows[("strat", "main-pkg==1.0.0")], "SAFE")
-        self.assertEqual(res_rows[("strat", "unpinned-dep")], "HIGH")
+        for server, extra in (
+            ("strat", "unpinned-dep"), ("resol", "unpinned-dep2"), ("cfg_sep", "extra-cfg"),
+            ("cfg_eq", "extra-cfgeq"), ("cfg_short", "extra-c"), ("cfg_attached", "extra-catt"),
+            ("unknown_opt", "extra-unk"),
+        ):
+            self.assertEqual(res_rows[(server, "main-pkg==1.0.0")], "SAFE", server)
+            self.assertEqual(res_rows[(server, extra)], "HIGH", server)
+        self.assertEqual(res_rows[("unknown_opt", "uvx --future-flag")], "REVIEW")
         self.assertNotIn(("strat", "unsafe-best-match"), res_rows)
-        self.assertEqual(res_rows[("resol", "main-pkg==1.0.0")], "SAFE")
-        self.assertEqual(res_rows[("resol", "unpinned-dep2")], "HIGH")
         self.assertNotIn(("resol", "lowest"), res_rows)
+
+        self.write("unk_only/.mcp.json", self.servers(
+            unk=["uvx", "--from", "main-pkg==1.0.0", "--future-flag", "val", "cmd"]))
+        u_code, u_rows = self.rows(str(self.tmp / "unk_only" / ".mcp.json"))
+        self.assertEqual(u_code, 0)
+        self.assertEqual(u_rows[("unk", "uvx --future-flag")], "REVIEW")
+        self.assertEqual(self.check(str(self.tmp / "unk_only" / ".mcp.json"), "--strict").returncode, 1)
 
     def test_docker_attach_and_annotation_operands_keep_a_pinned_image(self) -> None:
         digest = "c" * 64
@@ -227,33 +243,38 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
                                                      "--health-start-interval", "2s",
                                                      f"org/server:1.4.0@sha256:{digest}"]},
             "limits": {"command": "docker", "args": ["run", "-c", "512", "--cpu-quota", "50000", "--cpu-period",
-                                                     "100000", "--pids-limit", "64",
+                                                     "100000", "--pids-limit", "64", "--detach-keys", "ctrl-p,ctrl-q",
                                                      f"org/server:1.4.0@sha256:{digest}"]},
+            "pod": {"command": "podman", "args": ["run", "--pod", "mypod", f"org/server:1.4.0@sha256:{digest}"]},
         }})
         code, rows = self.rows()
         self.assertEqual(code, 0)
         self.assertEqual(rows[("attach", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
         self.assertEqual(rows[("health", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
         self.assertEqual(rows[("limits", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
+        self.assertEqual(rows[("pod", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
         for operand in ("stdin", "stdout", "note=value"):
             self.assertNotIn(("attach", operand), rows)
         for operand in ("30s", "5s", "3", "10s", "2s"):
             self.assertNotIn(("health", operand), rows)
-        for operand in ("512", "50000", "100000", "64"):
+        for operand in ("512", "50000", "100000", "64", "ctrl-p,ctrl-q"):
             self.assertNotIn(("limits", operand), rows)
+        self.assertNotIn(("pod", "mypod"), rows)
 
     def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
         self.write("ok/.mcp.json", self.servers(
             exec=["npm", "exec", "exe", "--package", "pinned@1.0.0"],
             x=["npm", "x", "exe", "--package", "pinned2@2.0.0"],
             log_sep=["npx", "--loglevel", "error", "pinned@1.0.0"],
-            log_eq=["npx", "--loglevel=error", "pinned@1.0.0"]))
+            log_eq=["npx", "--loglevel=error", "pinned@1.0.0"],
+            alias=["npx", "my-alias@npm:real-pkg@1.2.3"]))
         code, rows = self.rows(str(self.tmp / "ok" / ".mcp.json"))
         self.assertEqual(code, 0)
         self.assertEqual(rows[("exec", "pinned@1.0.0")], "SAFE")
         self.assertEqual(rows[("x", "pinned2@2.0.0")], "SAFE")
         self.assertEqual(rows[("log_sep", "pinned@1.0.0")], "SAFE")
         self.assertEqual(rows[("log_eq", "pinned@1.0.0")], "SAFE")
+        self.assertEqual(rows[("alias", "my-alias@npm:real-pkg@1.2.3")], "REVIEW")
         self.assertNotIn(("exec", "exe"), rows)
         self.assertNotIn(("x", "exe"), rows)
         self.assertNotIn(("log_sep", "error"), rows)

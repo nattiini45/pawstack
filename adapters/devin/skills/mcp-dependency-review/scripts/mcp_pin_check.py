@@ -45,7 +45,19 @@ UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index",
                   "--refresh-package", "--reinstall-package", "--index-strategy", "--resolution", "--prerelease",
                   "--fork-strategy", "--link-mode", "--python-preference", "--python-downloads",
                   "--allow-insecure-host", "--keyring-provider", "--no-binary-package", "--only-binary-package",
-                  "--no-build-isolation-package", "--torch-backend"}
+                  "--no-build-isolation-package", "--no-build-package", "--no-sources-package", "--torch-backend",
+                  "-C", "--config-setting", "--config-settings-package", "-b", "--build-constraint",
+                  "--python-platform", "--install-dir", "--ca-certs", "--pip-args"}
+UV_SHORT_VALUE_FLAGS = {"-C", "-p", "-f", "-c", "-P", "-b"}
+UV_BOOL_FLAGS = {"-q", "--quiet", "-v", "--verbose", "-n", "--no-cache", "--refresh", "--reinstall", "--offline",
+                 "--no-offline", "--isolated", "--no-config", "--no-env-file", "--no-progress", "--no-color",
+                 "--native-tls", "--no-native-tls", "--allow-existing", "--managed-python", "--no-managed-python",
+                 "--no-python-downloads", "--allow-python-downloads", "--compile-bytecode", "--no-compile-bytecode",
+                 "--no-build", "--no-binary", "--no-build-isolation", "--no-sources", "--no-verify-hashes",
+                 "--show-resolution", "--preview", "--no-preview", "-h", "--help", "-V", "--version",
+                 "--no-cache-dir", "--system-site-packages", "--fetch-missing-python", "--no-project",
+                 "--no-workspace", "--locked", "--frozen", "--all-extras", "--no-default-groups", "--no-dev",
+                 "--no-installer-metadata", "--lfs"}
 UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
 _NUM = r"(?:0|[1-9][0-9]*)"
 _PRE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -72,7 +84,9 @@ DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "-
                      "--blkio-weight", "--blkio-weight-device", "--device-read-bps", "--device-write-bps",
                      "--device-read-iops", "--device-write-iops", "--group-add", "--pull", "--log-opt",
                      "--label-file", "--dns-search", "--attach", "--annotation", "--mac-address", "--domainname",
-                     "--cgroup-parent", "--cgroupns", "--isolation", "--userns", "--storage-opt"}
+                     "--cgroup-parent", "--cgroupns", "--isolation", "--userns", "--storage-opt", "--detach-keys",
+                     "--pod", "--tz", "--umask", "--uidmap", "--gidmap", "--authfile", "--cgroups", "--sdnotify",
+                     "--subuidname", "--subgidname", "--device-cgroup-rule"}
 DOCKER_BOOL_SHORT = set("itdPq")
 DOCKER_VALUE_SHORT = set("cevpuhwlma")
 
@@ -99,6 +113,9 @@ def classify_npm(spec: str) -> dict:
     _, sep, version = spec[1:].partition("@") if spec.startswith("@") else spec.partition("@")
     if not sep or not version:
         return finding("HIGH", spec, "no version: a later run can start different code")
+    if version.startswith(("npm:", "jsr:", "file:", "link:", "git+", "git:", "github:", "gitlab:", "bitbucket:")) or \
+            "://" in version:
+        return finding("REVIEW", spec, "URL, VCS or alias source: review the source and its integrity")
     if SEMVER.match(version):
         return finding("SAFE", spec, "exact version (direct selector only)")
     if re.search(r"[\^~<>=*| ,]", version) or re.fullmatch(rf"[xX]|{_NUM}(?:\.(?:{_NUM}|[xX])){{0,2}}", version):
@@ -207,30 +224,73 @@ def docker_like(args: list[str], label: str) -> list[dict]:
     return [classify_image(args[i])]
 
 
+def _is_known_uv_flag(token: str) -> bool:
+    if token == "--":
+        return True
+    key = token.split("=", 1)[0]
+    if key in ("--with", "-w", "--from", "--spec") or key in UV_REVIEW_FLAGS or key in UV_VALUE_FLAGS or \
+            key in UV_BOOL_FLAGS:
+        return True
+    if len(token) > 2 and (token.startswith(("-w", "-e")) or token[:2] in UV_SHORT_VALUE_FLAGS):
+        return True
+    return token.startswith("-") and not token.startswith("--") and len(token) > 1 and set(token[1:]) <= set("qvnhV")
+
+
 def uv_like(args: list[str], label: str) -> list[dict]:
-    out, base, i = [], None, 0
+    out, base, i, after_unknown = [], None, 0, False
     while i < len(args):
         a = args[i]
+        if a == "--":
+            if base is None and i + 1 < len(args):
+                base = args[i + 1]
+            break
         key, has_eq = a.split("=", 1)[0], a.startswith("-") and "=" in a
         value = a.split("=", 1)[1] if has_eq else (args[i + 1] if i + 1 < len(args) else "")
-        if key == "--with":
+        if key in ("--with", "-w"):
             out.append(classify_python(value))
             i += 1 if has_eq else 2
+            after_unknown = False
+            continue
+        if a.startswith("-w") and len(a) > 2:
+            out.append(classify_python(a[3:] if a[2] == "=" else a[2:]))
+            i += 1
+            after_unknown = False
             continue
         if key in ("--from", "--spec"):
             base = value
             i += 1 if has_eq else 2
+            after_unknown = False
             continue
-        if key in UV_REVIEW_FLAGS:
-            out.append(finding("REVIEW", f"{label} {key}", "editable or requirements file: review the source"))
-            i += 1 if has_eq else 2
+        if key in UV_REVIEW_FLAGS or (a.startswith("-e") and len(a) > 2):
+            flag_name = key if key in UV_REVIEW_FLAGS else "-e"
+            out.append(finding("REVIEW", f"{label} {flag_name}", "editable or requirements file: review the source"))
+            i += 1 if (has_eq or (a.startswith("-e") and len(a) > 2)) else 2
+            after_unknown = False
             continue
         if key in UV_VALUE_FLAGS:
             i += 1 if has_eq else 2
+            after_unknown = False
             continue
-        if a.startswith("-"):
+        if len(a) > 2 and a[:2] in UV_SHORT_VALUE_FLAGS:
+            i += 1
+            after_unknown = False
+            continue
+        if key in UV_BOOL_FLAGS or (a.startswith("-") and not a.startswith("--") and len(a) > 1
+                                    and set(a[1:]) <= set("qvnhV")):
+            i += 1
+            after_unknown = False
+            continue
+        if a.startswith("-") and len(a) > 1:
+            out.append(finding("REVIEW", f"{label} {key}",
+                               "unknown option: review whether its operand hides a package or dependency"))
+            after_unknown = not has_eq
             i += 1
             continue
+        if after_unknown:
+            after_unknown = False
+            if base is not None or (i + 1 < len(args) and _is_known_uv_flag(args[i + 1])):
+                i += 1
+                continue
         if base is None:
             base = a
         break
