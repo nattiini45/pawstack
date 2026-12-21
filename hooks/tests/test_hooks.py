@@ -4994,6 +4994,16 @@ class TestBlenderAssetChecks(unittest.TestCase):
         none = {"bones": ["Root", "Mid", "Tip"], "actions": {}}
         self.assertFalse({c["id"]: c for c in core.compare_rig(src, none, frame_tol=0.5)}["actions"]["pass"])
 
+    def test_a_repeated_bone_name_lost_from_one_armature_still_fails(self) -> None:
+        core = self.core()
+        src = {"bones": ["Root", "Root"], "actions": {}}
+        checks = {c["id"]: c for c in core.compare_rig(src, {"bones": ["Root"], "actions": {}})}
+        self.assertFalse(checks["bones"]["pass"])
+        self.assertEqual((checks["bones"]["count"], checks["bones"]["where"]), (1, ["Root"]))
+        checks = {c["id"]: c for c in core.compare_rig(src, {"bones": ["Root", "Root", "Root"], "actions": {}})}
+        self.assertTrue(checks["bones"]["pass"])
+        self.assertEqual((checks["extra_bones"]["count"], checks["extra_bones"]["where"]), (1, ["Root"]))
+
     def test_tampered_glb_positions_are_found_by_the_reader_helper(self) -> None:
         glb = self.tmp / "tiny.glb"
         _write_tiny_glb(glb, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])

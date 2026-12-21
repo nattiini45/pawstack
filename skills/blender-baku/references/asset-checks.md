@@ -64,7 +64,7 @@ Samples every mesh's evaluated world-space vertices on each frame (`--frames 1,1
 |---|---|---|
 | `objects` | gate | source meshes missing by name after import |
 | `positions` | gate | any vertex further than `--tol` (0.0001 m) from its source vertex on any sampled frame, a non-finite position, an imported vertex outside the source bounds, or a source vertex nothing maps to. Imported vertices map to their nearest source vertex on the first sampled frame, so seam splits and reordering are fine; coincident source vertices are told apart by their motion over all sampled frames |
-| `bones` / `extra_bones` | gate / warning | source deform bones missing; bones the file adds |
+| `bones` / `extra_bones` | gate / warning | source deform bones missing; bones the file adds (counted per armature, so a name two armatures share counts twice) |
 | `actions`, `frame_range` | gate | source actions missing; each imported action pairs with one source action, exact name first, then FBX's `Rig\|Rig\|Wave` for `Wave`; ranges apart by more than `--frame-tol` (0.5) |
 | `motion` | warning | the source has actions but no mesh moves on the sampled frames, so `positions` proved little |
 

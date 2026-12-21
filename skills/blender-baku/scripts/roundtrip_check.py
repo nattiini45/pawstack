@@ -64,7 +64,7 @@ def _sample(scene, objects, frames):
 
 
 def _rig(scene):
-    bones = sorted({b.name for ob in scene.objects if ob.type == "ARMATURE" for b in ob.data.bones if b.use_deform})
+    bones = sorted(b.name for ob in scene.objects if ob.type == "ARMATURE" for b in ob.data.bones if b.use_deform)
     actions = {a.name: [float(a.frame_range[0]), float(a.frame_range[1])] for a in bpy.data.actions if a.users}
     return {"bones": bones, "actions": actions}
 

@@ -1028,10 +1028,10 @@ def match_actions(source_names, imported_names):
 
 def compare_rig(source, imported, frame_tol=0.5):
     """Bones, actions and action frame ranges of the source scene against the re-imported file."""
-    src_bones, imp_bones = set(source.get("bones") or []), set(imported.get("bones") or [])
-    missing_bones = sorted(src_bones - imp_bones)
-    extra = sorted(imp_bones - src_bones)
-    items = [item("bones", len(missing_bones), detail=f"{len(src_bones)} source bones, {len(imp_bones)} imported; missing listed", where=missing_bones),
+    src_bones, imp_bones = Counter(source.get("bones") or []), Counter(imported.get("bones") or [])
+    missing_bones = sorted((src_bones - imp_bones).elements())
+    extra = sorted((imp_bones - src_bones).elements())
+    items = [item("bones", len(missing_bones), detail=f"{sum(src_bones.values())} source bones, {sum(imp_bones.values())} imported; missing listed", where=missing_bones),
              item("extra_bones", len(extra), severity="warning", detail="bones the file adds (leaf or helper bones)", where=extra)]
     imp_actions = imported.get("actions") or {}
     src_actions = source.get("actions") or {}
