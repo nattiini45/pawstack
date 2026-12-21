@@ -233,6 +233,20 @@ class Unavailable(Exception):
     """The family cannot be served; callers fall back and label it."""
 
 
+def _link_slot_state(family_dir: Path, rev: str) -> str:
+    """For status: "unfetched" when the slot simply does not exist, "present" when an entry is there to verify, else why not."""
+    for path in (family_dir, family_dir / rev):
+        if os.path.islink(path):
+            return f"cache path {path.name} is a symlink; refused"
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return "unfetched"
+        except OSError as exc:
+            return f"cache path cannot be inspected ({exc.strerror or exc})"
+    return "present"
+
+
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
     env["HOME"] = os.devnull
@@ -385,14 +399,13 @@ def main(argv: list[str] | None = None) -> int:
             bad = 0
             for fam, pin in PINS.items():
                 if pin.get("kind") == "link":
-                    try:
-                        os.lstat(base / fam / pin["rev"])
-                    except FileNotFoundError:
+                    state = _link_slot_state(base / fam, pin["rev"])
+                    if state == "unfetched":
                         print(f"{fam}: link, not fetched {pin['url']}@{pin['rev']} ({pin['licence']})")
                         continue
-                    except OSError as exc:
+                    if state != "present":
                         bad += 1
-                        print(f"{fam}: UNAVAILABLE - {fam}: cache path cannot be inspected ({exc.strerror or exc})")
+                        print(f"{fam}: UNAVAILABLE - {state}")
                         continue
                 try:
                     verified_root(fam, base)
