@@ -445,8 +445,9 @@ def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
     """True when two near-parallel triangles share a patch of positive area lying within eps of both planes. Both
     are taken relative to a's first corner, b is projected along n onto a's plane, both are flattened on the
     dominant plane of n and clipped against each other, and the patch is lifted back onto a's plane to measure its
-    distance from b's plane. Both the patch's longest chord and its width (twice its area over that chord) must
-    exceed rounding noise, 1e-9 of the faces' size; touching along an edge or a corner does not count."""
+    distance from b's plane. Both the patch's longest chord and its width (twice its area over that chord), measured
+    in a's plane, must exceed rounding noise, 1e-9 of the faces' size; touching along an edge or a corner does not
+    count."""
     origin = tri_a[0]
     rel_a = [_sub(p, origin) for p in tri_a]
     rel_b = [_sub(p, origin) for p in tri_b]
@@ -466,17 +467,19 @@ def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
     if len(patch) < 3:
         return False
     size = max(_length(_sub(p, q)) for t in (rel_a, rel_b) for p in t for q in t)
-    across = max(math.hypot(p[0] - q[0], p[1] - q[1]) for p in patch for q in patch)
-    floor = 1e-9 * size * abs(n[k])
-    if across <= floor or abs(_polygon_area2(patch)) / across <= floor:
-        return False
+    lifted = []
     for x, y in patch:
         p = [0.0, 0.0, 0.0]
         p[u], p[v] = x, y
         p[k] = -(n[u] * x + n[v] * y) / n[k]
-        if abs(_dot(n_b, _sub(p, rel_b[0]))) > eps:
-            return False
-    return True
+        lifted.append(p)
+    across = max(_length(_sub(p, q)) for p in lifted for q in lifted)
+    x0, y0 = patch[0]
+    area2 = abs(_polygon_area2([(x - x0, y - y0) for x, y in patch])) / abs(n[k])
+    floor = 1e-9 * size
+    if across <= floor or area2 / across <= floor:
+        return False
+    return all(abs(_dot(n_b, _sub(p, rel_b[0]))) <= eps for p in lifted)
 
 
 def _polygon_area2(pts):

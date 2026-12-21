@@ -5460,8 +5460,16 @@ class TestBlenderAssetChecks(unittest.TestCase):
             ob = {"name": "Pair", "verts": first + second, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
                   "scale": [1.0, 1.0, 1.0], "skinned": False}
             checks = self.by_id(self.mesh_report([ob]))
-            verdicts.append(checks["z_fighting"]["count"] + checks["back_to_back_faces"]["count"])
-        self.assertEqual(verdicts, [1, 1])
+            verdicts.append((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]))
+        self.assertEqual(verdicts, [(0, 1), (0, 1)])
+        b_same = [b[0], b[2], b[1]]
+        verdicts = []
+        for first, second in ((a, b_same), (b_same, a)):
+            ob = {"name": "Pair", "verts": first + second, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            checks = self.by_id(self.mesh_report([ob]))
+            verdicts.append((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]))
+        self.assertEqual(verdicts, [(1, 0), (1, 0)])
 
     def test_rotated_far_off_grids_do_not_z_fight_at_shared_corners(self) -> None:
         n, ax, ay, off = 12, 0.7, 0.3, 1e4
@@ -5477,6 +5485,27 @@ class TestBlenderAssetChecks(unittest.TestCase):
         ob = {"name": "Grid", "verts": verts, "faces": faces, "uvs": uvs, "scale": [1.0, 1.0, 1.0], "skinned": False}
         checks = self.by_id(self.mesh_report([ob]))
         self.assertEqual((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]), (0, 0))
+
+    # review round 11 regressions -----------------------------------------------------
+    def test_z_fighting_keeps_precision_on_thin_patches_near_unit_coordinates(self) -> None:
+        d = 2.0 ** -28
+        verts = [[-1.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-d, -d, 0.0], [1.0, -d, 0.0]]
+        ob = {"name": "Thin", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        checks = self.by_id(self.mesh_report([ob]))
+        self.assertEqual(checks["z_fighting"]["count"] + checks["back_to_back_faces"]["count"], 1, checks["z_fighting"])
+
+    def test_z_fighting_verdict_survives_a_rigid_rotation(self) -> None:
+        tilted = [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.2e-9, 0.0]]
+        flat = [[0.0, 0.0, 0.0], [2.0 ** 0.5, 0.0, 0.0], [0.0, 1.2e-9, 0.0]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        counts = []
+        for tri in (tilted, flat):
+            ob = {"name": "Twin", "verts": tri + [list(p) for p in tri], "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            counts.append(self.by_id(self.mesh_report([ob]))["z_fighting"]["count"])
+        self.assertEqual(counts[0], counts[1])
 
     # launcher ----------------------------------------------------------------------
     FAKE = (
