@@ -64,11 +64,14 @@ class TestSecurityReviewSkill(unittest.TestCase):
         self.assertIn("`paid-spend`", body)
         self.assertIn("boundary", body)
         self.assertIn("fails without it", body)
+        self.assertIn("Guidance answers from the question and relevant existing code without a diff", body)
+        self.assertIn("Full audit stops without upstream", body)
 
     def test_threat_model_names_assets_boundaries_paths_and_the_proving_test(self) -> None:
         ref = (SKILL / "references" / "threat-model.md").read_text(encoding="utf-8")
         for phrase in ("**Assets:**", "**Trust boundaries:**", "**Attack paths:**", "fails when the control is removed",
-                       "`unverified`", "never replaced", "No exploit code"):
+                       "`unverified`", "never replaced", "No exploit code",
+                       "sandbox test results separately", "target-specific deployment evidence"):
             self.assertIn(phrase, ref)
         self.assertIn("references/threat-model.md", self.body())
 

@@ -14,11 +14,11 @@ Source first, read-only. Target code, tests and builds run only in a sandbox wit
 | New service, server, app, API or auth flow | Before ship | `references/threat-model.md` here; file format `THREAT-MODEL.md` |
 | "Audit", pen test, full review | Full audit | `SKILL.md`, `UNIT-REVIEW.md`, only after an owner go |
 
-**Guidance source, in order:** the `security-audit` skill in your skill list; else `python3 -B "<Pawstack plugin root>/scripts/upstream_refs.py" status` and, if verified, `python3 -B "<Pawstack plugin root>/scripts/upstream_refs.py" path security-audit <file>`; else the fallback below, labelled `fallback: upstream unavailable`. Fetch only when asked. Its Node helpers are never served or run by pawstack.
+**Guidance source, in order:** the `security-audit` skill in your skill list; else `python3 -B "<Pawstack plugin root>/scripts/upstream_refs.py" status` and, if verified, `python3 -B "<Pawstack plugin root>/scripts/upstream_refs.py" path security-audit <file>`; else fallback (`fallback: upstream unavailable`). Fetch only when asked; its Node helpers are never served or run by pawstack.
 
-**Fallback diff review** over the requested scope: a supplied patch as given; a branch or PR as `base...head`; uncommitted work as its staged, unstaged and untracked files.
+**Fallback:** Guidance answers from the question and relevant existing code without a diff; Before ship uses `references/threat-model.md`; Full audit stops without upstream. Diff review covers the requested scope (supplied patch, `base...head` for a branch or PR, or staged, unstaged and untracked files for uncommitted work):
 1. Read the repo's threat model (`THREAT-MODEL.md`, `SECURITY.md`) first; none: state the attacker and deployment you assume.
-2. Per changed entry point: who reaches it, what it trusts, what it changes. Check the classes it touches: authn, authz, tenant checks; injection (SQL, shell, path, template); parsers; outbound URLs; secrets in code or logs; tokens and crypto; limits; CI, dependency and MCP config changes.
+2. Per changed entry point: who reaches it, what it trusts, what it changes. Check touched classes: authn, authz, tenant checks; injection (SQL, shell, path, template); parsers; outbound URLs; secrets; tokens and crypto; limits; CI, dependency and MCP config.
 3. A finding names the lower-trust principal, its input, the control that should stop it, the boundary crossed, the asset and the result, with file:line. No boundary and result: a note, not a finding.
 4. Severity follows demonstrated impact: critical (unauthenticated code execution, full data access, account takeover), high (an explicit control fully defeated), medium (real crossing, narrow reach), low. A fact outside the repo is `needs validation`, naming it.
 5. Fix at the last trusted decision point, with a test that fails without it (red-first).
