@@ -4725,7 +4725,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
     # packaging -----------------------------------------------------------------
     def test_adapted_scripts_name_their_source_and_the_notice_carries_the_licence(self) -> None:
         text = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
-        section = text[text.index("## 9. Blender asset-check sources (MIT)"):]
+        section = text[text.index("## 11. Blender asset-check sources (MIT)"):]
         notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8")
         for repo, holder in self.SOURCES.items():
             sub = section[section.index(f"### {repo} licence (MIT)\n"):]
