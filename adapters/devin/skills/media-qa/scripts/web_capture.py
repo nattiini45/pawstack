@@ -901,6 +901,8 @@ def output_paths(out: Path) -> list[Path]:
 
 def refuse_non_files(paths: list[Path]) -> None:
     for path in paths:
+        if path.is_symlink() and not path.exists():
+            raise UsageError(f"{path} is a symlink to a missing file; pick another OUT")
         if path.exists() and not path.is_file():
             raise UsageError(f"{path} exists and is not a regular file; pick another OUT")
 

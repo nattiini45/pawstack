@@ -7920,6 +7920,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
                 out = self.tmp / "o.mp4"
                 out.write_bytes(b"good clip")
                 (self.tmp / "o.json").write_text('{"verdict": "pass"}', encoding="utf-8")
+                manifest = (self.tmp / "o.json").read_bytes()
                 tmp = wc.partial_path(out)
                 tmp.write_bytes(b"new clip")
 
@@ -7934,9 +7935,24 @@ class TestMediaQaWebCapture(unittest.TestCase):
                 with mock.patch.object(wc.os, "replace", side_effect=rename_then_interrupt), self.assertRaises(KeyboardInterrupt):
                     wc.publish(tmp, out, {"verdict": "pass"}, passed=True)
                 self.assertEqual(out.read_bytes(), b"good clip")
-                self.assertEqual(json.loads((self.tmp / "o.json").read_text(encoding="utf-8"))["verdict"], "pass")
+                self.assertEqual((self.tmp / "o.json").read_bytes(), manifest)
                 self.assertEqual(fired, [which])
                 self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["o.json", "o.mp4"])
+
+    def test_a_dangling_symlink_in_place_of_clip_or_manifest_is_refused_and_kept(self) -> None:
+        wc = self.load()
+        for name in ("o.mp4", "o.json", "o.failed.mp4"):
+            with self.subTest(name=name):
+                for leftover in self.tmp.iterdir():
+                    leftover.unlink()
+                link = self.tmp / name
+                link.symlink_to(self.tmp / "missing-target")
+                tmp = wc.partial_path(self.tmp / "o.mp4")
+                tmp.write_bytes(b"new clip")
+                with self.assertRaises(wc.UsageError):
+                    wc.publish(tmp, self.tmp / "o.mp4", {"verdict": "pass"}, passed=name != "o.failed.mp4")
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), [name])
 
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
