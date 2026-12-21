@@ -20,15 +20,15 @@ Pawstack is heavily modeled after pstack by Lauren Tan (poteto), adapting and ex
 
 ## Repository layout
 
-- `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical `E1`–`E30` + `D2` registry (`core/rules-table.md`), `core/session-start.md` (the session-start line), and `core/models.example.md`.
-- `packs.json` & `skills/<name>/SKILL.md` — **59 playbooks across 11 packs**:
-  - **Core Pack (`core`, default on every harness — 12 skills):** `pickup`, `hand-off`, `commit`, `review`, `merge-train`, `ship-deploy`, `look-change`, `unattended-run`, `fanout-and-swarm`, `ops-change`, `cleanup`, `safety-guard`.
-  - **General opt-in packs (6 packs — 20 skills):** `design-and-plan` (`decision-lock`, `architect`, `why-and-how`, `unslop`), `engineering-flow` (`feature-flow`: idea, spec, test-first, review, retro), `web-ui` (`ui-route`: platform, component and design guidance by concern); both route to pinned upstream skills (see *Upstream guidance* below), `verify-and-qa` (`verify-app`, `diagnose`, `hillclimb`, `db-change`, `device-pass`, `tear-model-test`), `ops-and-platform` (`windows-host`, `paid-spend`, `heavy-run`, `browser-handoff`), `meta-and-specialized` (`session-learn`, `agents-md-refine`, `eval-blind`, `secret-handling`).
-  - **Domain & harness opt-in packs (4 packs — 27 skills):**
-    - `game-and-media` (all compiled hosts — 11 skills): `media-qa` (with film-motion defaults, a timecoded, approve-each-fix cut review and a virtual-clock recorder for real-fps MP4s of web and three.js builds that needs Playwright and ffmpeg), `game-headless-qa`, `game-terms` (offline glossary with symptom lookup and Game Dev Atlas demo links), `game-audit`, `game-lookdev`, `turnaround-sheets`, `bird-rig`, `blender-baku` (drives Blender 5.3 through Baku's `ba` CLI when the owner has installed it, not bundled, see `THIRD_PARTY.md`; ships offline headless mesh-fault and export round-trip checks for plain Blender), `pixel-character-craft`, `pixel-scene-craft` and `pixel-water-and-25d-layers` (engine-neutral pixel-art sprites, isometric scenes, water and 2.5D layers from Pixel Barista, with ports for Godot 4, three.js, canvas, Unity and Unreal; generation goes through any image tool the owner pays for). Bundles include Markdown references, Python helpers and the adapted skills' MIT notices. The rig needs Blender with NumPy (tested on 4.0.2). Hark exports list each helper file and name its installed folder; Devin's repository install carries every pack.
-    - `mobile-and-store` (all hosts — 3 skills): `store-console-ops`, `local-first-mobile-security`, `content-cold-start`.
-    - `audio-dev` (all compiled hosts — 9 skills): `audio-rt-safety` (allocations, locks and syscalls on the audio thread, xrun profiling), `dsp-artifacts` (clicks, NaN, DC, aliasing and numerics), `plugin-format-review` (VST3, CLAP and AU rules, stable parameter ids, versioned state, validators), `webaudio-worklet-review`, `dsp-verify` (offline aliasing, transfer-curve, click, block-size and null measurements with a NumPy harness), `render-regression` (golden-file null tests with a dBFS tolerance and reviewed golden updates), `sfz-instrument-build` (samples to SFZ and Decent Sampler with a stdlib linter and an `sfizz_render` test render), `music-model-colab-run` (open music models on Colab with a provenance manifest per song) and `audio-licence-guard` (keeps GPL and AGPL code out of an MIT core, with a stdlib scanner). Adapted from sonic-skills (Unlicense) and three MIT skill repositories, notices in each skill folder (`THIRD_PARTY.md` section 8); loudness checks stay in `media-qa`. `dsp-verify` needs NumPy; the other helpers are standard library only.
-    - `hermes-ops` (`hermes` only — 4 skills): `gateway-lifecycle-safety`, `provider-route-failover`, `review-automation`, `memory-migration`.
+- `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical rule registry (`core/rules-table.md` `E1`–`E30` + `D2`, plus one row per file in `core/rules.d/`), `core/session-start.md` (the session-start line), and `core/models.example.md`.
+- `packs.json` & `skills/<name>/SKILL.md` — on-demand playbooks in packs. `packs.json` defines each pack (description, default, hosts, `recommends`); each skill names its pack in its own frontmatter (`pack:`, plus `manual_only: true` where it applies). `python -B scripts/build.py --list-packs` prints every pack with its hosts and skill count, the `--pack all` total per host and each skill's description, generated from those files; this README keeps no skill lists or counts.
+  - **Core Pack (`core`, default on every harness):** resume and hand off work, commit, review, merge, ship, look changes, unattended runs, swarms, ops changes, cleanup and safety.
+  - **General opt-in packs:** `design-and-plan`, `engineering-flow` and `web-ui` (both route to pinned upstream skills, see *Upstream guidance* below), `verify-and-qa`, `ops-and-platform`, `meta-and-specialized`.
+  - **Domain & harness opt-in packs:**
+    - `game-and-media` (all compiled hosts): real-medium audio and video QA, headless engine checks, game and 3D workflows, rigs and pixel art. Bundles include Markdown references, Python helpers and the adapted skills' notices; a skill whose helpers need Blender, NumPy or an owner-installed tool says so. Hark exports list each helper file and name its installed folder; Devin's repository install carries every pack.
+    - `mobile-and-store` (all hosts): store console work, local-first mobile security, cold-start content.
+    - `audio-dev` (all compiled hosts): audio plugin, DSP and music-model work, with licence notices in each skill folder; loudness checks stay in `media-qa`.
+    - `hermes-ops` (`hermes` only): gateway lifecycle, provider failover, review automation, memory migration.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py`, `hermes_plugin/` and the opt-in `pawlearn.py` loop, see `hooks/LEARN.md`; its scratch cleanup is report-only and deletes nothing, deletion is deferred), and `hooks/tests/test_hooks.py`.
 - `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, `codex`, and `devin`.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
@@ -40,7 +40,7 @@ Pawstack is heavily modeled after pstack by Lauren Tan (poteto), adapting and ex
 Requires **Python 3.10+** (standard library only; no `npm`, `node`, or `bun` required).
 
 ```sh
-# 1. Compile Core (12 skills) or host-compatible All (59 on hermes, 55 on every other harness)
+# 1. Compile Core or every host-compatible pack (`build.py --list-packs` prints the skill counts)
 python -B scripts/build.py --host all --pack core
 python -B scripts/build.py --host all --pack all
 
@@ -52,17 +52,17 @@ python -B scripts/check_budgets.py
 python -B -m unittest discover -s hooks/tests -v
 
 # 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
-python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config (55 skills)
-python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude (12 skills)
-python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*; 59 skills)
-python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder (12 skills)
-python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode (12 skills)
+python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config
+python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude
+python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*)
+python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder
+python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode
 python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Capy.ai drive
-python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai (55 skills)
+python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai
 python -B scripts/install.py --host mcode --pack all                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
 python -B scripts/install.py --host claude-code --pack core,audio-dev,game-and-media,ops-and-platform  # audio work (any host)
-# Devin installs from the repository itself (all 55 skills); see "Install in Devin" below
+# Devin installs from the repository itself (every host-compatible pack); see "Install in Devin" below
 ```
 
 `--pack` accepts `core`, `all` (automatically filters host-scoped packs so `hermes-ops` installs only on `hermes`), or a comma-separated list (e.g. `--pack core,verify-and-qa,game-and-media`). Requesting an incompatible host-scoped pack fails fast with a clear error. A pack may list `recommends` in `packs.json`; `build.py` and `install.py` print a `WARNING:` line on stderr naming each recommended pack you left out and the skills it would add. `--all-profiles` applies install, `--status`, and `--uninstall` to every profile of adapters that declare `install.profiles_subdir` (Hermes).
@@ -73,7 +73,7 @@ Harness notes:
 
 - **WorkBuddy AI:** Claude-Code-compatible hooks merged into `settings.json`; approve the five pawstack entries in `/hooks`. Hooks run under Git Bash on Windows, so the installer pins an absolute, quoted interpreter (`sys.executable`, never a `WindowsApps` stub; override with `PAWSTACK_PYTHON`). Portable `dist/` keeps bare `python`.
 - **MiniMax Code:** compiles a local Plugin V1 package (`.minimax-plugin/plugin.json`, `hooks/hooks.json`, MIT paw icons). Portable builds use `${PLUGIN_ROOT}`; installed builds carry concrete quoted paths, so PowerShell never expands a POSIX variable.
-- **Manual-only skills** (`manual_only` in `packs.json`): Claude Code and WorkBuddy get `disable-model-invocation: true`, Qoder too (docs.qoder.com/cli/sdk/skills), Codex an `agents/openai.yaml` explicit-only policy, Devin `triggers: [user]`. Capy, Antigravity, Hermes, ZCode, MiniMax Code and Hark document no such field, so their descriptions start with `Manual-only.`
+- **Manual-only skills** (`manual_only: true` in a skill's frontmatter): Claude Code and WorkBuddy get `disable-model-invocation: true`, Qoder too (docs.qoder.com/cli/sdk/skills), Codex an `agents/openai.yaml` explicit-only policy, Devin `triggers: [user]`. Capy, Antigravity, Hermes, ZCode, MiniMax Code and Hark document no such field, so their descriptions start with `Manual-only.`
 - **Hark:** the always-on core compiles to `project-skill.md` (the Hark *project skill*); playbooks become Hark custom skills. `dist/hark/hark-skills.json` carries both as `skill create` payloads. Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR. Register after each install: in Hark, run `skill create` once with `project_skill` and once per entry in `custom_skills` (game and audio skills included). The installer copies each playbook's `references/`, `scripts/` and `templates/` to `/workspace/pawstack/skills/<name>/` (or `$HARK_WORKSPACE/pawstack/skills/<name>/`); a custom skill with helpers lists them under `files`, and its content names that folder so relative paths resolve. Re-run `skill create` after an update.
 
 ### Session-start line
@@ -138,7 +138,7 @@ devin plugins install nattiini45/pawstack
 
 The plugin loads the Core contracts and worker guidance in every session through `rules/pawstack-core.md` and exposes every host-compatible skill (all packs except Hermes-only `hermes-ops`, about 2 MB of committed files) under `/pawstack:` (for example `/pawstack:pickup`). Pawstack's Python checks run on demand from the repository root, and its safety boundaries are advisory in Devin.
 
-Because Devin reads the repository, the plugin files are committed: `.devin-plugin/plugin.json`, `rules/pawstack-core.md` and `adapters/devin/skills/`. They are compiled from `adapters/devin/manifest.json` (`repo_files`) like every other adapter. After changing shared rules, any skill or the Devin adapter, run `python -B scripts/build.py --host devin --write-repo-files` and commit the result; `build.py --check` reports any drift.
+Because Devin reads the repository, the plugin files are committed: `.devin-plugin/plugin.json`, `rules/pawstack-core.md` and `adapters/devin/skills/`. They are compiled from `adapters/devin/manifest.json` (`repo_files`) like every other adapter. After changing shared rules, any skill or the Devin adapter, run `python -B scripts/build.py --host all --pack all --write-repo-files` and commit the result; `build.py --host all --pack all --check` reports any drift.
 
 ### External pack sources
 
@@ -166,12 +166,23 @@ Set commit identity per machine or repo via `PAWSTACK_COMMIT_IDENTITY` or `.paws
 ## Context budgets (CI-enforced)
 
 - Compiled always-on (`core/contracts/*` + `core/worker.md` + `adapters/<host>/quirks.md`, plus `core/session-start.md` on `session_start: rules` hosts): **<= 7.5 KB target / 10.0 KB hard cap** (leaving >= 14 KB headroom below Antigravity's 24 KB truncation ceiling).
-- Core Pack passive frontmatter (12 skills): **<= 2.5 KB target / 4.0 KB hard cap**; every skill `description` <= 160 chars with a <= 57-char trigger-first lead (Hermes `SKILL_PROMPT_DESC_LIMIT=60`).
+- Core Pack passive frontmatter (every Core skill): **<= 2.5 KB target / 4.0 KB hard cap**; every skill `description` <= 160 chars with a <= 57-char trigger-first lead (Hermes `SKILL_PROMPT_DESC_LIMIT=60`).
 - Every skill body: **<= 3.0 KB target / 8.0 KB hard cap**.
 
 ## Proposing a change
 
 Branch, edit canonical source (never `dist/`), run `build.py --check`, `check_budgets.py`, and `unittest`, and open a PR. To add a harness, create `adapters/<id>/manifest.json` (with `install` and `hooks` blocks) and `quirks.md`; `build.py` rejects portable path tokens that drift from the install layout. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Shared files stay out of a change's diff, so parallel PRs merge without conflicts:
+
+- **Changelog:** one bullet in a new `changelog.d/<slug>.md`, never a line in `CHANGELOG.md`. `python -B scripts/changelog.py check` validates entries; `python -B scripts/changelog.py fold "<heading>"` moves them into `CHANGELOG.md` at release.
+- **Credits:** a new source gets its own `third_party/<slug>.md` (heading `# <Source> (<licence>)`, licence text verbatim), shipped wherever `THIRD_PARTY.md` ships; `THIRD_PARTY.md` keeps its sections 1 to 9 and gets no new ones.
+- **Skills:** `pack:` (and `manual_only: true`) in the skill's frontmatter; `packs.json` changes only when a pack is added. Counts are derived from these files, in tests and in `check_budgets.py`.
+- **Rules:** a new row is `core/rules.d/<slug>.md`; enforcer cells name a test module or shared class, not each skill's test class.
+- **Tests:** a skill's tests go in their own `hooks/tests/test_skill_<name_with_underscores>.py`, not at the end of `test_hooks.py`. Hyphens in the skill name become underscores: `unittest discover` silently skips a file name that is not a valid module name.
+- **Generated files:** a conflict in the committed Devin plugin (`.devin-plugin/`, `rules/`, `adapters/devin/skills/`) is resolved by rebuilding (`python -B scripts/build.py --host all --pack all --write-repo-files`) and committing the result, never by hand-merging.
+
+`python -B scripts/merge_sim.py` checks this: it adds a different skill on two branches from the same base, merges both and runs the gates on the result.
 
 ## Licence
 

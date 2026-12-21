@@ -1,0 +1,1 @@
+- **`tear-model-test` licence line:** the header now names Tear's licence as MIT, matching upstream `LICENSE` (anomalyco/tear `dev` at 974a6a7) and npm `@anomaly/tear` 0.4.0; it said MIT OR Apache-2.0. Text only, no always-on bytes.
