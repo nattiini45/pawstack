@@ -7295,6 +7295,86 @@ class TestMediaQaWebCapture(unittest.TestCase):
         wc.step_page(Page(), 100.0, None, 4, stalls, unconfirmed=seen)
         self.assertEqual(seen, [{"src": "v.mp4", "at": 0.25, "frame": 4}])
 
+    def test_a_replacement_source_needs_its_own_presented_frame(self) -> None:
+        import base64
+
+        data = base64.b64encode(self.clip("d.mp4", frames=90).read_bytes()).decode()
+        wc, page = self.browser_page(f"<video id=v src='data:video/mp4;base64,{data}' muted></video>",
+                                     before="window.__hold = false; const real = HTMLVideoElement.prototype.requestVideoFrameCallback;"
+                                     " HTMLVideoElement.prototype.requestVideoFrameCallback = function (cb) {"
+                                     " return real.call(this, (now, meta) => { if (!window.__hold) cb(now, meta); }); };")
+        page.wait_for_function("document.getElementById('v').readyState >= 2")
+        for target in (1.0, 1.01, 1.02):
+            page.evaluate(f"() => {{ document.getElementById('v').currentTime = {target}; }}")
+            page.evaluate(self.STEP, [100])
+            if page.evaluate("document.getElementById('v').__shownMedia") == 1.0:
+                break
+        else:
+            self.fail("the first clip never presented its frame at 1 s")
+        page.evaluate("() => window.__arm()")
+        page.evaluate("async () => { const v = document.getElementById('v'); window.__hold = true; const ready = new Promise(s => v.addEventListener('canplay', s, { once: true }));"
+                      f" v.src = 'data:video/mp4;base64,{data}'; await ready; v.currentTime = 1.0; }}")
+        self.assertEqual([u["at"] for u in page.evaluate(self.STEP, [100])["unconfirmed"]], [1.0])
+
+    def test_autoplay_turned_on_around_a_source_change_is_adopted(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        page.evaluate("() => { document.getElementById('v').pause(); }")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [100])
+        page.evaluate("async () => { const v = document.getElementById('v'); const ready = new Promise(s => v.addEventListener('canplay', s, { once: true }));"
+                      " v.autoplay = false; v.src = 'v.mp4'; v.autoplay = true; await ready; }")
+        page.evaluate(self.STEP, [100])
+        start = page.evaluate(self.NOW)
+        page.evaluate(self.STEP, [100])
+        self.assertEqual(page.evaluate("document.getElementById('v').paused"), False)
+        self.assertAlmostEqual(page.evaluate(self.NOW) - start, 0.1, delta=1e-6)
+
+    def test_a_replacement_that_loads_slowly_is_waited_for(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted autoplay></video><script>window.__recordFrame = t => {"
+                                     " if (Math.abs(t - 0.2) > 1e-9) return; const v = document.getElementById('v'); let slow = true;"
+                                     " const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState').get;"
+                                     " Object.defineProperty(v, 'readyState', { configurable: true, get: () => slow ? 0 : real.call(v) });"
+                                     " setTimeout(() => { slow = false; }, 200); v.src = 'v.mp4'; };</script>")
+        page.evaluate("() => window.__arm()")
+        stalls = []
+        for dt in (0, 100, 100, 100, 100):
+            stalls += page.evaluate(self.STEP, [dt])["stalls"]
+        self.assertEqual(stalls, [])
+        start = page.evaluate(self.NOW)
+        page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate(self.NOW) - start, 0.1, delta=1e-6)
+
+    def test_a_seek_made_during_the_presentation_wait_is_drained(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=b src='v.mp4' muted></video><script>"
+                                     "const a = document.getElementById('v'), b = document.getElementById('b');"
+                                     "a.requestVideoFrameCallback(function cb(now, meta) {"
+                                     " if (window.__go && meta.mediaTime > 0.25) { window.__go = false; b.currentTime = 1.0; }"
+                                     " a.requestVideoFrameCallback(cb); });</script>")
+        page.wait_for_function("document.getElementById('b').readyState >= 2")
+        page.evaluate("() => document.getElementById('v').play()")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        page.evaluate(self.STEP, [100])
+        page.evaluate(self.STEP, [100])
+        seen = page.evaluate("async () => { const b = document.getElementById('b'); window.__go = true; await window.__step(100, null);"
+                             " return [b.seeking, Math.round(b.currentTime * 1000) / 1000]; }")
+        self.assertEqual(seen, [False, 1.0])
+
+    def test_pre_roll_waits_once_per_video_and_recording_tries_again(self) -> None:
+        import time as _time
+
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>",
+                                     before="HTMLVideoElement.prototype.requestVideoFrameCallback = function () { return 0; };")
+        page.evaluate("() => document.getElementById('v').play()")
+        spent = []
+        for arm in (False, False, True):
+            if arm:
+                page.evaluate("() => window.__arm()")
+            started = _time.monotonic()
+            page.evaluate(self.STEP, [100])
+            spent.append(_time.monotonic() - started > 0.9)
+        self.assertEqual(spent, [True, False, True])
+
     def test_an_earlier_frame_does_not_count_for_a_later_seek(self) -> None:
         import base64
 

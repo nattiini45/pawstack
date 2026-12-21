@@ -167,7 +167,9 @@ CLOCK = r"""
     v.__seekSeq = (v.__seekSeq || 0) + 1;
     if (v.__watching) return;
     v.__watching = true;
+    const gen = v.__watchGen || 0;
     const shown = (now, meta) => {
+      if ((v.__watchGen || 0) !== gen) return;
       v.__shownMedia = meta.mediaTime;
       if (meta.mediaTime <= native(v) + 1e-3) v.__shownSeq = v.__seekSeq;
       nativeVideoFrame.call(v, shown);
@@ -251,8 +253,13 @@ CLOCK = r"""
     touched.delete(v);
     pendingShow.delete(v);
     v.__unconfirmed = false;
+    v.__prerollMiss = false;
+    v.__shownMedia = undefined;
+    v.__shownSeq = undefined;
+    v.__watchGen = (v.__watchGen || 0) + 1;
+    v.__watching = false;
     if (v.__cancel) v.__cancel();
-    if (v.autoplay) v.__adoptable = true;
+    v.__adoptable = true;
     if (v.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
     halt(v, 'The play() request was interrupted by a new load request.');
     v.__playing = false;
@@ -387,15 +394,25 @@ CLOCK = r"""
       if (isShown(v)) { pendingShow.delete(v); return false; }
       return true;
     });
-    while (unshown().some(v => !v.__unconfirmed) && realNow() < deadline) {
+    while (unshown().some(v => !v.__unconfirmed && !v.__prerollMiss) && realNow() < deadline) {
       await new Promise(resolve => { nativeFrame(resolve); setTimeout(resolve, 50); });
     }
-    if (rec0 === null) return [];
+    if (rec0 === null) {
+      for (const v of unshown()) v.__prerollMiss = true;
+      return [];
+    }
     return unshown().map(v => {
       pendingShow.delete(v);
       v.__unconfirmed = true;
       return { src: v.currentSrc || v.getAttribute('src') || '', at: Math.round(native(v) * 1000) / 1000 };
     });
+  };
+  const loading = async deadline => {
+    const slow = () => [...vids].filter(v => v.__playing && !v.__dead && !v.error && v.readyState < 2
+      && v.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE);
+    if (!slow().length) return false;
+    while (slow().length && realNow() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    return !slow().length;
   };
   const broken = () => {
     const out = [];
@@ -406,7 +423,10 @@ CLOCK = r"""
     return out;
   };
 
-  window.__arm = () => { rec0 = vt; };
+  window.__arm = () => {
+    rec0 = vt;
+    document.querySelectorAll('video').forEach(v => { v.__prerollMiss = false; });
+  };
   let advanced = [];
   window.__advance = async (dtMs, y) => {
     if (dtMs > 0) frameS = dtMs / 1000;
@@ -440,8 +460,19 @@ CLOCK = r"""
     }
     stepAnimations();
     adopt();
-    stalls.push(...await sync());
-    const unconfirmed = await presented();
+    const deadline = realNow() + 5000;
+    const unconfirmed = [];
+    for (;;) {
+      stalls.push(...await sync());
+      if (await loading(deadline)) continue;
+      unconfirmed.push(...await presented());
+      if (!touched.size) break;
+      if (realNow() > deadline) {
+        for (const v of touched) if (!v.__dead) stalls.push(stall(v, goal(v), 'chain'));
+        touched.clear();
+        break;
+      }
+    }
     if (rec0 !== null) stalls.push(...broken());
     return { t: rec0 === null ? 0 : (vt - rec0) / 1000, stalls, unconfirmed };
   };
