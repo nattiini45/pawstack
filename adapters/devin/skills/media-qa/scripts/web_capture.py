@@ -94,13 +94,25 @@ CLOCK = r"""
     Object.defineProperty(AP, 'timeline', {
       configurable: true,
       get() { return animTimeline.get.call(this); },
-      set(tl) { if (animTimeline.get.call(this) !== tl) release(this); animTimeline.set.call(this, tl); },
+      set(tl) {
+        const old = animTimeline.get.call(this);
+        const timed = old instanceof DocumentTimeline && tl instanceof DocumentTimeline;
+        if (old !== tl && !timed) release(this);
+        animTimeline.set.call(this, tl);
+        if (owned.has(this) && !this.__held) animTime.set.call(this, animLocal(this));
+      },
     });
   }
   AP.updatePlaybackRate = function (r) { if (owned.has(this)) this.playbackRate = r; else nativeAnim.updatePlaybackRate.call(this, r); };
   for (const name of ['play', 'finish', 'reverse']) {
     AP[name] = function () {
-      if (name === 'play' && owned.has(this) && this.playState === 'running') return undefined;
+      if (name === 'play' && owned.has(this) && this.playState === 'running') {
+        const end = this.effect ? this.effect.getComputedTiming().endTime : 0;
+        const local = animTime.get.call(this) ?? 0;
+        const restart = this.__rate > 0 && end !== Infinity && local >= end ? 0 : this.__rate < 0 && local <= 0 ? end : null;
+        if (restart !== null && restart !== Infinity) { animTime.set.call(this, restart); rebase(this, restart); }
+        return undefined;
+      }
       release(this);
       return nativeAnim[name].call(this);
     };
@@ -140,8 +152,10 @@ CLOCK = r"""
   const position = v => {
     const t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
     if (!v.loop || !v.duration) return Math.min(t, (v.duration || Infinity) - 0.001);
-    const r = t % v.duration;
-    return v.duration - r <= 1e-9 + Math.abs(t) * 1e-12 ? 0 : r;
+    let r = t % v.duration;
+    if (v.duration - r <= 1e-9 + Math.abs(t) * 1e-12) r = 0;
+    if (t >= v.duration) { v.__pos0 = r; v.__anchorVt = vt; }
+    return r;
   };
   const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
   Object.defineProperty(proto, 'currentTime', {
@@ -166,7 +180,9 @@ CLOCK = r"""
   });
   proto.play = function () {
     vids.add(this);
-    if (!this.__playing) { anchor(this, this.currentTime); this.__playing = true; }
+    if (this.__playing) return Promise.resolve();
+    anchor(this, this.currentTime);
+    this.__playing = true;
     nativePause.call(this);
     this.dispatchEvent(new Event('playing'));
     return Promise.resolve();

@@ -7042,7 +7042,46 @@ class TestMediaQaWebCapture(unittest.TestCase):
         page.evaluate("() => { window.__anim.timeline = document.timeline; }")
         page.wait_for_timeout(300)
         page.evaluate(self.STEP, [100])
-        self.assertEqual(page.evaluate("() => window.__anim.currentTime") - before, 100)
+        self.assertAlmostEqual(page.evaluate("() => window.__anim.currentTime") - before, 100, delta=1e-6)
+
+    def test_switching_to_another_document_timeline_keeps_virtual_stepping(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE)
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [100])
+        before = page.evaluate("() => window.__anim.currentTime")
+        page.evaluate("() => { window.__anim.timeline = new DocumentTimeline(); }")
+        page.wait_for_timeout(300)
+        page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate("() => window.__anim.currentTime") - before, 100, delta=1e-6)
+
+    def test_play_after_a_seek_to_the_end_restarts_the_animation(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__once = document.getElementById('box').animate("
+                                     "[{ opacity: 1 }, { opacity: 0 }], { duration: 1000 });"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.3) < 1e-9) requestAnimationFrame(() => {"
+                                     " window.__once.currentTime = 1000; window.__once.play(); }); };</script>")
+        page.evaluate("() => window.__arm()")
+        seen = []
+        for n in range(5):
+            page.evaluate(self.STEP, [100])
+            seen.append(page.evaluate("() => [window.__once.currentTime, window.__once.playState]"))
+        self.assertEqual(seen[2:], [[0, "running"], [100, "running"], [200, "running"]], seen)
+
+    def test_a_video_continues_from_its_wrapped_position_when_looping_stops(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted loop></video>", frames=12)
+        page.evaluate("() => document.getElementById('v').play()")
+        page.evaluate("() => window.__arm()")
+        for n in range(5):
+            page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.1, delta=1e-6)
+        page.evaluate("() => { document.getElementById('v').loop = false; }")
+        page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.2, delta=1e-6)
+
+    def test_play_on_playing_media_fires_playing_once(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>window.__playing = 0;"
+                                     "document.getElementById('v').addEventListener('playing', () => window.__playing++);</script>")
+        page.evaluate("() => { const v = document.getElementById('v'); v.play(); return v.play(); }")
+        self.assertEqual(page.evaluate("window.__playing"), 1)
 
     def test_a_redundant_play_keeps_virtual_time(self) -> None:
         wc, page = self.browser_page(self.ANIM_PAGE)
@@ -7052,7 +7091,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
         page.evaluate("() => window.__anim.play()")
         page.wait_for_timeout(300)
         page.evaluate(self.STEP, [100])
-        self.assertEqual(page.evaluate("() => window.__anim.currentTime") - before, 100)
+        self.assertAlmostEqual(page.evaluate("() => window.__anim.currentTime") - before, 100, delta=1e-6)
 
     def test_an_animation_on_another_document_timeline_follows_virtual_time(self) -> None:
         wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__own = document.getElementById('box').animate("
@@ -7062,7 +7101,7 @@ class TestMediaQaWebCapture(unittest.TestCase):
         before = page.evaluate("() => window.__own.currentTime")
         page.wait_for_timeout(300)
         page.evaluate(self.STEP, [100])
-        self.assertEqual(page.evaluate("() => window.__own.currentTime") - before, 100)
+        self.assertAlmostEqual(page.evaluate("() => window.__own.currentTime") - before, 100, delta=1e-6)
 
     def test_a_looping_video_wraps_exactly_at_its_boundary(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted loop></video>", frames=12)
