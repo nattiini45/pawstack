@@ -77,7 +77,8 @@
         "paid-spend",
         "heavy-run",
         "browser-handoff",
-        "incident-live"
+        "incident-live",
+        "mcp-dependency-review"
       ]
     },
     "meta-and-specialized": {

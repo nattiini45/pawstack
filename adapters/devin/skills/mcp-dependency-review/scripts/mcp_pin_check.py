@@ -42,7 +42,7 @@ NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
                   "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file",
-                  "--upgrade-package", "-P", "--config-file"}
+                  "--upgrade-package", "-P", "--config-file", "--exclude-newer", "--color"}
 UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
 SEMVER = re.compile(r"^[=v]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 PEP440 = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[0-9A-Za-z.]+)?$")
@@ -58,7 +58,8 @@ DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "-
                      "--device", "--hostname", "--ip", "--memory", "--cpus", "--restart", "--log-driver", "--platform",
                      "--ulimit", "--secret", "--config", "--cidfile", "--dns", "--gpus", "--pid", "--ipc", "--uts",
                      "--shm-size", "--stop-signal", "--stop-timeout", "--tmpfs", "--volumes-from", "--link",
-                     "--expose", "--health-cmd", "--runtime", "--security-opt", "--sysctl", "--memory-swap",
+                     "--expose", "--health-cmd", "--health-interval", "--health-timeout", "--health-retries",
+                     "--health-start-period", "--runtime", "--security-opt", "--sysctl", "--memory-swap",
                      "--memory-reservation", "--cpu-shares", "--cpuset-cpus", "--blkio-weight", "--group-add",
                      "--pull", "--user", "--log-opt", "--label-file", "--dns-search", "--attach", "--annotation"}
 DOCKER_BOOL_SHORT = set("itdPq")
@@ -133,7 +134,8 @@ def classify_image(image: str) -> dict:
     return finding("HIGH", image, "tag without digest: tags, 'latest' included, can move")
 
 
-def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bool = False) -> list[dict]:
+def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bool = False,
+             pkg_flags: set[str] = NPM_PKG_FLAGS) -> list[dict]:
     packages, positional, i = [], [], 0
     while i < len(args):
         a = args[i]
@@ -143,7 +145,7 @@ def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bo
         key = a.split("=", 1)[0]
         if key in NPM_CALL_FLAGS:
             return [finding("REVIEW", f"{label} {key}", "shell string: the package cannot be isolated")]
-        if key in NPM_PKG_FLAGS:
+        if key in pkg_flags:
             if "=" in a:
                 packages.append(a.split("=", 1)[1])
             elif i + 1 < len(args):
@@ -245,7 +247,7 @@ def classify_command(argv: list[str]) -> list[dict]:
     if tool == "npx" or tool == "bunx":
         return npm_like(args, tool, exec_first=True)
     if tool == "npm" and args[:1] in (["exec"], ["x"]):
-        return npm_like(args[1:], f"{tool} {args[0]}", scan_all=True)
+        return npm_like(args[1:], f"{tool} {args[0]}", scan_all=True, pkg_flags={"--package"})
     if (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) or (tool == "bun" and args[:1] == ["x"]):
         return npm_like(args[1:], f"{tool} {args[0]}")
     if tool in ("docker", "podman", "nerdctl"):
@@ -332,7 +334,9 @@ def strip_jsonc(text: str) -> str:
             continue
         elif text.startswith("/*", i):
             end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
+            if end < 0:
+                raise json.JSONDecodeError("unterminated block comment", text, i)
+            i = end + 2
             continue
         else:
             out.append(c)
