@@ -3317,6 +3317,92 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestMediaQaMotionReview(unittest.TestCase):
+    """media-qa motion and cut-review references: licences travel verbatim, wording is pawstack's own, every file ships."""
+
+    ROOT = _HOOKS_ROOT.parent
+    SKILL = _HOOKS_ROOT.parent / "skills" / "media-qa"
+    # sha256 of each upstream LICENSE file at its pinned commit, so the copies stay verbatim
+    LICENCES = {
+        "HyperFrames": ("690fe87d7ec3e0944914eba558af1d8394d5d2d4", "4259155fb06f127687ee7b0a8a3682d45132db0f2da26cbc0b7a2d1e796436b8"),
+        "MengTo/Skills": ("b94a46da91b50358f961db38ad27c37ac10beb69", "b2a071ba22fefd803f4e9d1f5c777dd79c62d191695586a1a73fd4d0ebd051c6"),
+    }
+    REFS = {"motion-film.md": "HyperFrames (Apache-2.0)", "cut-review.md": "MengTo/Skills (MIT)"}
+
+    @staticmethod
+    def fenced_after(text: str, heading: str) -> str:
+        start = text.index(heading)
+        body = text[text.index("```\n", start) + 4:]
+        return body[: body.index("\n```")] + "\n"
+
+    def test_licences_are_verbatim_in_notice_and_third_party(self) -> None:
+        import hashlib
+
+        notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8")
+        third = (self.ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")
+        for name, (rev, digest) in self.LICENCES.items():
+            for label, text in (("NOTICE.md", notice), ("THIRD_PARTY.md", third)):
+                self.assertIn(rev, text, (label, name))
+                block = self.fenced_after(text, f"### {name}")
+                self.assertEqual(hashlib.sha256(block.encode("utf-8")).hexdigest(), digest, (label, name))
+        self.assertIn("Copyright 2026 HeyGen, Inc.", notice)
+        self.assertIn("Copyright (c) 2026 Meng To", notice)
+        self.assertIn("changed", notice.split("### HyperFrames")[0].lower())
+
+    def test_references_carry_attribution_and_none_of_the_upstream_house_rules(self) -> None:
+        for ref, source in self.REFS.items():
+            text = (self.SKILL / "references" / ref).read_text(encoding="utf-8")
+            first, _, body = text.partition("\n")
+            self.assertTrue(first.startswith(f"<!-- Adapted from {source}"), first)
+            self.assertIn("NOTICE.md in this skill's folder", first)
+            for banned in ("npx", "hyperframes", "Meng", "SUPERSEDE", "supersede", "HeyGen", "Seedream", "ElevenLabs"):
+                self.assertNotIn(banned, body, f"{ref}: {banned}")
+        film = (self.SKILL / "references" / "motion-film.md").read_text(encoding="utf-8")
+        self.assertIn("owner", film.split("\n## ")[0])
+        template = (self.SKILL / "templates" / "cut-review.md").read_text(encoding="utf-8")
+        first, _, body = template.partition("\n")
+        self.assertTrue(first.startswith("<!-- Adapted from MengTo/Skills (MIT)"), first)
+        self.assertIn("NOTICE.md in this skill's folder", first)
+        self.assertNotIn("Meng", body)
+        self.assertRegex(film, r"ffmpeg -ss [^`]*-fps_mode passthrough -vf showinfo [^`]*%03d\.png 2> [^`]*frames\.log")
+        seam = film.split("## Check it on the delivered file")[1]
+        for needed in ("pts_time", "elapsed time", "widen", "unverified"):
+            self.assertIn(needed, seam)
+        beat = [row for row in film.splitlines() if row.startswith("| Beat grid")][0]
+        self.assertIn("nearest", beat)
+        self.assertIn("round((origin + index x 60 / BPM) x fps)", beat)
+        self.assertIn("neighbouring cut", seam)
+        self.assertIn("fewer than two frames", seam)
+
+    def test_skill_routes_to_references_and_template(self) -> None:
+        skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for name in ("references/motion-film.md", "references/cut-review.md", "templates/cut-review.md"):
+            self.assertIn(name, skill)
+            self.assertTrue((self.SKILL / name).is_file(), name)
+        template = (self.SKILL / "templates" / "cut-review.md").read_text(encoding="utf-8")
+        self.assertIn("| ID · range | Evidence and effect | Proposed fix · protect | Decision |", template)
+        self.assertRegex(template, r"\| S1\.1 · \d\d:\d\d\.\d{3}-\d\d:\d\d\.\d{3} \|")
+        self.assertIn("Coverage", template)
+        self.assertNotRegex(template.partition("\n")[2], r"<[^>]*>", "angle-bracket placeholders vanish when the Markdown renders")
+
+    def test_every_host_ships_the_files_and_hark_carries_the_notice(self) -> None:
+        paw_build = _paw_build()
+        for host in paw_build.HARNESS_IDS:
+            manifest, _ = paw_build.load_adapter(self.ROOT, host)
+            subdir = manifest["paths"]["skills_subdir"].strip("/")
+            bundle = paw_build.build_host_bundle(self.ROOT, host, "all")
+            self.assertIn(f"{subdir}/media-qa/SKILL.md", bundle, host)
+            for rel in ("NOTICE.md", "references/motion-film.md", "references/cut-review.md", "templates/cut-review.md"):
+                self.assertIn(f"{subdir}/media-qa/{rel}", bundle, host)
+            if host == "hark":
+                self.assertIn("hark-skills.json", bundle)
+                skills = {s["name"]: s for s in json.loads(bundle["hark-skills.json"].decode("utf-8"))["custom_skills"]}
+                self.assertIn("Apache License", skills["media-qa"]["content"])
+                notice = (self.SKILL / "NOTICE.md").read_text(encoding="utf-8").rstrip("\n")
+                self.assertIn(notice, skills["media-qa"]["content"])
+                self.assertIn("templates/cut-review.md", skills["media-qa"]["files"])
+
+
 class TestSessionStartLine(unittest.TestCase):
     """E29: the first hook of a session (or the always-read rules file) carries the session-start line once."""
 
@@ -3829,7 +3915,8 @@ class TestZStackNotice(unittest.TestCase):
             notices = {k for k in bundle if k.endswith("/NOTICE.md")}
             pixel = {"pixel-character-craft", "pixel-scene-craft", "pixel-water-and-25d-layers"}
             audio = set(TestAudioDevSkills.ADAPTED)
-            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel | audio) & shipped}, host)
+            media = {"media-qa"}
+            self.assertEqual(notices, {f"{subdir}/{s}/NOTICE.md" for s in (adapted | pixel | audio | media) & shipped}, host)
             core = paw_build.build_host_bundle(self.ROOT, host, "core")
             self.assertFalse([k for k in core if k.endswith("NOTICE.md")], f"{host}: core bundle carries a z-stack notice")
             if "hark-skills.json" in bundle:
