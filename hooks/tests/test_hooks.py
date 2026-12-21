@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -5023,6 +5024,18 @@ class TestBlenderAssetChecks(unittest.TestCase):
         self.assertNotEqual(argv[argv.index("--report") + 1], str(report), "Blender writes a private report, the launcher publishes it")
         self.assertTrue(json.loads(report.read_text(encoding="utf-8"))["pass"])
 
+    @unittest.skipIf(os.name == "nt", "the .bat stand-in quotes its own paths")
+    def test_fake_blender_runs_from_an_interpreter_path_with_spaces(self) -> None:
+        spaced = self.tmp / "py with spaces"
+        spaced.mkdir()
+        (spaced / "python3").symlink_to(sys.executable)
+        asset = self.tmp / "asset.blend"
+        asset.write_bytes(b"BLENDER-fixture")
+        with mock.patch.object(sys, "executable", str(spaced / "python3")):
+            fake = self.fake_blender(self.tmp / "bin dir")
+        r = self.launch("mesh", "--blend", str(asset), "--report", str(self.tmp / "out.json"), "--blender", str(fake))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_material_counts_live_in_stats_and_a_non_finite_object_keeps_exit_1(self) -> None:
         good = dict(self.cube("Good"), materials=2)
         bad = dict(self.cube("Bad", offset=(0.5, 0.5, 0.5)), materials=1)
@@ -5581,7 +5594,8 @@ class TestBlenderAssetChecks(unittest.TestCase):
             fake.write_text(f'@"{sys.executable}" "%~dp0fake_blender.py" %*\r\n', encoding="utf-8")
         else:
             fake = folder / "blender"
-            fake.write_text(f"#!{sys.executable}\n" + self.FAKE, encoding="utf-8")
+            script = shlex.quote(str(folder / "fake_blender.py"))
+            fake.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {script} "$@"\n', encoding="utf-8")
             fake.chmod(0o755)
         return fake
 
