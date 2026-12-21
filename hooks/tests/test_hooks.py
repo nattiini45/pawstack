@@ -6836,6 +6836,22 @@ class TestMediaQaWebCapture(unittest.TestCase):
         self.assertEqual([(s["src"].rsplit("/", 1)[-1], s["why"]) for s in stalls], [("v.mp4", "chain")], stalls)
         self.assertLess(elapsed, 6.5)
 
+    def test_a_seek_found_after_an_empty_drain_keeps_the_drain_deadline(self) -> None:
+        import time as _time
+
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "const v = document.getElementById('v');"
+                                     "Object.defineProperty(v, 'seeking', { configurable: true, get: () => true });"
+                                     "window.__recordFrame = () => requestAnimationFrame(() => queueMicrotask(() => {"
+                                     " const end = window.__realNow() + 1500; while (window.__realNow() < end); v.currentTime = 2; }));</script>",
+                                     before="window.__realNow = performance.now.bind(performance);")
+        page.evaluate("() => window.__arm()")
+        started = _time.monotonic()
+        stalls = page.evaluate(self.STEP, [0])["stalls"]
+        elapsed = _time.monotonic() - started
+        self.assertEqual(len(stalls), 1, stalls)
+        self.assertLess(elapsed, 5.8)
+
     def test_a_scroll_with_no_native_frame_is_a_stall(self) -> None:
         wc, page = self.browser_page("<body style='height:5000px'><video id=v src='v.mp4' muted></video>",
                                      before="window.requestAnimationFrame = () => 0;")
