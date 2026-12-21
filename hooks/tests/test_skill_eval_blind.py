@@ -130,8 +130,10 @@ class TestEvalBlind(unittest.TestCase):
                         (d / "out" / "tasks" / "judge" / f"{judge}__{cell}.json").write_text(json.dumps(reply, ensure_ascii=False), encoding="utf-8")
         return d
 
-    def _score(self, d: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    def _score(self, d: Path, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = {"LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        if extra_env:
+            env.update(extra_env)
         proc_env = _clean_env(env)
         proc_env.pop("PYTHONIOENCODING", None)
         return subprocess.run([sys.executable, "-B", str(self.SKILLS / "eval-blind" / "scripts" / "eval_score.py"), str(d), *args],
@@ -770,10 +772,12 @@ class TestEvalBlind(unittest.TestCase):
         self.assertNotEqual(held, dev1, "the same numeric seed orders held-out differently from dev")
         self.assertEqual(run("--set", "heldout", "--seed", "7").returncode, 0)
         self.assertEqual((d / "out" / "heldout" / "pairs-key.txt").read_text(encoding="utf-8"), held)
-        oversized = run("--seed", "9" * 5000)
-        self.assertEqual(oversized.returncode, 2, oversized.stderr)
-        self.assertIn("--seed", oversized.stderr)
-        self.assertNotIn("Traceback", oversized.stderr)
+        if hasattr(sys, "get_int_max_str_digits"):
+            oversized = self._score(d, "--pairs", "control", "change", "--seed", "9" * 5000,
+                                    extra_env={"PYTHONINTMAXSTRDIGITS": "4300"})
+            self.assertEqual(oversized.returncode, 2, oversized.stderr)
+            self.assertIn("--seed", oversized.stderr)
+            self.assertNotIn("Traceback", oversized.stderr)
         import contextlib, importlib.util, io
         from unittest import mock
 
