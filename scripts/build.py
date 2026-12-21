@@ -271,16 +271,22 @@ def per_change_files(root: Path, rel: str) -> list[tuple[str, bytes]]:
 def missing_tracked_skills(root: Path) -> list[str]:
     """Built-in skill folders tracked in this checkout's git index whose SKILL.md is absent from the working tree.
 
-    Empty when root carries no git metadata (an export or a copied tree), since there is then no record of what
-    the catalog should hold.
+    Returns [] when root has no `.git` metadata (an export or copied tree), since there is then no record of
+    what the catalog should hold. With metadata present, a failed or timed-out git call is an error, never [].
     """
+    if not os.path.lexists(root / ".git"):
+        return []
     try:
         result = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "skills"],
                                 capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return []
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"skills: cannot verify the skill catalog is complete because git ls-files failed to run "
+                         f"({exc}); fix git in this checkout, or build from an export without .git") from exc
     if result.returncode != 0:
-        return []
+        lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        reason = lines[-1] if lines else f"exit {result.returncode}"
+        raise ValueError(f"skills: cannot verify the skill catalog is complete because `git ls-files skills` failed "
+                         f"({reason}); repair the checkout's git metadata, or build from an export without .git")
     missing = set()
     for rel in result.stdout.decode("utf-8", "surrogateescape").split("\0"):
         parts = Path(rel).parts

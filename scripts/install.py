@@ -338,14 +338,22 @@ def _pack_set(pack_arg: str) -> frozenset[str]:
     return frozenset(part.strip() for part in pack_arg.split(",") if part.strip())
 
 
-def _skill_owners(root: Path, packs_data: dict[str, Any], bundle_skills: set[str], toolkits: list[Any] | None) -> dict[str, str]:
-    """Who owns each installed skill: "builtin" for pawsack's own catalog, "toolkit:<source>" for a sourced pack."""
+def _skill_owners(
+    root: Path, packs_data: dict[str, Any], host: str, pack_arg: str, bundle_skills: set[str], toolkits: list[Any] | None
+) -> dict[str, str]:
+    """Who owns each installed skill: "builtin" for pawstack's own catalog, "toolkit:<source>" for a sourced pack.
+
+    Only the toolkit packs this host and `--pack` actually select count; unselected packs of the same source do not.
+    """
     builtin = {s for info in packs_data["packs"].values() for s in info["skills"]}
+    merged, _ = paw_build.merge_toolkits(root, packs_data, toolkits or [], selected_packs=[])
+    selected_packs = paw_build.select_packs(merged, pack_arg, host=host)
     from_toolkit: dict[str, str] = {}
     for kit in toolkits or []:
-        for info in kit.packs.values():
-            for skill in info.get("skills", []):
-                from_toolkit[skill] = f"toolkit:{kit.name}"
+        for pack, info in kit.packs.items():
+            if f"{kit.name}:{pack}" in selected_packs:
+                for skill in info.get("skills", []):
+                    from_toolkit[skill] = f"toolkit:{kit.name}"
     return {skill: ("builtin" if skill in builtin else from_toolkit.get(skill, "unknown")) for skill in sorted(bundle_skills)}
 
 
@@ -373,7 +381,7 @@ def run_install(
     prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
     new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
     new_skills = _bundle_skills(bundle)
-    new_owners = _skill_owners(root, packs_data, new_skills, toolkits)
+    new_owners = _skill_owners(root, packs_data, host, pack_arg, new_skills, toolkits)
     prior_owners: dict[str, str] | None = prior_ledger.get("skill_owners")
     if (prior_ledger and not allow_removed_skills and _pack_set(str(prior_ledger.get("packs", ""))) == _pack_set(pack_arg)):
         prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}))
@@ -384,12 +392,19 @@ def run_install(
                 protected.append(skill)
             elif owner.startswith("toolkit:") and prior_sources.get(owner.split(":", 1)[1]) == new_sources.get(owner.split(":", 1)[1]):
                 protected.append(skill)
-        if protected:
+        replaced = [f"{skill} (built-in -> {new_owners[skill]})" for skill in sorted(prior_skills & new_skills)
+                    if prior_owners and prior_owners.get(skill) == "builtin" and new_owners.get(skill) != "builtin"]
+        if protected or replaced:
+            what = []
+            if protected:
+                what.append("remove installed skill(s) " + ", ".join(protected))
+            if replaced:
+                what.append("replace built-in skill(s) " + ", ".join(replaced))
             raise RuntimeError(
-                f"Refusing to remove installed skill(s) {', '.join(protected)} while installing the same packs: a "
-                "built-in skill folder is missing from this checkout, or a toolkit source did not change (an earlier "
-                "ledger cannot tell a retired toolkit skill from a missing one); restore them, or re-run with "
-                "--allow-removed-skills if the removal is intended"
+                "Refusing to " + " and ".join(what) + " while installing the same packs: a built-in skill folder is "
+                "missing from this checkout, or a toolkit source did not change (an earlier ledger cannot tell a "
+                "retired toolkit skill from a missing one); restore them, or re-run with --allow-removed-skills if the "
+                "change is intended"
             )
     for name in sorted(set(prior_sources) | set(new_sources)):
         old, new = prior_sources.get(name), new_sources.get(name)

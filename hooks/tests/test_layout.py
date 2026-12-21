@@ -255,6 +255,74 @@ class TestPacksFromFrontmatter(_TempRepo):
         self.assertNotIn("kit-beta", ledger["skills"])
         self.assertNotIn("kit-beta", ledger["skill_owners"])
 
+    def test_a_git_index_check_failure_is_reported_not_treated_as_an_export(self) -> None:
+        root = self.copy_repo()
+        self.git_fixture(root)
+        shutil.rmtree(root / "skills" / "cleanup")
+        self.assertEqual(paw_build.missing_tracked_skills(root), ["cleanup"])
+        (root / ".git" / "index").write_bytes(b"not an index")
+        with self.assertRaisesRegex(ValueError, "cannot verify the skill catalog is complete"):
+            paw_build.load_packs(root)
+        (root / ".git").rename(root / ".git-away")
+        self.assertEqual(paw_build.load_packs(root)["packs"]["core"]["skills"].count("cleanup"), 0)
+        shutil.rmtree(root / ".git-away")
+        (root / ".git").mkdir()
+        with mock.patch.object(paw_build.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 30)):
+            with self.assertRaisesRegex(ValueError, "git"):
+                paw_build.load_packs(root)
+
+    def test_a_toolkit_skill_cannot_replace_a_missing_builtin_under_the_same_name(self) -> None:
+        root = self.copy_repo()
+        kit = self.write_toolkit("kit", ["kit-alpha"])
+        sources = self.tmp / "sources.json"
+        _write(sources, json.dumps({"schema_version": 1, "sources": {"kit": {"path": str(kit)}}}))
+        target = self.tmp / "install"
+        cmd = ["--root", str(root), "--host", "codex", "--pack", "core,kit:main", "--target-dir", str(target), "--sources", str(sources)]
+        first = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(ledger["skill_owners"]["cleanup"], "builtin")
+        was = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        shutil.rmtree(root / "skills" / "cleanup")
+        shutil.rmtree(kit / "skills" / "kit-alpha")
+        self.write_toolkit("kit", ["cleanup"])
+        refused = _run(root / "scripts" / "install.py", *cmd)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("cleanup", refused.stderr)
+        self.assertEqual({str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}, was)
+
+    def test_only_selected_toolkit_packs_own_the_skills_they_install(self) -> None:
+        root = self.copy_repo()
+        sources = self.tmp / "sources.json"
+        kit_a, kit_b = self.tmp / "kit-a", self.tmp / "kit-b"
+        def write(name: str, packs: dict[str, list[str]]) -> Path:
+            base = self.tmp / name
+            manifest = {"schema_version": 1, "name": name,
+                        "packs": {p: {"description": f"Fixture pack {p}.", "hosts": None, "skills": skills} for p, skills in packs.items()}}
+            _write(base / "pawstack-pack.json", json.dumps(manifest))
+            for skills_ in packs.values():
+                for skill in skills_:
+                    _write(base / "skills" / skill / "SKILL.md",
+                           f"---\nname: {skill}\ndescription: Load before fixture work. Example external skill for tests.\n---\n# {skill}\n\n1. Do the fixture step.\n")
+            return base
+        write("kit-a", {"main": ["shared"], "unused": ["only-a"]})
+        write("kit-b", {"main": ["beta-skill"], "extra": ["shared"]})
+        _write(sources, json.dumps({"schema_version": 1, "sources": {"kit-a": {"path": str(kit_a)}, "kit-b": {"path": str(kit_b)}}}))
+        target = self.tmp / "install"
+        cmd = ["--root", str(root), "--host", "codex", "--pack", "core,kit-a:main,kit-b:main", "--target-dir", str(target), "--sources", str(sources)]
+        first = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(ledger["skill_owners"]["shared"], "toolkit:kit-a")
+        self.assertNotIn("only-a", ledger["skill_owners"])
+        write("kit-a", {"main": ["alpha-two"], "unused": ["only-a"]})
+        done = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("shared", ledger["skills"])
+        self.assertEqual(ledger["skill_owners"]["alpha-two"], "toolkit:kit-a")
+        self.assertEqual(ledger["skill_owners"]["beta-skill"], "toolkit:kit-b")
+
     def test_counts_follow_a_new_skill(self) -> None:
         root = self.copy_repo()
         before = paw_build.load_packs(root)
