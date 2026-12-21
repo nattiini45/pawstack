@@ -53,7 +53,7 @@ UV_BOOL_FLAGS = {"-q", "--quiet", "-v", "--verbose", "-n", "--no-cache", "--refr
                  "--no-offline", "--isolated", "--no-config", "--no-env-file", "--no-progress", "--no-color",
                  "--native-tls", "--no-native-tls", "--allow-existing", "--managed-python", "--no-managed-python",
                  "--no-python-downloads", "--allow-python-downloads", "--compile-bytecode", "--no-compile-bytecode",
-                 "--no-build", "--no-binary", "--no-build-isolation", "--no-sources", "--no-verify-hashes",
+                 "--no-build", "--no-binary", "--no-build-isolation", "--no-sources",
                  "--show-resolution", "--preview", "--no-preview", "-h", "--help", "-V", "--version",
                  "--no-cache-dir", "--system-site-packages", "--fetch-missing-python", "--no-project",
                  "--no-workspace", "--locked", "--frozen", "--all-extras", "--no-default-groups", "--no-dev",
@@ -70,7 +70,8 @@ DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 URL_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^@/?#\s]*@)?([^/?#\s]*)([^?#\s]*)(?:[?#]\S*)?")
 DOCKER_BOOL_LONG = {"--rm", "--init", "--interactive", "--tty", "--detach", "--privileged", "--read-only",
                     "--publish-all", "--no-healthcheck", "--oom-kill-disable", "--sig-proxy",
-                    "--disable-content-trust", "--quiet", "--help", "--debug", "--no-color"}
+                    "--disable-content-trust", "--quiet", "--help", "--debug", "--no-color",
+                    "--env-host", "--replace", "--http-proxy"}
 DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "--net", "--user", "--workdir",
                      "--entrypoint", "--label", "--mount", "--add-host", "--env-file", "--cap-add", "--cap-drop",
                      "--device", "--hostname", "--ip", "--ip6", "--memory", "--cpus", "--restart", "--log-driver",
@@ -86,9 +87,16 @@ DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "-
                      "--label-file", "--dns-search", "--attach", "--annotation", "--mac-address", "--domainname",
                      "--cgroup-parent", "--cgroupns", "--isolation", "--userns", "--storage-opt", "--detach-keys",
                      "--pod", "--tz", "--umask", "--uidmap", "--gidmap", "--authfile", "--cgroups", "--sdnotify",
-                     "--subuidname", "--subgidname", "--device-cgroup-rule"}
+                     "--subuidname", "--subgidname", "--device-cgroup-rule", "--env-merge", "--network-alias",
+                     "--net-alias", "--preserve-fds"}
 DOCKER_BOOL_SHORT = set("itdPq")
 DOCKER_VALUE_SHORT = set("cevpuhwlma")
+DOCKER_GLOBAL_BOOL = {"-D", "--debug", "--tls", "--tlsverify", "-v", "--version", "-h", "--help", "--remote", "-r",
+                      "--rootless-cni", "--transient-store"}
+DOCKER_GLOBAL_VALUE = {"-c", "--context", "-H", "--host", "-l", "--log-level", "--config", "--tlscacert", "--tlscert",
+                       "--tlskey", "--connection", "--url", "--identity", "--root", "--runroot", "--storage-driver",
+                       "--storage-opt", "--runtime", "--events-backend", "--cgroup-manager", "--log-opt",
+                       "--network-config-dir", "--module", "--tmpdir", "--volumepath", "--hooks-dir"}
 
 
 class UsageError(Exception):
@@ -209,7 +217,8 @@ def docker_like(args: list[str], label: str) -> list[dict]:
             elif key in DOCKER_VALUE_LONG:
                 i += 2
             else:
-                i += 1
+                return [finding("REVIEW", f"{label} {key}",
+                                "unknown container option: review without echoing its operand")]
         else:
             step = 1
             for idx, ch in enumerate(a[1:]):
@@ -217,7 +226,9 @@ def docker_like(args: list[str], label: str) -> list[dict]:
                     continue
                 if ch in DOCKER_VALUE_SHORT:
                     step = 2 if idx == len(a[1:]) - 1 else 1
-                break
+                    break
+                return [finding("REVIEW", f"{label} -{ch}",
+                                "unknown container option: review without echoing its operand")]
             i += step
     if i >= len(args):
         return [finding("REVIEW", label, "no image found in the arguments")]
@@ -311,7 +322,9 @@ def classify_command(argv: list[str]) -> list[dict]:
         return [finding("REVIEW", argv[0], "URL command: review the source and its integrity")]
     tool, args = tool_name(argv[0]), [str(a) for a in argv[1:]]
     if tool == "cmd" and args[:1] and args[0].lower() in ("/c", "/k") and len(args) > 1:
-        return classify_command(args[1:])
+        rest = args[1:]
+        if not any(ch in tok for tok in rest for ch in "&|;<>\r\n") and not any(ch.isspace() for ch in rest[0]):
+            return classify_command(rest)
     if tool in SHELLS:
         flag = next((a for a in args if a.lower() in ("-c", "-command", "/c", "/k", "-lc")), "")
         return [finding("REVIEW", f"{tool} {flag}".strip(), "shell wrapper: the started code cannot be isolated")]
@@ -322,11 +335,22 @@ def classify_command(argv: list[str]) -> list[dict]:
     if (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) or (tool == "bun" and args[:1] == ["x"]):
         return npm_like(args[1:], f"{tool} {args[0]}")
     if tool in ("docker", "podman", "nerdctl"):
-        if args[:1] == ["run"]:
-            return docker_like(args[1:], tool)
-        if args[:2] == ["container", "run"]:
-            return docker_like(args[2:], tool)
-        return [finding("REVIEW", f"{tool} {' '.join(args[:1])}".strip(), "container command other than run")]
+        j = 0
+        while j < len(args) and args[j].startswith("-") and len(args[j]) > 1:
+            opt = args[j]
+            key = opt.split("=", 1)[0]
+            if key in DOCKER_GLOBAL_BOOL and "=" not in opt:
+                j += 1
+            elif key in DOCKER_GLOBAL_VALUE:
+                j += 1 if "=" in opt else 2
+            else:
+                return [finding("REVIEW", f"{tool} {key}", "unknown global container option: review before approving")]
+        sub = args[j:]
+        if sub[:1] == ["run"]:
+            return docker_like(sub[1:], tool)
+        if sub[:2] == ["container", "run"]:
+            return docker_like(sub[2:], tool)
+        return [finding("REVIEW", f"{tool} {' '.join(sub[:1])}".strip(), "container command other than run")]
     if tool == "uvx":
         return uv_like(args, tool)
     if tool == "uv" and args[:2] == ["tool", "run"]:

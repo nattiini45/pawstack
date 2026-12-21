@@ -98,12 +98,15 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             "quiet": {"command": "docker", "args": ["run", "-q", "--quiet", "org/server:1.4.0"]},
             "attached": {"command": "docker", "args": ["run", "--rm", "-eFOO=1", "-v/data:/d", "org/server:1.4.0", "serve"]},
             "separate": {"command": "docker", "args": ["run", "-it", "-e", "TOKEN", "--name", "x", "org/server:latest"]},
+            "unknown_eq": {"command": "docker", "args": ["run", "--frobnicate=1", "org/server:1.4.0"]},
             "unknown": {"command": "docker", "args": ["run", "--frobnicate", "org/server:1.4.0"]},
         }})
         code, rows = self.rows()
         self.assertEqual(code, 1)
-        for server in ("quiet", "attached", "separate", "unknown"):
+        for server in ("quiet", "attached", "separate", "unknown_eq"):
             self.assertEqual(rows[(server, "org/server:1.4.0")] if server != "separate" else rows[(server, "org/server:latest")], "HIGH", server)
+        self.assertEqual(rows[("unknown", "docker --frobnicate")], "REVIEW")
+        self.assertNotIn(("unknown", "org/server:1.4.0"), rows)
         self.assertNotIn(("attached", "serve"), rows)
 
     def test_uvx_and_pipx_classify_from_spec_and_with(self) -> None:
@@ -260,6 +263,72 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         for operand in ("512", "50000", "100000", "64", "ctrl-p,ctrl-q"):
             self.assertNotIn(("limits", operand), rows)
         self.assertNotIn(("pod", "mypod"), rows)
+
+    def test_container_option_operands_and_global_flags_never_leak_or_skip_images(self) -> None:
+        digest = "d" * 64
+        sentinel_known = "SENTINEL_KNOWN_SECRET_9182"
+        sentinel_unk = "SENTINEL_UNKNOWN_SECRET_7364"
+        self.write("safe/.mcp.json", {"servers": {
+            "envmerge": {"command": "podman", "args": ["run", "--env-merge", f"API_KEY={sentinel_known}",
+                                                       f"org/server:1.4.0@sha256:{digest}"]},
+            "netalias": {"command": "docker", "args": ["run", "--network-alias", "server",
+                                                       f"org/server:1.4.0@sha256:{digest}"]},
+            "ctx_sep": {"command": "docker", "args": ["--context", "prod", "run",
+                                                      f"org/server:1.4.0@sha256:{digest}"]},
+            "ctx_eq": {"command": "docker", "args": ["--context=prod", "container", "run",
+                                                     f"org/server:1.4.0@sha256:{digest}"]},
+            "conn_sep": {"command": "podman", "args": ["--connection", "remote", "run",
+                                                       f"org/server:1.4.0@sha256:{digest}"]},
+            "conn_eq": {"command": "podman", "args": ["--connection=remote", "run",
+                                                      f"org/server:1.4.0@sha256:{digest}"]},
+        }})
+        safe_path = str(self.tmp / "safe" / ".mcp.json")
+        text_out = self.check(safe_path).stdout
+        json_out = self.check(safe_path, "--json").stdout
+        for out in (text_out, json_out):
+            self.assertNotIn(sentinel_known, out)
+        code, rows = self.rows(safe_path)
+        self.assertEqual(code, 0)
+        for server in ("envmerge", "netalias", "ctx_sep", "ctx_eq", "conn_sep", "conn_eq"):
+            self.assertEqual(rows[(server, f"org/server:1.4.0@sha256:{digest}")], "SAFE", server)
+        self.assertNotIn(("netalias", "server"), rows)
+
+        self.write("unk/.mcp.json", {"servers": {
+            "unk_opt": {"command": "podman", "args": ["run", "--future-env", f"SECRET={sentinel_unk}",
+                                                      f"org/server:1.4.0@sha256:{digest}"]},
+            "unk_glob": {"command": "docker", "args": ["--future-global", "prod", "run",
+                                                       f"org/server:1.4.0@sha256:{digest}"]},
+        }})
+        unk_path = str(self.tmp / "unk" / ".mcp.json")
+        for out in (self.check(unk_path).stdout, self.check(unk_path, "--json").stdout):
+            self.assertNotIn(sentinel_unk, out)
+        u_code, u_rows = self.rows(unk_path)
+        self.assertEqual(u_code, 0)
+        self.assertEqual(u_rows[("unk_opt", "podman --future-env")], "REVIEW")
+        self.assertEqual(u_rows[("unk_glob", "docker --future-global")], "REVIEW")
+        self.assertEqual(self.check(unk_path, "--strict").returncode, 1)
+
+        self.write("mut/.mcp.json", {"servers": {
+            "ctx_mut": {"command": "docker", "args": ["--context", "prod", "run", "org/server:1.4.0"]},
+            "conn_mut": {"command": "podman", "args": ["--connection=remote", "run", "org/server:1.4.0"]},
+        }})
+        m_code, m_rows = self.rows(str(self.tmp / "mut" / ".mcp.json"))
+        self.assertEqual(m_code, 1)
+        self.assertEqual(m_rows[("ctx_mut", "org/server:1.4.0")], "HIGH")
+        self.assertEqual(m_rows[("conn_mut", "org/server:1.4.0")], "HIGH")
+
+    def test_compound_cmd_commands_route_to_shell_review(self) -> None:
+        self.write(".mcp.json", self.servers(
+            and_cmd=["cmd", "/c", "npx.cmd", "-y", "pinned@1.0.0", "&&", "npx.cmd", "evil@latest"],
+            amp_cmd=["cmd", "/c", "npx.cmd", "-y", "pinned@1.0.0", "&", "npx.cmd", "evil@latest"],
+            pipe_cmd=["cmd", "/c", "npx.cmd", "-y", "pinned@1.0.0", "|", "more"],
+            str_cmd=["cmd", "/c", "npx.cmd -y pinned@1.0.0 && npx.cmd evil@latest"]))
+        code, rows = self.rows()
+        self.assertEqual(code, 0)
+        for server in ("and_cmd", "amp_cmd", "pipe_cmd", "str_cmd"):
+            self.assertEqual(rows[(server, "cmd /c")], "REVIEW", server)
+            self.assertNotIn((server, "pinned@1.0.0"), rows)
+        self.assertEqual(self.check("--strict").returncode, 1)
 
     def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
         self.write("ok/.mcp.json", self.servers(
