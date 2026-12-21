@@ -49,7 +49,7 @@ def _resolve_plugins_json_path(
     fallback_dir: Path | None,
     home: Path,
 ) -> Path | None:
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or "\x00" in raw:
         return None
     text = raw.strip()
     if not text:
@@ -58,35 +58,71 @@ def _resolve_plugins_json_path(
         return home
     if text.startswith("~/") or text.startswith("~\\"):
         return home / text[2:]
-    cand = Path(text)
-    if cand.is_absolute():
-        return cand
-    rel = base_dir / text
-    if fallback_dir is not None and not rel.exists():
-        alt = fallback_dir / text
-        if alt.exists():
-            return alt
-    return rel
+    try:
+        cand = Path(text)
+        if cand.is_absolute():
+            return cand
+        rel = base_dir / text
+        if fallback_dir is not None and not rel.exists():
+            alt = fallback_dir / text
+            if alt.exists():
+                return alt
+        return rel
+    except (OSError, ValueError):
+        return None
 
 
-def _str_list(val: Any) -> list[str]:
+def _str_list(val: Any) -> tuple[str, ...]:
     if not isinstance(val, list):
-        return []
-    return [item for item in val if isinstance(item, str) and item]
+        return ()
+    return tuple(item for item in val if isinstance(item, str) and item and "\x00" not in item)
 
 
-def _matches_exclude(plugin_dir: Path, patterns: list[str]) -> bool:
-    posix = plugin_dir.as_posix()
-    for pat in patterns:
-        if "/" in pat:
-            if posix.endswith(pat):
+def _matches_path_filter(plugin_dir: Path, patterns: tuple[str, ...] | list[str]) -> bool:
+    plugin_parts = tuple(os.path.normcase(p) for p in plugin_dir.parts)
+    plugin_norm = os.path.normcase(os.path.normpath(str(plugin_dir)))
+    plugin_real: str | None = None
+    for raw in patterns:
+        if "\x00" in raw:
+            continue
+        pat = raw.strip()
+        if not pat:
+            continue
+        if "/" not in pat and "\\" not in pat:
+            if os.path.normcase(plugin_dir.name) == os.path.normcase(pat):
                 return True
-        elif plugin_dir.name == pat:
+            continue
+        try:
+            pat_path = Path(pat)
+            is_abs = pat_path.is_absolute()
+        except ValueError:
+            continue
+        if is_abs:
+            pat_norm = os.path.normcase(os.path.normpath(pat))
+            if plugin_norm == pat_norm:
+                return True
+            try:
+                if plugin_real is None:
+                    plugin_real = os.path.normcase(os.path.realpath(str(plugin_dir)))
+                if plugin_real == os.path.normcase(os.path.realpath(pat)):
+                    return True
+            except (OSError, ValueError):
+                continue
+            continue
+        raw_parts = [part for part in pat.replace("\\", "/").split("/") if part and part != "."]
+        if not raw_parts or any(part == ".." for part in raw_parts):
+            continue
+        rel_parts = tuple(os.path.normcase(part) for part in raw_parts)
+        if len(plugin_parts) >= len(rel_parts) and plugin_parts[-len(rel_parts):] == rel_parts:
             return True
     return False
 
 
-def _matches_entry_include(plugin_dir: Path, entry_dir: Path, patterns: list[str]) -> bool:
+def _matches_exclude(plugin_dir: Path, patterns: tuple[str, ...] | list[str]) -> bool:
+    return _matches_path_filter(plugin_dir, patterns)
+
+
+def _matches_entry_include(plugin_dir: Path, entry_dir: Path, patterns: tuple[str, ...] | list[str]) -> bool:
     if not patterns:
         return True
     try:
@@ -94,24 +130,26 @@ def _matches_entry_include(plugin_dir: Path, entry_dir: Path, patterns: list[str
     except ValueError:
         rel = plugin_dir.name
     for pat in patterns:
-        if pat.startswith("/") or ".." in Path(pat).parts:
+        if "\x00" in pat or pat.startswith("/") or ".." in Path(pat).parts:
             continue
-        if plugin_dir.name == pat or rel == pat:
+        if os.path.normcase(plugin_dir.name) == os.path.normcase(pat) or os.path.normcase(rel) == os.path.normcase(pat):
             return True
     return False
 
 
-def _matches_inherit_include(plugin_dir: Path, patterns: list[str]) -> bool:
+def _matches_inherit_include(plugin_dir: Path, patterns: tuple[str, ...] | list[str]) -> bool:
     if not patterns:
         return True
-    posix = plugin_dir.as_posix()
-    for pat in patterns:
-        if "/" in pat:
-            if posix.endswith(pat):
-                return True
-        elif plugin_dir.name == pat:
-            return True
-    return False
+    return _matches_path_filter(plugin_dir, patterns)
+
+
+def _canonical_key(path: Path | None) -> str:
+    if path is None:
+        return ""
+    try:
+        return os.path.normcase(os.path.realpath(str(path)))
+    except (OSError, ValueError):
+        return ""
 
 
 def _collect_plugins_json_rules(
@@ -120,15 +158,28 @@ def _collect_plugins_json_rules(
     fallback_dir: Path | None,
     home: Path,
     active_stack: frozenset[str] = frozenset(),
-    inherit_includes: tuple[list[str], ...] = (),
-    inherit_excludes: tuple[list[str], ...] = (),
+    seen_states: set[tuple[str, str, str, tuple[tuple[str, ...], ...], tuple[tuple[str, ...], ...]]] | None = None,
+    inherit_includes: tuple[tuple[str, ...], ...] = (),
+    inherit_excludes: tuple[tuple[str, ...], ...] = (),
 ) -> list[Path]:
     try:
         cfg_key = os.path.normcase(os.path.realpath(str(cfg_path)))
-    except OSError:
+        if cfg_key in active_stack or not cfg_path.is_file():
+            return []
+    except (OSError, ValueError):
         return []
-    if cfg_key in active_stack or not cfg_path.is_file():
+    if seen_states is None:
+        seen_states = set()
+    state_key = (
+        cfg_key,
+        _canonical_key(base_dir),
+        _canonical_key(fallback_dir),
+        inherit_includes,
+        inherit_excludes,
+    )
+    if state_key in seen_states:
         return []
+    seen_states.add(state_key)
     next_stack = active_stack | {cfg_key}
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
@@ -157,6 +208,7 @@ def _collect_plugins_json_rules(
                     fallback_dir,
                     home,
                     active_stack=next_stack,
+                    seen_states=seen_states,
                     inherit_includes=next_inc,
                     inherit_excludes=next_exc,
                 )
@@ -168,19 +220,21 @@ def _collect_plugins_json_rules(
             if not isinstance(item, dict):
                 continue
             entry_dir = _resolve_plugins_json_path(item.get("path"), base_dir, fallback_dir, home)
-            if entry_dir is None or not entry_dir.is_dir():
+            if entry_dir is None:
+                continue
+            try:
+                if not entry_dir.is_dir():
+                    continue
+                children = sorted(entry_dir.iterdir())
+            except (OSError, ValueError):
                 continue
             entry_inc = _str_list(item.get("include_only"))
             entry_exc = _str_list(item.get("exclude"))
-            try:
-                children = sorted(entry_dir.iterdir())
-            except OSError:
-                continue
             for plugin_dir in children:
                 try:
                     if not plugin_dir.is_dir():
                         continue
-                except OSError:
+                except (OSError, ValueError):
                     continue
                 if entry_inc and not _matches_entry_include(plugin_dir, entry_dir, entry_inc):
                     continue
@@ -191,11 +245,11 @@ def _collect_plugins_json_rules(
                 if any(_matches_exclude(plugin_dir, pats) for pats in inherit_excludes):
                     continue
                 rules_dir = plugin_dir / "rules"
-                if rules_dir.is_dir():
-                    try:
+                try:
+                    if rules_dir.is_dir():
                         found.extend(sorted(rules_dir.glob("*.md")))
-                    except OSError:
-                        pass
+                except (OSError, ValueError):
+                    continue
     return found
 
 
@@ -245,20 +299,21 @@ def scan_rule_budgets(
             except OSError:
                 pass
 
+    seen_states: set[tuple[str, str, str, tuple[tuple[str, ...], ...], tuple[tuple[str, ...], ...]]] = set()
     for ws_dir in ws_chain:
         cfg = ws_dir / ".agents" / "plugins.json"
         if cfg.is_file():
-            candidates.extend(_collect_plugins_json_rules(cfg, ws_dir, repo_root or root, home))
+            candidates.extend(_collect_plugins_json_rules(cfg, ws_dir, repo_root or root, home, seen_states=seen_states))
     global_cfg = home / ".gemini" / "config" / "plugins.json"
     if global_cfg.is_file():
-        candidates.extend(_collect_plugins_json_rules(global_cfg, global_cfg.parent, None, home))
+        candidates.extend(_collect_plugins_json_rules(global_cfg, global_cfg.parent, None, home, seen_states=seen_states))
 
     seen: set[str] = set()
     findings: list[dict[str, Any]] = []
     for p in candidates:
         try:
             key = os.path.normcase(os.path.realpath(str(p)))
-        except OSError:
+        except (OSError, ValueError):
             continue
         if key in seen or not p.is_file():
             continue

@@ -9222,3 +9222,129 @@ class AntigravityRepoPluginTests(unittest.TestCase):
             self.assertEqual(hits.get(inh_rule.resolve()), "over_cap")
             self.assertNotIn(skipped_rule.resolve(), hits)
 
+    def test_plugins_json_filter_boundaries_nul_paths_and_repeated_inherits(self) -> None:
+        """F3, F4, F5: component-boundary filters, NUL-byte tolerance in SessionStart, and visited-state memoization for repeated inherits."""
+        from core import guard_session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # F3: `plugins/demo` must match `.../plugins/demo` and NOT `.../myplugins/demo`; absolute filter matches exact path only.
+            ws = Path(tmp) / "ws"
+            home = Path(tmp) / "home"
+            real_dir = Path(tmp) / "plugins" / "demo" / "rules"
+            lookalike_dir = Path(tmp) / "myplugins" / "demo" / "rules"
+            other_abs_dir = Path(tmp) / "other" / "plugins" / "demo" / "rules"
+            for d in (ws / ".agents", home, real_dir, lookalike_dir, other_abs_dir):
+                d.mkdir(parents=True)
+            real_rule = real_dir / "AGENTS.md"
+            lookalike_rule = lookalike_dir / "AGENTS.md"
+            other_abs_rule = other_abs_dir / "AGENTS.md"
+            for f in (real_rule, lookalike_rule, other_abs_rule):
+                f.write_text("x" * 25_000, encoding="utf-8")
+
+            # Exclude `plugins/demo` must NOT hide `myplugins/demo`.
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "entries": [
+                        {"path": str(Path(tmp) / "plugins"), "exclude": ["plugins/demo"]},
+                        {"path": str(Path(tmp) / "myplugins"), "exclude": ["plugins/demo"]},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            hits_exc = {Path(h["path"]).resolve(): h["status"] for h in scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertNotIn(real_rule.resolve(), hits_exc)
+            self.assertEqual(hits_exc.get(lookalike_rule.resolve()), "over_cap")
+
+            # Inherited include_only `plugins/demo` must NOT include `myplugins/demo`; absolute filter must match exact path only.
+            child_cfg = Path(tmp) / "child.json"
+            child_cfg.write_text(
+                json.dumps({
+                    "entries": [
+                        {"path": str(Path(tmp) / "plugins")},
+                        {"path": str(Path(tmp) / "myplugins")},
+                        {"path": str(Path(tmp) / "other" / "plugins")},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"inherits": [{"path": str(child_cfg), "include_only": ["plugins/demo"]}]}),
+                encoding="utf-8",
+            )
+            hits_inc = {Path(h["path"]).resolve(): h["status"] for h in scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_inc.get(real_rule.resolve()), "over_cap")
+            self.assertEqual(hits_inc.get(other_abs_rule.resolve()), "over_cap")
+            self.assertNotIn(lookalike_rule.resolve(), hits_inc)
+
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"inherits": [{"path": str(child_cfg), "include_only": [str(Path(tmp) / "plugins" / "demo")]}]}),
+                encoding="utf-8",
+            )
+            hits_abs = {Path(h["path"]).resolve(): h["status"] for h in scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_abs.get(real_rule.resolve()), "over_cap")
+            self.assertNotIn(other_abs_rule.resolve(), hits_abs)
+            self.assertNotIn(lookalike_rule.resolve(), hits_abs)
+
+            # F4: malformed NUL-containing inherited path alongside valid registration must not drop SessionStart root or E21 warning.
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [{"path": "bad\x00path.json"}],
+                    "entries": [{"path": str(Path(tmp) / "plugins")}],
+                }),
+                encoding="utf-8",
+            )
+            plugin_dir = self.ROOT / "plugins" / "pawstack"
+            shim = plugin_dir / "hooks" / "shims" / "antigravity.py"
+            env = {"HOME": str(home), "USERPROFILE": str(home), "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp, "PAWSTACK_NO_START_FETCH": "1"}
+            res = _run_py(
+                shim,
+                ["SessionStart"],
+                json.dumps({"workspacePaths": [str(ws)], "conversationId": "conv-f4", "hookEventName": "SessionStart"}),
+                cwd=str(plugin_dir),
+                env=env,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            msg = "\n".join(s["systemMessage"]["systemMessage"] for s in json.loads(res.stdout).get("injectSteps", []))
+            self.assertIn(f"PAWSTACK_PLUGIN_ROOT={plugin_dir.resolve().as_posix()}", msg)
+            self.assertIn("E21 rule budget", msg)
+            self.assertIn(str(real_rule), msg)
+
+            # F5: repeated inheritance with identical filters reads the shared config once; distinct filters both apply.
+            pair_plugins = Path(tmp) / "pair-plugins"
+            for name in ("alpha", "beta"):
+                d = pair_plugins / name / "rules"
+                d.mkdir(parents=True)
+                (d / "AGENTS.md").write_text("z" * 25_000, encoding="utf-8")
+            leaf = Path(tmp) / "leaf.json"
+            leaf.write_text(json.dumps({"entries": [{"path": str(pair_plugins)}]}), encoding="utf-8")
+            mid_a = Path(tmp) / "mid_a.json"
+            mid_b = Path(tmp) / "mid_b.json"
+            for mid in (mid_a, mid_b):
+                mid.write_text(json.dumps({"inherits": [{"path": str(leaf)}, {"path": str(leaf)}]}), encoding="utf-8")
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [
+                        {"path": str(mid_a), "include_only": ["alpha"]},
+                        {"path": str(mid_b), "include_only": ["alpha"]},
+                        {"path": str(leaf), "include_only": ["beta"]},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            leaf_reads = 0
+            orig_read = Path.read_text
+
+            def counting_read(self_path, *args, **kwargs):
+                nonlocal leaf_reads
+                if self_path.resolve() == leaf.resolve():
+                    leaf_reads += 1
+                return orig_read(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read):
+                hits_f5 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f5.get((pair_plugins / "alpha" / "rules" / "AGENTS.md").resolve()), "over_cap")
+            self.assertEqual(hits_f5.get((pair_plugins / "beta" / "rules" / "AGENTS.md").resolve()), "over_cap")
+            # One read for include_only=["alpha"] (shared across 4 paths through mid_a/mid_b) + one read for include_only=["beta"].
+            self.assertEqual(leaf_reads, 2, f"expected 2 memoized reads (alpha + beta), got {leaf_reads}")
+
+
