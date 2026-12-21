@@ -7999,12 +7999,21 @@ class TestMediaQaWebCapture(unittest.TestCase):
 
     def test_a_good_output_linked_to_a_failed_destination_is_never_replaced(self) -> None:
         wc = self.load()
-        for name, failed, chain in (("o.mp4", "o.failed.mp4", False), ("o.json", "o.failed.json", False), ("o.mp4", "o.failed.mp4", True)):
+        sub = self.tmp / "sub"
+        links = self.tmp / "links"
+        for name, failed, chain in (("o.mp4", "o.failed.mp4", False), ("o.json", "o.failed.json", False), ("o.mp4", "o.failed.mp4", True),
+                                    ("o.mp4", "o.failed.mp4", "alias")):
             with self.subTest(name=name, chain=chain):
-                for leftover in self.tmp.iterdir():
-                    leftover.unlink()
+                for leftover in sorted(self.tmp.rglob("*"), key=lambda x: -len(x.parts)):
+                    leftover.rmdir() if leftover.is_dir() and not leftover.is_symlink() else leftover.unlink()
                 (self.tmp / failed).write_bytes(b"last good output")
-                if chain:
+                if chain == "alias":
+                    sub.mkdir()
+                    links.mkdir()
+                    (links / "d").symlink_to(sub)
+                    (self.tmp / name).symlink_to(Path("links") / "d" / ".." / failed)
+                    self.assertEqual((self.tmp / name).read_bytes(), b"last good output")
+                elif chain:
                     (self.tmp / "hop").symlink_to(failed)
                     (self.tmp / name).symlink_to("hop")
                 else:

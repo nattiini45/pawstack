@@ -908,21 +908,11 @@ def refuse_non_files(paths: list[Path]) -> None:
             raise UsageError(f"{path} exists and is not a regular file; pick another OUT")
 
 
-def _place(path: str) -> str:
-    return os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))
-
-
 def refuse_linked_outputs(out: Path) -> None:
-    """A failed capture goes to NAME.failed.*, so the last good clip or manifest must not be a link through those paths."""
-    failed = output_paths(out)[2:]
-    blocked = {_place(str(f)) for f in failed}
+    """A failed capture is written to NAME.failed.*, which a symlinked clip or manifest could resolve to; refuse links outright."""
     for good in output_paths(out)[:2]:
-        hop, seen = str(good), set()
-        while os.path.islink(hop) and hop not in seen and len(seen) < 40:
-            seen.add(hop)
-            hop = _place(os.path.join(os.path.dirname(hop), os.readlink(hop)))
-            if hop in blocked:
-                raise UsageError(f"{good} links to {Path(hop).name}, where a failed capture would be written; pick another OUT")
+        if good.is_symlink():
+            raise UsageError(f"{good} is a symlink, which a failed capture could overwrite through; pick a regular OUT")
 
 
 def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
