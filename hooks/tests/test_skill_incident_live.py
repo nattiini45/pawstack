@@ -374,6 +374,64 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertIn("closed after recovery", res.stdout)
         self.assertIn("follow-up", res.stdout)
 
+    def test_corrected_temporary_mitigation_emits_review_required_followup(self) -> None:
+        self.opened()
+        self.assertEqual(self.run_log("mitigate", "--what", "raised rate limit", "--where", "edge",
+                                      "--kind", "temporary", "--removal", "run old-undo-script", "--by", "agent").returncode, 0)
+        mit_seq = len(self.entries())
+        self.assertEqual(self.run_log("add", "decision", "--text", "old-undo-script is unsafe; use new runbook",
+                                      "--corrects", str(mit_seq), "--by", "owner").returncode, 0)
+        corr_seq = len(self.entries())
+        self.assertEqual(self.run_log("recover", "--signal", "5xx", "--healthy", "< 0.1%", "--observed", "0.0%",
+                                      "--verdict", "met", "--by", "agent").returncode, 0)
+        r = self.run_log("close", "--by", "owner")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        close_entry = self.entries()[-1]
+        self.assertEqual(close_entry["kind"], "close")
+        self.assertEqual(len(close_entry["follow_ups"]), 1)
+        fu = close_entry["follow_ups"][0]
+        self.assertIn("review required", fu.lower())
+        self.assertIn(f"#{mit_seq}", fu)
+        self.assertIn(f"#{corr_seq}", fu)
+        self.assertNotIn("old-undo-script", fu)
+        self.assertIn("review required", r.stdout.lower())
+        self.assertNotIn("old-undo-script", r.stdout)
+
+    def test_task_ids_are_not_treated_as_sk_secrets(self) -> None:
+        self.opened()
+        r = self.run_log("add", "observation", "--text", "tracked under task-0123456789abcdef", "--by", "agent")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        secret = "sk-" + "fedcba9876543210"
+        bad = self.run_log("add", "observation", "--text", f"leaked {secret}", "--by", "agent")
+        self.assertEqual(bad.returncode, 2)
+        self.assertNotIn(secret, bad.stdout + bad.stderr + self.log.read_text(encoding="utf-8"))
+
+    def test_filesystem_root_log_path_is_refused_without_traceback(self) -> None:
+        root_path = Path(self.tmp.anchor)
+        r = _run_py(self.SKILL / "scripts" / "incident_log.py", ["verify", "--log", str(root_path)], cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("refused", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_invalid_unicode_on_append_is_refused_without_echoing_or_writing(self) -> None:
+        import io
+        from unittest import mock
+
+        self.opened()
+        before = self.log.read_bytes()
+        spec = importlib.util.spec_from_file_location("incident_log_under_test", self.SKILL / "scripts" / "incident_log.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            code = mod.main(["add", "observation", "--text", "bad\ud800marker", "--by", "agent", "--log", str(self.log)])
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertIn("refused", err.getvalue())
+        self.assertNotIn("bad", err.getvalue())
+        self.assertNotIn("marker", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertEqual(self.log.read_bytes(), before)
+
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
         self.assertIn("incident-live", packs["packs"]["ops-and-platform"]["skills"])

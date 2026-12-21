@@ -42,9 +42,9 @@ LEVELS = ("SEV1", "SEV2", "SEV3")
 GENESIS = "0" * 64
 CHANGES = ("action", "mitigation")
 SECRET = re.compile(
-    r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abpr]-[A-Za-z0-9-]{10,}"
-    r"|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r"|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S{6,}))")
+    r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}"
+    r"|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S{6,}))")
 
 
 class Refused(Exception):
@@ -67,6 +67,8 @@ def digest(entry: dict) -> str:
 @contextlib.contextmanager
 def locked(log: Path):
     """Exclusive interprocess lock on <log>.lock, held across read, validation and append."""
+    if not log.name:
+        raise Refused(f"{log} is a filesystem root, not a log file")
     lock_path = log.with_name(log.name + ".lock")
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,7 +150,10 @@ def append(log: Path, entries: list[dict], prev: str, by: str, kind: str, **fiel
         raise Refused(f"the clock reads {stamp}, older than the log tail {entries[-1]['ts']} (clock skew); "
                       "fix the clock before appending")
     entry = {"seq": len(entries) + 1, "ts": stamp, "by": by, "kind": kind, **fields, "prev": prev}
-    entry["sha"] = digest(entry)
+    try:
+        entry["sha"] = digest(entry)
+    except UnicodeEncodeError as exc:
+        raise Refused("entry contains invalid Unicode that cannot be encoded as UTF-8") from exc
     lead = ""
     if log.exists() and log.stat().st_size:
         with log.open("rb") as fh:
@@ -179,7 +184,16 @@ def cmd_close(log: Path, entries: list[dict], prev: str, by: str) -> int:
     if corrected:
         raise Refused(f"recovery read #{reading['seq']} was corrected at #{corrected[-1]}; record a new `recover` read")
     temporary = [e for e in entries if e["kind"] == "mitigation" and e["mitigation"] == "temporary"]
-    follow_ups = [f"#{e['seq']} {e['what']} -> {e['removal']}" for e in temporary]
+    follow_ups = []
+    for e in temporary:
+        mit_corrections = [c["seq"] for c in entries[e["seq"]:] if c.get("corrects") == e["seq"]]
+        if mit_corrections:
+            refs = ", ".join(f"#{seq}" for seq in mit_corrections)
+            follow_ups.append(
+                f"#{e['seq']} {e['what']} -> review required (corrected by {refs}; original removal superseded)"
+            )
+        else:
+            follow_ups.append(f"#{e['seq']} {e['what']} -> {e['removal']}")
     append(log, entries, prev, by, "close", recovery_seq=entries[rec]["seq"], follow_ups=follow_ups)
     print(f"closed after recovery #{entries[rec]['seq']}")
     for f in follow_ups:
