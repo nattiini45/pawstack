@@ -1508,6 +1508,23 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         self.assertTrue(mod.uses_engine(
             f'dotnet "{spaced_eng / "Engine" / "Binaries" / "DotNET" / "UnrealBuildTool" / "UnrealBuildTool.dll"}" -Project=Game.uproject',
             spaced_eng))
+        # F30: valueless shell options (e.g. bash -x, sh -eu, --) must not hide RunUAT in argv or flattened form.
+        eng_uat = eng_root / "Engine" / "Build" / "BatchFiles" / "RunUAT.sh"
+        for argv_case in (
+            ["bash", "-x", str(eng_uat), "BuildCookRun"],
+            ["sh", "-eu", str(eng_uat), "BuildCookRun"],
+            ["bash", "--noprofile", "--norc", "--", str(eng_uat), "BuildCookRun"],
+            ["bash", "-euo", "pipefail", str(eng_uat), "BuildCookRun"],
+        ):
+            self.assertTrue(mod.uses_engine(" ".join(argv_case), eng_root), argv_case)
+            self.assertTrue(mod.uses_engine(" ".join(argv_case), eng_root, argv=argv_case), argv_case)
+        for neg_argv in (
+            ["bash", "-x", str(sib_uat), "BuildCookRun", "-archivedirectory", str(eng_root / "RunUAT")],
+            ["bash", "-x", str(sib_uat), "BuildCookRun", str(eng_root / "Samples" / "RunUAT")],
+            ["bash", "-x", str(sib_uat), "BuildCookRun", f"-project={eng_root / 'Samples' / 'Game.uproject'}"],
+        ):
+            self.assertFalse(mod.uses_engine(" ".join(neg_argv), eng_root), neg_argv)
+            self.assertFalse(mod.uses_engine(" ".join(neg_argv), eng_root, argv=neg_argv), neg_argv)
 
         # F26: Windows busy check sets UTF-8 PowerShell output encoding, preserves accented paths, and fails strict decode errors.
         accented_dir = self.tmp / "Café"
@@ -1556,7 +1573,7 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         self.assertEqual(code, 0, v)
         self.assertEqual(len(v["allowed"]), 1, v)
 
-        # F28: KeyboardInterrupt kills the isolated child tree, waits/drains bounded, closes job handle, and re-raises.
+        # F28: KeyboardInterrupt kills the isolated child tree (during wait and startup), waits/drains bounded, closes job handle, and re-raises.
         r_fd, w_fd = os.pipe()
         waits: list[float | None] = []
         kills: list[tuple[int, object]] = []
@@ -1578,10 +1595,11 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             with contextlib.suppress(OSError):
                 os.close(w_fd)
 
+        proc1 = InterruptProc()
         try:
             with (mock.patch.object(mod, "WINDOWS", True),
                   mock.patch.object(mod, "DRAIN_TIMEOUT", 0.5),
-                  mock.patch.object(mod.subprocess, "Popen", return_value=InterruptProc()),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=proc1),
                   mock.patch.object(mod, "_win_attach_job", return_value=8888),
                   mock.patch.object(mod, "_win_resume"),
                   mock.patch.object(mod, "_win_close_job", side_effect=closed_jobs.append),
@@ -1594,6 +1612,43 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         finally:
             with contextlib.suppress(OSError):
                 os.close(w_fd)
+            with contextlib.suppress(OSError):
+                proc1.stdout.close()
+
+        # F28 startup window: KeyboardInterrupt during _win_resume still kills child, waits bounded, and closes job.
+        r_fd2, w_fd2 = os.pipe()
+        startup_kills: list[tuple[int, object]] = []
+        startup_waits: list[float | None] = []
+        startup_closed: list[object] = []
+
+        class StartupInterruptProc:
+            pid = 9002
+            _handle = 667
+            stdout = os.fdopen(r_fd2, "rb")
+
+            def wait(proc_self, timeout=None):
+                startup_waits.append(timeout)
+                return -9
+
+        proc2 = StartupInterruptProc()
+        try:
+            with (mock.patch.object(mod, "WINDOWS", True),
+                  mock.patch.object(mod, "DRAIN_TIMEOUT", 0.5),
+                  mock.patch.object(mod.subprocess, "Popen", return_value=proc2),
+                  mock.patch.object(mod, "_win_attach_job", return_value=8889),
+                  mock.patch.object(mod, "_win_resume", side_effect=KeyboardInterrupt),
+                  mock.patch.object(mod, "_win_close_job", side_effect=startup_closed.append),
+                  mock.patch.object(mod, "_kill_tree", side_effect=lambda p, j=None: startup_kills.append((p.pid, j)))):
+                with self.assertRaises(KeyboardInterrupt):
+                    mod.run_bounded(["UnrealEditor"], 5.0)
+            self.assertEqual(startup_kills, [(9002, 8889)])
+            self.assertEqual(startup_waits, [0.5])
+            self.assertEqual(startup_closed, [8889])
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(w_fd2)
+            with contextlib.suppress(OSError):
+                proc2.stdout.close()
 
         # F29: negative AutomationTool ExitCode records fail behind an exit-0 wrapper.
         for neg_log, expected in (

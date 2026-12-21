@@ -272,6 +272,20 @@ def _has_build_tool_token(prefix: str) -> bool:
     return False
 
 
+_VALUELESS_SHORT_FLAG = re.compile(r"^-[aeilnuvx]+$")
+_VALUELESS_LONG_FLAGS = frozenset({
+    "--", "--norc", "--noprofile", "--login", "--posix", "--verbose", "--ignore-environment",
+})
+
+
+def _flag_takes_value(flag: str) -> bool:
+    if not flag.startswith("-") or "=" in flag:
+        return False
+    if flag in _VALUELESS_LONG_FLAGS or _VALUELESS_SHORT_FLAG.fullmatch(flag):
+        return False
+    return True
+
+
 def _preceded_by_flag(args: str, idx: int) -> bool:
     prefix = args[:idx]
     if prefix and prefix[-1] in '"\'':
@@ -283,7 +297,7 @@ def _preceded_by_flag(args: str, idx: int) -> bool:
     if not prefix:
         return False
     prev = prefix.rsplit(None, 1)[-1]
-    return prev.startswith("-") and "=" not in prev
+    return _flag_takes_value(prev)
 
 
 def _contains_engine_tool(args: str, root_str: str) -> bool:
@@ -332,7 +346,7 @@ def uses_engine(args: str, engine: Path, argv: list[str] | None = None, cwd: str
             prev_flag = False
             continue
         if raw.startswith("-"):
-            prev_flag = "=" not in raw
+            prev_flag = _flag_takes_value(raw)
             continue
         if prev_flag:
             prev_flag = False
@@ -454,36 +468,37 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
     except OSError as exc:
         raise BadInput(f"cannot start {cmd[0]!r}: {exc}") from None
-    job = _win_attach_job(proc)
-    if WINDOWS:
-        if job is None:
-            _kill_tree(proc, job)
-            raise BadInput(f"cannot attach job object to {cmd[0]!r}")
-        try:
-            _win_resume(proc)
-        except (OSError, AttributeError, ValueError) as exc:
-            _kill_tree(proc, job)
-            _win_close_job(job)
-            raise BadInput(f"cannot resume {cmd[0]!r}: {exc}") from None
-    chunks: list[bytes] = []
-    eof = [False]
-    eof_at: list[float | None] = [None]
-    fd = proc.stdout.fileno()
-
-    def reader() -> None:
-        with contextlib.suppress(OSError, ValueError):
-            while True:
-                block = os.read(fd, 65536)
-                if not block:
-                    eof_at[0] = time.monotonic()
-                    eof[0] = True
-                    return
-                chunks.append(block)
-
-    pump = threading.Thread(target=reader, daemon=True)
-    pump.start()
-    deadline = time.monotonic() + timeout
+    job = None
+    pump: threading.Thread | None = None
     try:
+        job = _win_attach_job(proc)
+        if WINDOWS:
+            if job is None:
+                _kill_tree(proc, job)
+                raise BadInput(f"cannot attach job object to {cmd[0]!r}")
+            try:
+                _win_resume(proc)
+            except (OSError, AttributeError, ValueError) as exc:
+                _kill_tree(proc, job)
+                raise BadInput(f"cannot resume {cmd[0]!r}: {exc}") from None
+        chunks: list[bytes] = []
+        eof = [False]
+        eof_at: list[float | None] = [None]
+        fd = proc.stdout.fileno()
+
+        def reader() -> None:
+            with contextlib.suppress(OSError, ValueError):
+                while True:
+                    block = os.read(fd, 65536)
+                    if not block:
+                        eof_at[0] = time.monotonic()
+                        eof[0] = True
+                        return
+                    chunks.append(block)
+
+        pump = threading.Thread(target=reader, daemon=True)
+        pump.start()
+        deadline = time.monotonic() + timeout
         try:
             code: int | None = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -510,7 +525,8 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
         _kill_tree(proc, job)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=DRAIN_TIMEOUT)
-        pump.join(DRAIN_TIMEOUT)
+        if pump is not None and pump.is_alive():
+            pump.join(DRAIN_TIMEOUT)
         raise
     finally:
         _win_close_job(job)
