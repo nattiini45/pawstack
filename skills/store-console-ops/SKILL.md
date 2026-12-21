@@ -13,5 +13,6 @@ manual_only: true
 6. Bulk country pricing pages: apply in one script step, then filter to one verification country before capturing; verify VAT-on-top math on that row before activating prices.
 7. Anything public (submission, rollout, price change, listing edit) needs the owner's explicit go for that action. Start staged rollouts at the percentage they named and read the rollout state back.
 8. Hard-blocked uploads go through `browser-handoff`; never retry a blocked upload in a loop.
+9. Store specifics: Steam builds, branches and the AI disclosure in `references/steam.md`; the App Store Connect CLI, telemetry off, in `references/app-store-connect.md`.
 
 **Reply:** artifact proof, declarations verified versus pending the owner, prices and listing read back, submission or rollout state, parked uploads.
