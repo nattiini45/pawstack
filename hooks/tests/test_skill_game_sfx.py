@@ -234,3 +234,38 @@ class TestGameSfxPointer(unittest.TestCase):
             r = _run_py(self.TOOL, [str(p), "--cuts", value])
             self.assertEqual(r.returncode, 2, (value, r.stdout + r.stderr))
             self.assertIn("--cuts must be seconds", r.stderr)
+
+    def test_uncovered_tail_fails_unless_explicitly_marked_silent(self) -> None:
+        short_frame = json.loads(json.dumps(self.GOOD))
+        short_frame["segments"][-1]["end"] = 6.0 - 1 / 30
+        code, v = self.run_map(short_frame, "--fps", "30")
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("tail" in f or "ends at" in f for f in v["fails"]), v)
+        silent_tail = json.loads(json.dumps(short_frame))
+        silent_tail["segments"].append({"start": 6.0 - 1 / 30, "end": 6.0, "silent": True})
+        code, v = self.run_map(silent_tail, "--fps", "30")
+        self.assertEqual(code, 0, v)
+
+    def test_near_equal_endpoints_remain_distinct_in_continuity_errors(self) -> None:
+        gap = json.loads(json.dumps(self.GOOD))
+        gap["segments"] = [
+            {"start": 0, "end": 1.0, "sound": "leather boots on wet flagstone", "hero": True},
+            {"start": 1.000001, "end": 6.0, "sound": "shield dropped onto wet stone, rattling to rest"},
+        ]
+        code, v = self.run_map(gap)
+        self.assertEqual(code, 1, v)
+        self.assertIn("1-1.000001 s", v["fails"][0])
+        overlap = json.loads(json.dumps(self.GOOD))
+        overlap["segments"] = [
+            {"start": 0, "end": 1.000001, "sound": "leather boots on wet flagstone", "hero": True},
+            {"start": 1.0, "end": 6.0, "sound": "shield dropped onto wet stone, rattling to rest"},
+        ]
+        code, v = self.run_map(overlap)
+        self.assertEqual(code, 1, v)
+        self.assertIn("1 < 1.000001 s", v["fails"][0])
+        overrun = json.loads(json.dumps(self.GOOD))
+        overrun["segments"][-1]["end"] = 6.000001
+        code, v = self.run_map(overrun)
+        self.assertEqual(code, 1, v)
+        self.assertIn("6.000001 s, past the 6 s picture", v["fails"][0])
+

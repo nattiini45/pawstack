@@ -43,6 +43,13 @@ def num(obj: dict, key: str, where: str) -> float:
     return f
 
 
+def fmt_s(v: float) -> str:
+    """Round-trip timestamp formatting so distinct floats never render identically."""
+    if v == 0:
+        return "0"
+    return str(int(v)) if v.is_integer() and abs(v) < 1e16 else repr(v)
+
+
 def check(data: dict, cuts: list[float], fps: float) -> dict:
     if not isinstance(data, dict):
         raise BadInput("expected a JSON object")
@@ -61,15 +68,15 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
             raise BadInput(f"{where}: expected an object")
         start, end = num(s, "start", where), num(s, "end", where)
         if i == 0 and abs(start) > EPS:
-            fails.append(f"{where} starts at {start:g} s; the map starts at 0")
+            fails.append(f"{where} starts at {fmt_s(start)} s; the map starts at 0")
         elif i and start > prev_end + EPS:
-            fails.append(f"gap {prev_end:g}-{start:g} s: decide that beat (a sound or \"silent\": true)")
+            fails.append(f"gap {fmt_s(prev_end)}-{fmt_s(start)} s: decide that beat (a sound or \"silent\": true)")
         elif i and start < prev_end - EPS:
-            fails.append(f"{where} overlaps the one before ({start:g} < {prev_end:g} s): one event per window")
+            fails.append(f"{where} overlaps the one before ({fmt_s(start)} < {fmt_s(prev_end)} s): one event per window")
         if end <= start:
-            fails.append(f"{where} ends at {end:g} s, not after its start {start:g} s")
+            fails.append(f"{where} ends at {fmt_s(end)} s, not after its start {fmt_s(start)} s")
         if end > duration + EPS:
-            fails.append(f"{where} ends at {end:g} s, past the {duration:g} s picture")
+            fails.append(f"{where} ends at {fmt_s(end)} s, past the {fmt_s(duration)} s picture")
         prev_end = end
         for flag in ("silent", "hero"):
             if flag in s and not isinstance(s[flag], bool):
@@ -102,12 +109,12 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
     slack = 1.0 / fps + EPS
     for c in cuts:
         if not 0 < c < duration:
-            raise BadInput(f"cut {c:g} s lies outside the picture (0-{duration:g} s)")
+            raise BadInput(f"cut {fmt_s(c)} s lies outside the picture (0-{fmt_s(duration)} s)")
         if not any(abs(c - b) <= slack for b in bounds):
-            fails.append(f"picture cut at {c:g} s falls inside a segment; put a boundary on the cut")
+            fails.append(f"picture cut at {fmt_s(c)} s falls inside a segment; put a boundary on the cut")
     covered = prev_end
-    if covered < duration - 0.05:
-        warns.append(f"map ends at {covered:g} s of {duration:g} s; the tail gets no sound")
+    if covered < duration - EPS:
+        fails.append(f"map ends at {fmt_s(covered)} s of {fmt_s(duration)} s; decide the tail (a sound or \"silent\": true)")
     return {"ok": not fails, "fails": fails, "warnings": warns, "segments": len(segs), "hero_beats": heroes,
             "covered_s": covered, "duration_s": duration}
 
