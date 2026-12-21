@@ -159,13 +159,25 @@ CLOCK = r"""
     if (t >= v.duration || (snapped && t > 0)) { v.__pos0 = r; v.__anchorVt = vt; }
     return r;
   };
+  const nativeVideoFrame = window.HTMLVideoElement && HTMLVideoElement.prototype.requestVideoFrameCallback;
+  const sought = v => {
+    if (!nativeVideoFrame || !(v instanceof HTMLVideoElement)) return;
+    v.__sought = true;
+    v.__seekSeq = (v.__seekSeq || 0) + 1;
+    if (v.__watching) return;
+    v.__watching = true;
+    const shown = () => { v.__shownSeq = v.__seekSeq; v.__shownSeeking = v.seeking; nativeVideoFrame.call(v, shown); };
+    nativeVideoFrame.call(v, shown);
+  };
   const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
   Object.defineProperty(proto, 'currentTime', {
     configurable: true,
     get() { return this.__playing && !internal ? position(this) : timeProp.get.call(this); },
     set(t) {
+      const before = timeProp.get.call(this);
       timeProp.set.call(this, t);
       if (internal) return;
+      if (timeProp.get.call(this) !== before) sought(this);
       if (this.__playing) anchor(this, timeProp.get.call(this));
       else this.__target = t;
       touched.add(this);
@@ -309,7 +321,7 @@ CLOCK = r"""
     };
     for (const e of events) v.addEventListener(e, check);
     timer = setTimeout(() => finish(chained ? 'chain' : v.__playing || v.seeking ? 'timeout' : 'no frame data'), wait);
-    if (v.__playing) { internal = true; v.currentTime = goal(v); internal = false; } else check();
+    if (v.__playing) { internal = true; v.currentTime = goal(v); internal = false; sought(v); } else check();
   });
   const follow = (v, deadline, chained) => {
     if (v.__dead) return null;
@@ -341,6 +353,25 @@ CLOCK = r"""
       }
     }
   };
+  const onScreen = v => {
+    const r = v.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth
+      && getComputedStyle(v).visibility !== 'hidden';
+  };
+  const presented = async () => {
+    const deadline = realNow() + 1000;
+    let frames = 0;
+    const unshown = () => [...vids].filter(v => v.__sought && !v.__dead && v.readyState >= 2 && !v.seeking
+      && (v.__shownSeq !== v.__seekSeq || (v.__shownSeeking && frames < 5)) && onScreen(v));
+    while (unshown().length && realNow() < deadline) {
+      await new Promise(resolve => { nativeFrame(resolve); setTimeout(resolve, 50); });
+      frames++;
+    }
+    return unshown().map(v => {
+      const at = Math.round(native(v) * 1000) / 1000;
+      return { src: v.currentSrc || v.getAttribute('src') || '', target: at, at, why: 'frame not presented' };
+    });
+  };
   const broken = () => {
     const out = [];
     for (const v of vids) {
@@ -355,6 +386,7 @@ CLOCK = r"""
   window.__advance = async (dtMs, y) => {
     if (dtMs > 0) frameS = dtMs / 1000;
     advanced = await sync();
+    for (const v of vids) v.__sought = false;
     vt += dtMs;
     for (const v of vids) if (v.__playing && v.loop && v.duration) position(v);
     adopt();
@@ -383,6 +415,8 @@ CLOCK = r"""
     }
     stepAnimations();
     stalls.push(...await sync());
+    const late = await presented();
+    if (rec0 !== null) stalls.push(...late);
     if (rec0 !== null) stalls.push(...broken());
     return { t: rec0 === null ? 0 : (vt - rec0) / 1000, stalls };
   };
@@ -524,12 +558,20 @@ def encode_args(rate: Fraction, crf: int, preset: str, out: str) -> list[str]:
     ]
 
 
+def repeated_frames(hashes: list[str]) -> list[int]:
+    return [n for n in range(1, len(hashes)) if hashes[n] == hashes[n - 1]]
+
+
 def capture_failures(*, distinct_frames: int, frames: int, page_errors: list[str], unseekable: list[str],
                      allow_static: bool, allow_page_errors: bool, stalled_seeks: list[dict] | None = None) -> list[str]:
     failures = []
     for s in (stalled_seeks or [])[:5]:
         if s.get("src") == "scroll":
             failures.append(f"{s.get('why')} to {s.get('target')} px at frame {s.get('frame')}")
+            continue
+        if s.get("why") == "frame not presented":
+            failures.append(f"video frame at {s.get('at')} s not presented within 1 s at frame {s.get('frame')}: {s.get('src')}"
+                            " (the screenshot may repeat the previous frame)")
             continue
         failures.append(f"video seek {s.get('why', 'failed')} at frame {s.get('frame')}: {s.get('src')} wanted {s.get('target')} s, showed {s.get('at')} s")
     if stalled_seeks and len(stalled_seeks) > 5:
@@ -807,7 +849,7 @@ def record(args: argparse.Namespace) -> int:
     dt = 1000 / float(rate)
     errors: list[str] = []
     real_ms: list[float] = []
-    hashes: set[str] = set()
+    shots: list[str] = []
     stalls: list[dict] = []
     drift: list[str] = []
     tmp = partial_path(out)
@@ -848,7 +890,7 @@ def record(args: argparse.Namespace) -> int:
                         drift.append(f"frame {n} rendered at {at:.6f} s, expected {t:.6f} s")
                     png = page.screenshot(type="png", timeout=60000)
                     real_ms.append((time.monotonic() - tick) * 1000)
-                    hashes.add(hashlib.sha256(png).hexdigest())
+                    shots.append(hashlib.sha256(png).hexdigest())
                     ff.stdin.write(png)
                     if n % max(1, round(float(rate) * 2)) == 0:
                         print(f"  {t:6.2f}s  frame {n + 1}/{total}  ({time.monotonic() - started:.0f}s real)", file=sys.stderr, flush=True)
@@ -878,7 +920,7 @@ def record(args: argparse.Namespace) -> int:
 
     check = verify_clip(tmp, rate, total)
     failures = check["failures"] + [f"virtual clock drift: {d}" for d in drift] + capture_failures(
-        distinct_frames=len(hashes), frames=total, page_errors=errors, unseekable=unseekable,
+        distinct_frames=len(set(shots)), frames=total, page_errors=errors, unseekable=unseekable,
         allow_static=args.allow_static, allow_page_errors=args.allow_page_errors, stalled_seeks=stalls)
     manifest = {
         "tool": "web_capture.py record (virtual clock)",
@@ -892,12 +934,12 @@ def record(args: argparse.Namespace) -> int:
         "real_ms_per_frame": {"min": round(min(real_ms), 1), "median": round(statistics.median(real_ms), 1),
                               "max": round(max(real_ms), 1)} if real_ms else {},
         "wall_seconds": round(time.monotonic() - started, 1),
-        "distinct_frames": len(hashes), "page_errors": sorted(set(errors)), "unseekable_videos": unseekable,
+        "distinct_frames": len(set(shots)), "repeated_frames": repeated_frames(shots)[:20], "page_errors": sorted(set(errors)), "unseekable_videos": unseekable,
         "stalled_seeks": stalls[:20],
         "verdict": "fail" if failures else "pass", "failures": failures,
     }
     final = publish(tmp, out, manifest, passed=not failures)
-    print(json.dumps({"clip": str(final), **{k: manifest[k] for k in ("fps", "frames", "output_size", "renderer", "real_ms_per_frame", "distinct_frames", "verdict")}}))
+    print(json.dumps({"clip": str(final), **{k: manifest[k] for k in ("fps", "frames", "output_size", "renderer", "real_ms_per_frame", "distinct_frames", "repeated_frames", "verdict")}}))
     for f in failures:
         print(f"FAIL {f}")
     return 1 if failures else 0
