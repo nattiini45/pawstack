@@ -162,3 +162,22 @@ class TestWeb3dVfx(unittest.TestCase):
         r = _run_py(self.VFX, ["budget", "--tier", "desktop", str(peak)])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("draw_calls", r.stderr)
+
+    def test_timing_keeps_the_impact_ceiling_at_low_frame_rates(self) -> None:
+        code, v = self.vfx("timing", self.brief([("impact", 100), ("linger", 500)], fps=10), "--kind", "hit")
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("70 ms" in f and "10 fps" in f and "cannot" in f for f in v["fails"]), v)
+        code, v = self.vfx("timing", self.brief([("impact", 70), ("linger", 500)], fps=10), "--kind", "hit")
+        self.assertEqual(code, 1, v)
+        self.assertIn("shorter than one frame", v["fails"][0])
+        code, v = self.vfx("timing", self.brief([("impact", 60), ("linger", 500)], fps=24), "--kind", "hit")
+        self.assertEqual(code, 0, v)
+        code, v = self.vfx("timing", self.brief([("impact", 75), ("linger", 500)], fps=24), "--kind", "hit")
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("70 ms" in f for f in v["fails"]), v)
+
+    def test_timing_rejects_a_beat_total_that_overflows(self) -> None:
+        beats = [("anticipation", 1e308), ("telegraph", 100), ("hold", 100), ("impact", 40), ("payload", 1e308), ("linger", 500)]
+        r = _run_py(self.VFX, ["timing", self.brief(beats)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("finite", r.stderr)

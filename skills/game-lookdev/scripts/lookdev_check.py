@@ -851,22 +851,41 @@ def cmd_sunsky(args) -> int:
 
 STILL_BRANDS = {b"avif", b"avis", b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
                 b"mif1", b"msf1", b"miaf", b"jxl ", b"jp2 "}
+AUDIO_BRANDS = {b"M4A ", b"M4B ", b"M4P ", b"F4A ", b"F4B "}
+FTYP_CAP = 65536
 
 
-def ftyp_brands(head: bytes) -> list[bytes]:
-    """The major brand and the listed compatible brands of an ISO-BMFF `ftyp` box."""
-    if head[4:8] != b"ftyp":
+def read_ftyp(fh, head: bytes, size: int) -> bytes | None:
+    """The leading `ftyp` box when its declared size is complete within the file, else None."""
+    if len(head) < 16 or head[4:8] != b"ftyp":
+        return None
+    box = int.from_bytes(head[0:4], "big")
+    if box == 1:
+        box = int.from_bytes(head[8:16], "big")
+    elif box == 0:
+        box = size
+    if box < 16 or box > size:
+        return None
+    limit = min(box, FTYP_CAP)
+    data = head if limit <= len(head) else head + fh.read(limit - len(head))
+    return data[:limit] if len(data) >= limit else None
+
+
+def ftyp_brands(box: bytes | None) -> list[bytes]:
+    """The major brand and compatible brands listed inside one declared `ftyp` box."""
+    if not box:
         return []
-    brands = [head[8:12]]
-    rest = head[16:64]
-    brands += [rest[i:i + 4] for i in range(0, len(rest) - 3, 4)]
+    start = 16 if int.from_bytes(box[0:4], "big") == 1 else 8
+    body = box[start:]
+    if len(body) < 8:
+        return []
+    brands = [body[0:4]] + [body[i:i + 4] for i in range(8, len(body), 4)]
     return [b for b in brands if len(b) == 4]
 
 
-def is_video_ftyp(head: bytes) -> bool:
-    """An MP4/MOV file-type box, refusing still-image brands (AVIF, HEIC, JPEG XL) renamed to a video."""
-    brands = ftyp_brands(head)
-    return bool(brands) and not any(b in STILL_BRANDS for b in brands)
+def json_value(text: str):
+    """json.loads refusing NaN/Infinity, which strict JSON readers reject."""
+    return json.loads(text, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"{token} is not a JSON number")))
 
 
 EVIDENCE = {  # extension -> (byte floor, magic test)
@@ -874,8 +893,8 @@ EVIDENCE = {  # extension -> (byte floor, magic test)
     ".jpg": (1024, lambda b: b.startswith(b"\xff\xd8\xff")),
     ".jpeg": (1024, lambda b: b.startswith(b"\xff\xd8\xff")),
     ".webp": (512, lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP"),
-    ".mp4": (1024, is_video_ftyp),
-    ".mov": (1024, lambda b: is_video_ftyp(b) or b[4:8] in (b"moov", b"wide", b"mdat")),
+    ".mp4": (1024, None),
+    ".mov": (1024, None),
     ".webm": (1024, lambda b: b.startswith(b"\x1a\x45\xdf\xa3")),
     ".mkv": (1024, lambda b: b.startswith(b"\x1a\x45\xdf\xa3")),
     ".wav": (512, lambda b: b[:4] == b"RIFF" and b[8:12] == b"WAVE"),
@@ -902,20 +921,30 @@ def check_evidence_file(p: Path) -> str:
             return f"{size} bytes, under the {floor}-byte floor: a stub or truncated write, not evidence"
         with p.open("rb") as fh:
             head = fh.read(64)
+            brands = ftyp_brands(read_ftyp(fh, head, size)) if ext in (".mp4", ".mov") else []
     except OSError as exc:
         return f"cannot read: {exc.strerror or exc}"
+    if ext in (".mp4", ".mov"):
+        if brands and brands[0] in AUDIO_BRANDS:
+            return f"an audio-only recording renamed {ext} (ftyp major brand {brands[0].decode('latin-1')}): it is not motion evidence"
+        matched = bool(brands) and not any(b in STILL_BRANDS for b in brands)
+        if ext == ".mov" and not brands:
+            matched = head[4:8] in (b"moov", b"wide", b"mdat")
+        if not matched:
+            still = [b for b in brands if b in STILL_BRANDS]
+            if still:
+                return f"a still image renamed {ext} (ftyp brand {still[0].decode('latin-1')}): a still is not motion evidence"
+            return f"content is not {ext[1:].upper()} (header does not match the extension)"
     if magic is not None and not magic(head):
-        if ext in (".mp4", ".mov") and any(b in STILL_BRANDS for b in ftyp_brands(head)):
-            return f"a still image renamed {ext} (ftyp brand {head[8:12].decode('latin-1')}): a still is not motion evidence"
         return f"content is not {ext[1:].upper()} (header does not match the extension)"
     if ext == ".json":
         try:
-            if json.loads(p.read_text(encoding="utf-8")) in ({}, [], None, ""):
+            if json_value(p.read_text(encoding="utf-8")) in ({}, [], None, ""):
                 return "empty JSON"
         except OSError as exc:
             return f"cannot read: {exc.strerror or exc}"
         except (UnicodeDecodeError, ValueError):
-            return "not valid UTF-8 JSON"
+            return "not valid JSON"
     return ""
 
 
@@ -942,7 +971,7 @@ def cmd_evidence(args) -> int:
 
 def cmd_scorecard(args) -> int:
     try:
-        card = json.loads(Path(args.card).read_text(encoding="utf-8"))
+        card = json_value(Path(args.card).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise InputError(f"cannot read scorecard {args.card}: {exc}") from None
     cats = card.get("categories") if isinstance(card, dict) else None

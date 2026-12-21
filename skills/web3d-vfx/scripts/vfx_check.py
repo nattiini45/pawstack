@@ -34,9 +34,13 @@ class BadInput(Exception):
     pass
 
 
+def json_value(text: str):
+    return json.loads(text, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"{token} is not a JSON number")))
+
+
 def load(path: str) -> dict:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json_value(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise BadInput(f"cannot read {path}: {exc}") from None
     if not isinstance(data, dict):
@@ -84,9 +88,11 @@ def cmd_timing(a) -> dict:
     if "impact" in ms and ms["impact"] > 0:
         if ms["impact"] < frame:
             fails.append(f"impact {ms['impact']:g} ms is shorter than one frame at {fps:g} fps ({frame:.1f} ms): it may never show")
+        elif frame > 70.0 and ms["impact"] > 70.0:
+            fails.append(f"impact {ms['impact']:g} ms: the peak must snap open within 70 ms, but one frame at {fps:g} fps is {frame:.1f} ms, so the timing and frame-rate constraints cannot both hold")
         elif ms["impact"] > 3 * frame:
             fails.append(f"impact {ms['impact']:g} ms is {ms['impact'] / frame:.1f} frames at {fps:g} fps: the peak must snap open within 3 frames")
-        elif ms["impact"] > max(70.0, frame):
+        elif ms["impact"] > 70.0:
             fails.append(f"impact {ms['impact']:g} ms: the peak must snap open within 70 ms, not swell")
     if "hold" in ms and ms["hold"] > 0 and not 50 <= ms["hold"] <= 110:
         fails.append(f"hold {ms['hold']:g} ms: the dip before impact reads at 50-110 ms")
@@ -96,6 +102,8 @@ def cmd_timing(a) -> dict:
         elif ms["linger"] > 1200:
             warns.append(f"linger {ms['linger']:g} ms: over 1200 ms it may clutter the next decision")
     total = sum(ms.values())
+    if not math.isfinite(total) or not math.isfinite(total / frame):
+        raise BadInput(f"{a.brief}: the beat total and frame count must stay finite")
     if a.kind == "signature" and total > 0:
         for n, (lo, hi) in SHARES.items():
             if n in ms and not lo <= ms[n] / total <= hi:

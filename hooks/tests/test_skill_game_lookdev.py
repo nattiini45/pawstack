@@ -196,6 +196,49 @@ class TestGameLookdevPremium(unittest.TestCase):
         real.write_bytes(b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\0" * 2048)
         self.assertEqual(_run_py(self.LOOK, ["evidence", str(real)]).returncode, 0)
 
+    def test_evidence_reads_the_ftyp_box_only_within_its_declared_size(self) -> None:
+        clipped = self.tmp / "clipped.mp4"
+        clipped.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41" + b"\x00\x00\x00\x10freeavifmif1" + b"\0" * 2048)
+        r = _run_py(self.LOOK, ["evidence", str(clipped)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        long_box = bytearray(b"\x00\x00\x00\x44ftypisom\x00\x00\x02\x00" + b"mp41" * 12 + b"avif")
+        self.assertEqual(len(long_box), 0x44)
+        longer = self.tmp / "longer.mp4"
+        longer.write_bytes(bytes(long_box) + b"\0" * 2048)
+        r = _run_py(self.LOOK, ["evidence", str(longer)])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("still image", r.stdout)
+        extended = self.tmp / "extended.mp4"
+        extended.write_bytes(b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x18isom\x00\x00\x02\x00isommp41"
+                             + b"\x00\x00\x00\x10freeavifmif1" + b"\0" * 2048)
+        r = _run_py(self.LOOK, ["evidence", str(extended)])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        overlong = self.tmp / "overlong.mp4"
+        overlong.write_bytes(b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x20\x00isom\x00\x00\x02\x00isommp41" + b"\0" * 2048)
+        r = _run_py(self.LOOK, ["evidence", str(overlong)])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("header does not match", r.stdout)
+
+    def test_evidence_refuses_an_audio_only_major_brand_renamed_to_mp4(self) -> None:
+        for brand in (b"M4A ", b"M4B "):
+            audio = self.tmp / f"{brand.strip().decode()}.mp4"
+            audio.write_bytes(b"\x00\x00\x00\x1cftyp" + brand + b"\x00\x00\x00\x00" + brand + b"mp42isom" + b"\0" * 2048)
+            r = _run_py(self.LOOK, ["evidence", str(audio)])
+            self.assertEqual(r.returncode, 1, (brand, r.stdout + r.stderr))
+            self.assertIn("audio", r.stdout.lower())
+
+    def test_evidence_and_scorecard_reject_nonstandard_json_tokens(self) -> None:
+        diag = self.tmp / "diag.json"
+        diag.write_text('{"fps": NaN, "frame_ms": [16.7, Infinity, -Infinity], "note": "a long enough diagnostics snapshot"}', encoding="utf-8")
+        r = _run_py(self.LOOK, ["evidence", str(diag)])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("JSON", r.stdout)
+        card = self.tmp / "nan_card.json"
+        card.write_text('{"categories": {}, "automatic_failures": [], "extra": NaN}', encoding="utf-8")
+        r = _run_py(self.LOOK, ["scorecard", str(card)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cannot read scorecard", r.stderr)
+
     def load(self):
         spec = importlib.util.spec_from_file_location("lookdev_check_under_test", self.LOOK)
         mod = importlib.util.module_from_spec(spec)
