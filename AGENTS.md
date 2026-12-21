@@ -1,6 +1,6 @@
 # pawstack: repo rules for agents
 
-Public repo: everything committed, pushed or written in a PR is published. No personal names, device names, home paths, internal hosts or IPs, private repo URLs or session ids.
+Public repo: everything committed, pushed or written in a PR is published. No personal names, device names, home paths, internal hosts or IPs, private repo URLs or session ids. Exception: README or CHANGELOG may credit an upstream author already named in `THIRD_PARTY.md`.
 
 ## Layout
 - Source: `core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `scripts/`, `packs.json`. Keep `README.md`, `CHANGELOG.md` (one line under `## Unreleased`) and the enforcer row in `core/rules-table.md` in sync with what you change.
