@@ -4,6 +4,8 @@ Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
 
+Pawstack is heavily modeled after pstack by Lauren Tan (poteto), adapting and extending its engineering philosophy for multiple AI coding agents. It also incorporates ideas and workflows from gstack and z-stack. See [Third-party notices](THIRD_PARTY.md) for attribution and licenses.
+
 ## Failure classes answered
 
 | Failure class | Answered by |
