@@ -12,7 +12,7 @@ python3 scripts/embedded_files.py extract references/gate-*.md --out <scratch>
 
 ## gate/rules.mjs
 
-<!-- embedded-file: gate/rules.mjs sha256=804c48ebe083f62b0860781d95e26b9698fdc05d649fa9426fd35f600f8f03b4 -->
+<!-- embedded-file: gate/rules.mjs sha256=9b417fa97f0d1dacbf35428c8961cc650929ec30ea37efeae9a92c7761e6c97a -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-rules.md.
 // Runs inside the page (via page.evaluate) at one viewport width.
@@ -331,29 +331,34 @@ export function audit({ width, type, bans = [], audit: auditFlag = false, tokens
     if (!emojiEls.some((o) => o !== e && e.contains(o))) add('R08', 'error', e, `emoji used as icon:${snippet(e)}. Use an SVG icon or plain text.`);
   }
 
-  // R09 contrast
-  function bgOf(el) {
-    const stack = [];
+  // R09 contrast (composite text and background through element and ancestor opacity layers onto the solid backdrop)
+  const over = (s, d) => {
+    const sa = s[3], da = d[3], a = sa + da * (1 - sa);
+    return a <= 0 ? [0, 0, 0, 0] : [0, 1, 2].map((i) => (s[i] * sa + d[i] * da * (1 - sa)) / a).concat(a);
+  };
+  const fade = (c, o) => [c[0], c[1], c[2], c[3] * o];
+  function samplesOf(el) {
+    let fg = rgba(cs(el).color), bg = [0, 0, 0, 0];
     for (let a = el; a; a = a.parentElement) {
       const s = cs(a);
-      if (s.backgroundImage !== 'none') return null;
+      if (s.backgroundImage !== 'none' && (bg[3] < 1 || fg[3] < 1)) return null;
       const c = rgba(s.backgroundColor);
-      if (c[3] > 0) { stack.push(c); if (c[3] >= 1) break; }
+      if (c[3] > 0) { fg = over(fg, c); bg = over(bg, c); }
+      const rawO = parseFloat(s.opacity), o = Number.isFinite(rawO) ? Math.max(0, Math.min(1, rawO)) : 1;
+      if (o < 1) { fg = fade(fg, o); bg = fade(bg, o); }
     }
-    let base = [255, 255, 255, 1];
-    for (const c of stack.reverse()) base = blend(c, base);
-    return base;
+    const base = [255, 255, 255, 1];
+    return [over(fg, base), over(bg, base)];
   }
-  const blend = (c, b) => [0, 1, 2].map((i) => c[i] * c[3] + b[i] * (1 - c[3])).concat(1);
   const lum = (c) => {
     const [r, g, b] = c.slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
   for (const el of els) {
     if (!ownText(el) || el.closest(':disabled, [aria-disabled="true"]')) continue;
-    const s = cs(el), bg = bgOf(el);
-    if (!bg) continue;
-    const fg = blend(rgba(s.color), bg);
+    const s = cs(el), pair = samplesOf(el);
+    if (!pair) continue;
+    const [fg, bg] = pair;
     const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
     const ratio = (a + 0.05) / (b + 0.05);
     const fs = parseFloat(s.fontSize), large = fs >= 24 || (fs >= 18.6 && +s.fontWeight >= 700);
@@ -569,6 +574,7 @@ export function audit({ width, type, bans = [], audit: auditFlag = false, tokens
   // R17 numbers in tables
   const cols = new Map();
   for (const td of document.querySelectorAll('td')) {
+    if (covered('R17', td)) continue;
     const t = td.textContent.trim();
     if (!visible(td) || t.length > 20 || !/^[-+−]?[$€£¥]?\s?\d[\d,.\s]*(%|[kKmMbB])?$/.test(t)) continue;
     const s = cs(td), key = sel(td.closest('table')) + '#' + td.cellIndex;
@@ -589,7 +595,7 @@ export function audit({ width, type, bans = [], audit: auditFlag = false, tokens
   for (let n; (n = walker.nextNode());) {
     const t = n.textContent, p = n.parentElement;
     if (!t.trim() || !p || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName)) continue;
-    if (!lorem && /lorem ipsum|dolor sit amet/i.test(t)) { lorem = true; add('R18', 'error', p, 'lorem ipsum placeholder text'); }
+    if (!lorem && /lorem ipsum|dolor sit amet/i.test(t) && !covered('R18', p)) { lorem = true; add('R18', 'error', p, 'lorem ipsum placeholder text'); }
     let m;
     if ((m = t.match(reOne))) group('C04', 'error', m[0], p, `"${m[0]}" is the wrong plural. Use Intl.PluralRules.`);
     if ((m = t.match(reAgo))) {
@@ -608,6 +614,7 @@ export function audit({ width, type, bans = [], audit: auditFlag = false, tokens
   for (const ban of bans) {
     const [prop, want] = ban.split(':').map((x) => x.trim());
     const hit = els.filter((el) => {
+      if (covered('BAN', el)) return false;
       const v = cs(el).getPropertyValue(prop);
       return want ? v.toLowerCase().includes(want.toLowerCase()) : v && !/^(none|normal|auto|0px|0s|initial)$/.test(v);
     });

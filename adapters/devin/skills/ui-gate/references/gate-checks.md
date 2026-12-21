@@ -12,7 +12,7 @@ python3 scripts/embedded_files.py extract references/gate-*.md --out <scratch>
 
 ## gate/interact.mjs
 
-<!-- embedded-file: gate/interact.mjs sha256=d11887923d6180070c577a07ffc92b458cf4a434ea4eef5601a59012320cca5d -->
+<!-- embedded-file: gate/interact.mjs sha256=ab9a7d7a75424ccbb03801521539ff21ef904f03b20e11f6ead9450b765dbe09 -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); no behaviour change.
 // Uses the page instead of looking at it: hover, press, click, Tab, wheel.
@@ -81,16 +81,21 @@ export async function interact(page, { load, outDir, ignores = [] }) {
     if (!pt) continue;
     let navigated = false;
     const onNav = (f) => { if (f === page.mainFrame()) navigated = true; };
+    const leftDoc = async () => {
+      if (!navigated) return false;
+      try { return (await page.evaluate(() => window.__gate?.armDoc ?? null)) !== pt.doc; }
+      catch (e) { if (destroyed(e)) return true; throw e; }
+    };
     page.on('framenavigated', onNav);
     try {
       await page.mouse.click(pt.x, pt.y);
       await frame(page);
-      if (navigated) continue; // a committed document change is a response; the old document's probes do not apply
+      if (await leftDoc()) continue; // a committed document change is a response; the old document's probes do not apply
       let st = await page.evaluate(() => window.__gate.hold());
       if (!st.responded) {
         await page.evaluate(() => window.__gate.release());
         await page.waitForTimeout(100);
-        if (navigated) continue;
+        if (await leftDoc()) continue;
         st = await page.evaluate(() => window.__gate.hold());
         if (!st.responded) {
           await page.evaluate(() => window.__gate.release());
@@ -99,7 +104,7 @@ export async function interact(page, { load, outDir, ignores = [] }) {
           continue;
         }
       }
-      if (navigated) continue;
+      if (await leftDoc()) continue;
       if (st.moved) add('B06', 'error', triggers[i].sel, 'the trigger itself moves when toggled. A state change must not shift what was just clicked.', st.in);
       const rows = [];
       if (st.end > 0) rows.push(['open', await film(page, st.end)]);
@@ -124,7 +129,7 @@ export async function interact(page, { load, outDir, ignores = [] }) {
       if (!destroyed(e)) throw e;
       await page.waitForLoadState('domcontentloaded', { timeout: 2000 }).catch(() => {});
       let now = null;
-      try { now = await page.evaluate(() => performance.timeOrigin); } catch { /* still navigating */ }
+      try { now = await page.evaluate(() => window.__gate?.armDoc ?? null); } catch { /* still navigating */ }
       if (now !== null && now === pt.doc) throw e; // same document: a real failure, not navigation
       continue;
     } finally {
@@ -162,7 +167,7 @@ export async function interact(page, { load, outDir, ignores = [] }) {
 
 ## gate/states.mjs
 
-<!-- embedded-file: gate/states.mjs sha256=598545f83ce4b5314c10968884fa9849231c467ddd5be4c9fa7bb98bf0d107c8 -->
+<!-- embedded-file: gate/states.mjs sha256=2780f4752a86ba91a32e657be5803486426f80351b4888e3e3d828e3e45fbde2 -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-checks.md.
 // View states (loading / empty / error / …), the break pass and the no-copy screenshot.
@@ -180,36 +185,40 @@ export async function states(page, { load, url, type, urlStates, outDir, auditAt
   const covered = (id, ins) => ignores.some((ig) => ig.id === id && ig.sel && ins.every((m) => m && m[ig.sel]));
   // An ignore covers a finding about several elements only when it covers each of them.
   const all = (list) => list.reduce((a, b) => Object.fromEntries(Object.keys(a).map((s) => [s, a[s] && b[s]])));
-  await load();
-  const groups = await page.evaluate(() => window.__gate.stateGroups());
-  const declared = [...new Set(groups.flatMap((g) => g.states))];
-  const names = declared.length ? declared : urlStates;
-  if (!names.length) {
-    if (type === 'app') add('S01', 'error', 'page', 'no view states to check. Put data-states="filled loading empty error" on the view and data-when="…" on each state\'s block (ui-gate references/gate-usage.md), or list "states:" in DESIGN.md if the page reads ?state=.');
-    return { found, shots };
-  }
-  if (type === 'app') {
-    if (groups.length) {
-      for (const g of groups) {
-        const missing = NEED.filter((n) => !g.states.includes(n));
-        if (missing.length) add('S01', 'error', g.sel, `no ${missing.map((n) => `"${n}"`).join(', ')} state in this view. Every view needs filled, loading, empty and error.`, g.in);
-        const skipped = NICE.filter((n) => !g.states.includes(n));
-        if (skipped.length) add('S02', 'warn', g.sel, `no ${skipped.join(' / ')} state in this view. Add the ones this view can really hit (no permission, no network, some rows failed).`, g.in);
-      }
-    } else {
-      for (const n of NEED) if (!names.includes(n)) add('S01', 'error', 'page', `no "${n}" state. Every view needs filled, loading, empty and error.`);
-      const skipped = NICE.filter((n) => !names.includes(n));
-      if (skipped.length) add('S02', 'warn', 'page', `no ${skipped.join(' / ')} state. Add the ones this view can really hit (no permission, no network, some rows failed).`);
-    }
-  }
-
   const withState = (name) => { const u = new URL(url); if (name) u.searchParams.set('state', name); else u.searchParams.delete('state'); return u.href; };
   // State names come from the page or DESIGN.md: file names use their position and a filename-safe form only.
-  const file = (name) => `state-${names.indexOf(name) + 1}-${name.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 24)}`;
+  const allNames = [];
+  const file = (name) => {
+    if (!allNames.includes(name)) allNames.push(name);
+    return `state-${allNames.indexOf(name) + 1}-${name.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 24)}`;
+  };
   const info = {}, plain = {};
   for (const width of [1440, 390]) {
+    const w = String(width);
     await page.setViewportSize({ width, height: 900 });
+    await load();
+    const groups = await page.evaluate(() => window.__gate.stateGroups());
+    const declared = [...new Set(groups.flatMap((g) => g.states))];
+    const names = declared.length ? declared : urlStates;
     info[width] = Object.create(null); // state names come from the page: __proto__ is a name like any other
+    if (!names.length) {
+      if (type === 'app') add('S01', 'error', 'page', 'no view states to check. Put data-states="filled loading empty error" on the view and data-when="…" on each state\'s block (ui-gate references/gate-usage.md), or list "states:" in DESIGN.md if the page reads ?state=.', undefined, w);
+      continue;
+    }
+    if (type === 'app') {
+      if (groups.length) {
+        for (const g of groups) {
+          const missing = NEED.filter((n) => !g.states.includes(n));
+          if (missing.length) add('S01', 'error', g.sel, `no ${missing.map((n) => `"${n}"`).join(', ')} state in this view. Every view needs filled, loading, empty and error.`, g.in, w);
+          const skipped = NICE.filter((n) => !g.states.includes(n));
+          if (skipped.length) add('S02', 'warn', g.sel, `no ${skipped.join(' / ')} state in this view. Add the ones this view can really hit (no permission, no network, some rows failed).`, g.in, w);
+        }
+      } else {
+        for (const n of NEED) if (!names.includes(n)) add('S01', 'error', 'page', `no "${n}" state. Every view needs filled, loading, empty and error.`, undefined, w);
+        const skipped = NICE.filter((n) => !names.includes(n));
+        if (skipped.length) add('S02', 'warn', 'page', `no ${skipped.join(' / ')} state. Add the ones this view can really hit (no permission, no network, some rows failed).`, undefined, w);
+      }
+    }
     // ?state= pages with no "filled" in the list: the page without ?state (dropped from a direct link) is what recovery is
     // compared with.
     if (!declared.length && !names.includes('filled')) { await load(withState('')); await page.waitForTimeout(100); plain[width] = await page.evaluate(() => window.__gate.stateInfo('')); }
@@ -253,11 +262,12 @@ export async function states(page, { load, url, type, urlStates, outDir, auditAt
       // baseline also shows, says what failed.
       for (const v of s.views) {
         const was = (base || plainView)?.views.find((x) => x.key === v.key);
+        const baseActs = was ? (was.baseline || was.actions) : [];
         // An unkeyed action matches a baseline one by identity, else by the same place, kind and label (numbers and marks
         // aside) when no action here already claims that baseline one by identity: a changing badge is not a new action.
         const mine = new Set(v.actions.map((a) => a.id));
-        const free = new Set(was ? was.actions.filter((b) => !mine.has(b.id)).map((b) => b.place) : []);
-        const known = (a) => was.actions.some((b) => b.id === a.id) || (!a.keyed && free.has(a.place));
+        const free = new Set(baseActs.filter((b) => !mine.has(b.id)).map((b) => b.place));
+        const known = (a) => baseActs.some((b) => b.id === a.id) || (!a.keyed && free.has(a.place));
         const ways = v.actions.filter((a) => a.own || (was ? !known(a) : a.sole)).length;
         const where = s.views.length > 1 ? v.sel : 'page';
         if (name === 'empty' && !ways) add('S05', 'warn', where, 'the empty state has no button or link. Tell a new user the first thing to do.', v.in, w);
@@ -309,7 +319,7 @@ export async function nocopy(page, { load, outDir }) {
 
 ## gate/test.mjs
 
-<!-- embedded-file: gate/test.mjs sha256=152e4bd9ed418e549927b2a93bb3bbd61c838755fd08293946d3a3ccce1a4b55 -->
+<!-- embedded-file: gate/test.mjs sha256=baa58e08764594a5987327ddccf44fd682d9b1e22360cc6fe6b3dd42d3da04c1 -->
 ````js
 #!/usr/bin/env node
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-checks.md.
@@ -570,6 +580,25 @@ check(twoerr.errors.some((f) => f.id === 'S05' && f.sel.includes('two')) && !two
 const splitAll = await gate('split.html', 'landing', '--no-interact', '--no-break');
 const splitIgnored = await gate('split.html', 'landing', '--no-interact', '--no-break', '--design', design('ignore: R01 .pricing\nignore: R01 .footer'));
 check(has(splitAll, 'R01', 'error') && !has(splitIgnored, 'R01', 'error'), 'split.html: ignore: R01 .pricing plus ignore: R01 .footer cover one colour used in both');
+// Scoped ignores drop covered BAN, R17 and R18 matches before selecting representatives, regardless of DOM order.
+const igOrder = await gate('ignoreorder.html', 'landing', '--no-interact', '--no-break', '--design', design('ban: text-transform: uppercase\nignore: BAN .skip\nignore: R17 .skip\nignore: R18 .skip'));
+check(has(igOrder, 'BAN', 'error', 'ban-keep') && has(igOrder, 'R17', 'error', 'num-keep') && has(igOrder, 'R18', 'error', 'lorem-keep'), 'ignoreorder.html: ignored-first elements do not hide unignored-second BAN, R17 or R18 findings');
+// Phone-only state views are discovered at phone width even when desktop mounts none.
+const phoneApp = await gate('phoneview.html', 'app', '--no-interact', '--no-break');
+const phoneLand = await gate('phoneview.html', 'landing', '--no-interact', '--no-break');
+check(phoneApp.errors.some((f) => f.id === 'S01' && f.sel.includes('mobile-sheet') && f.at.includes('390')) && phoneLand.extra.some((p) => p.includes('mobile-only') && p.includes('-390')) && phoneLand.errors.some((f) => f.id === 'R09' && f.at.includes('390/mobile-only')), 'phoneview.html: a phone-only view is validated for S01 and its unique states are captured and audited at 390');
+// Same-document history.pushState keeps interaction probes active (B12 catches a dialog ignoring Escape).
+const pushDlg = await gate('pushstate.html', 'landing', '--no-break');
+check(!pushDlg.crashed && has(pushDlg, 'B12', 'error', 'open-dlg'), 'pushstate.html: a history-updating dialog that ignores Escape still fails B12');
+// Selected-tab exemption applies only to effective role="tab", not a selected expandable treeitem.
+const treeItem = await gate('treeitem.html', 'landing', '--no-break');
+check(!treeItem.crashed && has(treeItem, 'B05', 'error', 'folder'), 'treeitem.html: a selected expandable treeitem with no click handler fails B05');
+// Contrast composites text and background through element and ancestor opacity layers onto the backdrop.
+const opa = await gate('opacity.html', 'landing', '--no-interact', '--no-break');
+check(has(opa, 'R09', 'error', 'muted-p') && has(opa, 'R09', 'error', 'wrapped-p') && has(opa, 'R09', 'error', 'card-p') && !has(opa, 'R09', 'error', 'solid-p'), 'opacity.html: R09 catches translucent paragraphs, wrappers and cards while passing solid black on white');
+// Moving an existing filled-view action into the error layout is not new recovery; data-recovery and nested-view exclusion stay intact.
+const movedAct = await gate('movedaction.html', 'landing', '--no-interact', '--no-break');
+check(has(movedAct, 'S05', 'error', 'view') && !has(movedAct, 'S05', 'error', 'override') && !has(movedAct, 'S05', 'error', 'outer'), 'movedaction.html: moving an existing filled-view action into error fails S05, while data-recovery and nested views stay accurate');
 // A DESIGN.md saved with Windows line endings still applies.
 const crlf = mkdtempSync(join(outRoot, 'design-'));
 writeFileSync(join(crlf, 'DESIGN.md'), '```gate\r\nban-text: Invoices\r\n```\r\n');

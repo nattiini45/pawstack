@@ -62,8 +62,10 @@ GATE_FILES = {
     "gate/fixtures/explain.html", "gate/fixtures/labelimg.html", "gate/fixtures/hiddenalt.html",
     "gate/fixtures/nestedref.html", "gate/fixtures/visref.html", "gate/fixtures/urlaside.html",
     "gate/fixtures/veiled.html", "gate/fixtures/collapsed.html",
+    "gate/fixtures/phoneview.html", "gate/fixtures/pushstate.html", "gate/fixtures/opacity.html",
+    "gate/fixtures/treeitem.html", "gate/fixtures/ignoreorder.html", "gate/fixtures/movedaction.html",
 }
-SELF_TEST_CHECKS = 105
+SELF_TEST_CHECKS = 111
 
 
 def run_tool(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:

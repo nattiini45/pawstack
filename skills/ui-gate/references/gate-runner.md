@@ -292,7 +292,7 @@ process.exit(errors.length ? 1 : 0);
 
 ## gate/probe.mjs
 
-<!-- embedded-file: gate/probe.mjs sha256=f9fc4355a33e108d648790d62d434518d9acbc2f9f8b2b1b399366c5851157e1 -->
+<!-- embedded-file: gate/probe.mjs sha256=6e5798cf0ab468c47945671c9cfcbba5d84d883a336f47b30b67e8be5d711cfb -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-runner.md.
 // Installed in every page before its own scripts run (context.addInitScript).
@@ -312,9 +312,16 @@ export function probe(scopes = []) {
   const STABLE = 'h1, h2, nav a, header a, header button, [role="toolbar"] > *, [data-stable]';
   const BUSY = '.skeleton, .spinner, [aria-busy="true"], [role="progressbar"]';
   const ownText = (el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+  const ARIA = new Set(('alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox comment ' +
+    'complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading img image ' +
+    'insertion link list listbox listitem log main mark marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none note ' +
+    'option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton ' +
+    'status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem').split(' '));
+  const roleOf = (e) => (e.getAttribute('role') || '').trim().toLowerCase().split(/\s+/).find((r) => ARIA.has(r)) || '';
 
   const G = (window.__gate = {
     clicks,
+    armSeq: 0,
     // For each DESIGN.md ignore selector: is this element inside it, right now?
     within(el) { return Object.fromEntries(scopes.map((s) => { try { return [s, !!el.closest(s)]; } catch { return [s, false]; } })); },
     badScopes() { return scopes.filter((s) => { try { document.querySelector(s); return false; } catch { return true; } }); },
@@ -407,11 +414,12 @@ export function probe(scopes = []) {
       G.trig = el;
       G.trigBox = G.box(el);
       G.openBefore = G.open().length;
-      G.trigSelected = el.getAttribute('aria-selected') === 'true';
+      G.trigSelected = roleOf(el) === 'tab' && el.getAttribute('aria-selected') === 'true';
+      G.armDoc = `${performance.timeOrigin}:${++G.armSeq}`;
       G.running = new Set(document.getAnimations());
       G.mutated = false;
       new MutationObserver(() => { G.mutated = true; }).observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
-      return { x, y, doc: performance.timeOrigin };
+      return { x, y, doc: G.armDoc };
     },
     // Freeze whatever is animating so it can be stepped through frame by frame.
     hold() {
@@ -469,30 +477,24 @@ export function probe(scopes = []) {
         // Recovery is an action the state adds, kept per view showing the state so one view's retry never covers another's
         // (one entry for the whole page without markup). In a view: actions inside its blocks for this state and in that same
         // view, not a nested one; without markup: actions outside the page chrome. states.mjs drops any the same view's
-        // filled snapshot also shows (a toolbar in a block shared by several states); with no filled snapshot only actions
-        // in a block for this state alone count ("sole"). One marked data-recovery always counts ("own") in its own view,
-        // or in every view when it sits outside them. A disabled or inert action is no way forward; a block needs no box
-        // of its own (display: contents). A view the page hides at this width (display: none on it or above it) is not on
-        // screen and is skipped. Each view also carries its visible text, never a nested view's or a control's label: all of
-        // it ("shows", the baseline a later state is compared with) and what may explain this state ("said": its own blocks
-        // for the state, else its text less headings and page chrome; "alone": only blocks for this state alone, less
-        // headings, for a view with no baseline). states.mjs drops from "said" whatever the same view's baseline also
-        // shows, so a heading kept in every state, or in a block shared with another state, never passes for the
+        // filled snapshot also shows (a toolbar in a block shared by several states, or an action moved from the filled view);
+        // with no filled snapshot only actions in a block for this state alone count ("sole"). One marked data-recovery always
+        // counts ("own") in its own view, or in every view when it sits outside them. A disabled or inert action is no way
+        // forward; a block needs no box of its own (display: contents). A view the page hides at this width (display: none on
+        // it or above it) is not on screen and is skipped. Each view also carries its visible text, never a nested view's or a
+        // control's label: all of it ("shows", the baseline a later state is compared with) and what may explain this state
+        // ("said": its own blocks for the state, else its text less headings and page chrome; "alone": only blocks for this
+        // state alone, less headings, for a view with no baseline). states.mjs drops from "said" whatever the same view's
+        // baseline also shows, so a heading kept in every state, or in a block shared with another state, never passes for the
         // explanation. An action is known by its id or data-stable, else by kind and accessible name (aria-labelledby,
-        // aria-label, text, title), so two icon-only buttons with different names differ; it also carries its place,
-        // kind and name without numbers or marks, so a button whose badge or count changes is still the same button.
+        // aria-label, text, title), so two icon-only buttons with different names differ; it also carries its place, kind and
+        // name without numbers or marks, so a button whose badge or count changes is still the same button.
         views: (() => {
           const shown = (r) => { for (let e = r; e; e = e.parentElement) if (cs(e).display === 'none') return false; return true; };
           const range = document.createRange();
           // An element's role is the first token of its role list that ARIA defines (a fallback list such as "listbox group"
           // is a listbox), else its native kind. Controls are native ones and every interactive or composite widget role,
           // so their labels never pass for explanation text; headings and page chrome resolve the same way.
-          const ARIA = new Set(('alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox comment ' +
-            'complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading img image ' +
-            'insertion link list listbox listitem log main mark marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none note ' +
-            'option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton ' +
-            'status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem').split(' '));
-          const roleOf = (e) => (e.getAttribute('role') || '').trim().toLowerCase().split(/\s+/).find((r) => ARIA.has(r)) || '';
           const WIDGET = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'slider',
             'spinbutton', 'textbox', 'searchbox', 'combobox', 'treeitem', 'gridcell', 'listbox', 'radiogroup', 'tree', 'grid', 'treegrid', 'menu', 'menubar',
             'tablist', 'scrollbar']);
@@ -582,7 +584,11 @@ export function probe(scopes = []) {
             const keyed = !!(e.dataset.stable || e.id), kind = `${e.tagName.toLowerCase()}${[...e.classList].map((c) => '.' + c).join('')}`, name = named(e);
             return { id: keyed ? G.ident(e) : `${kind} "${name.slice(0, 60)}"`, keyed, place: `${G.path(e)}|${kind}|${name.replace(/[^\p{L}\s]+/gu, ' ').trim().replace(/\s+/g, ' ')}`, own: how === 'marked', sole: how === true };
           };
-          return views.map((v) => ({ key: v.key, sel: v.sel, ...(v.in ? { in: v.in } : {}), ...says(v.root), actions: [...v.found].filter(([e]) => usable(e)).map(([e, how]) => act(e, how)) }));
+          const visibleOwned = (v) => (v.root
+            ? [...v.root.querySelectorAll('button, a[href]')].filter((e) => e.closest('[data-states]') === v.root && usable(e))
+            : inScope('button, a[href]').filter((e) => !up(e, isChrome) && usable(e)))
+            .map((e) => act(e, false));
+          return views.map((v) => ({ key: v.key, sel: v.sel, ...(v.in ? { in: v.in } : {}), ...says(v.root), actions: [...v.found].filter(([e]) => usable(e)).map(([e, how]) => act(e, how)), baseline: visibleOwned(v) }));
         })(),
         stable: [...document.querySelectorAll(STABLE)].filter((e) => !e.closest('[data-when]')).map((e, i, all) => {
           const key = G.ident(e), nth = all.slice(0, i).filter((o) => G.ident(o) === key).length;
