@@ -7103,6 +7103,26 @@ class TestMediaQaWebCapture(unittest.TestCase):
         page.evaluate(self.STEP, [100])
         self.assertAlmostEqual(page.evaluate(self.NOW), 0.2, delta=1e-6)
 
+    def test_clearing_loop_on_a_rounded_wrap_continues_from_the_start(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted loop></video><script>"
+                                     "window.__recordFrame = t => { if (Math.abs(t - 0.7) < 1e-9) document.getElementById('v').loop = false; };</script>",
+                                     frames=24)
+        page.evaluate("async () => { const v = document.getElementById('v'); v.currentTime = 0.1; await v.play(); }")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        for n in range(7):
+            page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.0, delta=1e-6)
+        page.evaluate(self.STEP, [100])
+        self.assertAlmostEqual(page.evaluate(self.NOW), 0.1, delta=1e-6)
+
+    def test_play_pause_play_fires_playing_once(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        heard = page.evaluate("async () => { const v = document.getElementById('v'); let n = 0;"
+                              " v.addEventListener('playing', () => n++); const a = v.play(); v.pause(); const b = v.play();"
+                              " await a; await b; return n; }")
+        self.assertEqual(heard, 1)
+
     def test_play_rewinds_an_out_of_range_seek(self) -> None:
         wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__once = document.getElementById('box').animate("
                                      "[{ opacity: 1 }, { opacity: 0 }], { duration: 1000 });</script>")

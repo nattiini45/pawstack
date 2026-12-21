@@ -154,8 +154,9 @@ CLOCK = r"""
     const t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
     if (!v.loop || !v.duration) return Math.min(t, (v.duration || Infinity) - 0.001);
     let r = t % v.duration;
-    if (v.duration - r <= 1e-9 + Math.abs(t) * 1e-12) r = 0;
-    if (t >= v.duration) { v.__pos0 = r; v.__anchorVt = vt; }
+    const snapped = v.duration - r <= 1e-9 + Math.abs(t) * 1e-12;
+    if (snapped) r = 0;
+    if (t >= v.duration || (snapped && t > 0)) { v.__pos0 = r; v.__anchorVt = vt; }
     return r;
   };
   const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
@@ -184,9 +185,10 @@ CLOCK = r"""
     if (this.__playing) return Promise.resolve();
     anchor(this, this.currentTime);
     this.__playing = true;
+    const start = this.__start = {};
     nativePause.call(this);
     return new Promise(resolve => setTimeout(() => {
-      if (this.__playing) this.dispatchEvent(new Event('playing'));
+      if (this.__playing && this.__start === start) this.dispatchEvent(new Event('playing'));
       resolve();
     }, 0));
   };
