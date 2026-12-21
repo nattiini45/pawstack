@@ -118,17 +118,25 @@ CLOCK = r"""
       return nativeAnim[name].call(this);
     };
   }
+  const own = a => {
+    if (owned.has(a) || !(a.timeline instanceof DocumentTimeline)) return owned.has(a);
+    if (a.playState === 'finished' || a.playState === 'idle') return false;
+    a.__rate = animRate.get.call(a);
+    a.__held = false;
+    rebase(a, animTime.get.call(a) ?? 0);
+    animRate.set.call(a, 0);
+    owned.add(a);
+    return true;
+  };
+  const watchAnimations = () => {
+    if (document.getAnimations) for (const a of document.getAnimations()) own(a);
+    nativeFrame(watchAnimations);
+  };
+  nativeFrame(watchAnimations);
   const stepAnimations = () => {
     for (const a of document.getAnimations()) {
       if (!(a.timeline instanceof DocumentTimeline)) { release(a); continue; }
-      if (!owned.has(a)) {
-        if (a.playState === 'finished' || a.playState === 'idle') continue;
-        a.__rate = animRate.get.call(a);
-        a.__held = false;
-        rebase(a, animTime.get.call(a) ?? 0);
-        animRate.set.call(a, 0);
-        owned.add(a);
-      }
+      if (!own(a)) continue;
       if (a.playState === 'paused') { a.__held = true; continue; }
       if (a.playState === 'idle') continue;
       if (a.__held) { a.__held = false; rebase(a, animTime.get.call(a) ?? 0); }
@@ -177,10 +185,27 @@ CLOCK = r"""
     nativeVideoFrame.call(v, shown);
   };
   const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
+  const endedProp = Object.getOwnPropertyDescriptor(proto, 'ended');
+  Object.defineProperty(proto, 'ended', { configurable: true, get() { return this.__ended ? true : endedProp.get.call(this); } });
+  const reachedEnd = v => v.__playing && !v.loop && v.duration > 0 && v.duration !== Infinity && v.__rate > 0
+    && v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate >= v.duration;
+  const endPlayback = v => {
+    const last = Math.max(0, v.duration - 0.001);
+    v.__playing = false;
+    v.__ended = true;
+    const before = timeProp.get.call(v);
+    internal = true;
+    try { v.currentTime = last; } finally { internal = false; }
+    if (timeProp.get.call(v) !== before) sought(v);
+    v.__target = last;
+    touched.add(v);
+    for (const e of ['timeupdate', 'pause', 'ended']) v.dispatchEvent(new Event(e));
+  };
   Object.defineProperty(proto, 'currentTime', {
     configurable: true,
-    get() { return this.__playing && !internal ? position(this) : timeProp.get.call(this); },
+    get() { return internal ? timeProp.get.call(this) : this.__playing ? position(this) : this.__ended ? this.duration : timeProp.get.call(this); },
     set(t) {
+      if (!internal) this.__ended = false;
       const before = timeProp.get.call(this);
       timeProp.set.call(this, t);
       if (internal) return;
@@ -247,6 +272,7 @@ CLOCK = r"""
     if (start && start.abort) start.abort(why);
   };
   const reset = v => {
+    v.__ended = false;
     v.__failed = false;
     v.__dead = false;
     v.__target = undefined;
@@ -281,6 +307,7 @@ CLOCK = r"""
     vids.add(this);
     this.__adoptable = false;
     if (this.__playing) return this.__start ? this.__start.promise : Promise.resolve();
+    if (this.__ended) this.currentTime = 0;
     anchor(this, this.currentTime);
     this.__playing = true;
     nativePause.call(this);
@@ -346,10 +373,10 @@ CLOCK = r"""
     return settle(v, deadline, chained);
   };
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-  const sync = async () => {
+  const sync = async (cap = Infinity) => {
     for (const v of vids) if (v.__playing) touched.add(v);
     const out = [];
-    const deadline = realNow() + 5000;
+    const deadline = Math.min(realNow() + 5000, cap);
     let chained = false;
     const collect = () => { const p = [...touched].map(v => follow(v, deadline, chained)).filter(Boolean); touched.clear(); return p; };
     for (;;) {
@@ -435,6 +462,7 @@ CLOCK = r"""
     advanced = await sync();
     vt += dtMs;
     for (const v of vids) if (v.__playing && v.loop && v.duration) position(v);
+    for (const v of vids) if (reachedEnd(v)) endPlayback(v);
     adopt();
     stepAnimations();
     if (y !== null) {
@@ -454,18 +482,19 @@ CLOCK = r"""
     }
     adopt();
     stalls.push(...await sync());
+    const deadline = realNow() + 5000;
     for (const id of [...queue.keys()]) {
       const cb = queue.get(id);
       if (!cb) continue;
       queue.delete(id);
       try { cb(vt); } catch (e) { console.error(e); }
+      await null;
     }
     stepAnimations();
-    const deadline = realNow() + 5000;
     const unconfirmed = [];
     for (;;) {
       adopt();
-      stalls.push(...await sync());
+      stalls.push(...await sync(deadline));
       if (await loading(deadline)) continue;
       unconfirmed.push(...await presented());
       if (!touched.size && !adoptable()) break;
@@ -658,8 +687,8 @@ def probe(path: Path) -> dict:
         raise UsageError(f"no such file: {path}")
     need_tool("ffprobe")
     cmd = ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-           "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt,time_base:format=format_name,duration"
-           ":format_tags=major_brand,compatible_brands:frame=pts",
+           "stream=codec_name,avg_frame_rate,r_frame_rate,nb_read_frames,width,height,pix_fmt,time_base,sample_aspect_ratio"
+           ":stream_side_data=rotation:format=format_name,duration:format_tags=major_brand,compatible_brands:frame=pts",
            "-of", "json", str(path)]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -690,7 +719,16 @@ def probe(path: Path) -> dict:
         "duration": float(fmt.get("duration") or 0),
         "time_base": frac(s.get("time_base")),
         "ticks": [f.get("pts") for f in data.get("frames") or []],
+        "sar": frac(str(s.get("sample_aspect_ratio") or "1/1").replace(":", "/")) or Fraction(1),
+        "rotation": next((int(float(d["rotation"])) for d in s.get("side_data_list") or [] if "rotation" in d), 0),
     }
+
+
+def display_size(p: dict) -> tuple[int, int]:
+    """Width and height as a player shows the clip: sample aspect ratio applied, then the display rotation."""
+    w, h = p["size"]
+    shown = (max(1, round(w * p.get("sar", 1))), h)
+    return (shown[1], shown[0]) if p.get("rotation", 0) % 180 else shown
 
 
 def spacing_failure(p: dict, rate: Fraction) -> str | None:
@@ -751,8 +789,9 @@ def find_font(explicit: str) -> str | None:
 
 
 def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: int, font: str) -> tuple[dict, list[str]]:
-    if out.resolve() in (a.resolve(), b.resolve()):
+    if out.resolve() in (a.resolve(), b.resolve()) or (out.exists() and any(x.exists() and os.path.samefile(out, x) for x in (a, b))):
         raise UsageError("OUT would overwrite one of the inputs; pick a new path")
+    refuse_non_files([out])
     need_tool("ffmpeg")
     filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     if not re.search(r"\sdrawtext\s", filters):
@@ -767,10 +806,11 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
     if frame_hashes(a) == frame_hashes(b):
         return {}, ["before and after are identical frame for frame: fix the cause, the change did not reach the build"]
     pw = max(2, width // 2 * 2)
-    ph = [max(2, round(pw * p["size"][1] / max(1, p["size"][0]) / 2) * 2) for p in (pa, pb)]
+    ph = [max(2, round(pw * dh / dw / 2) * 2) for dw, dh in (display_size(p) for p in (pa, pb))]
     lh = max(24, round(pw * 0.09 / 2) * 2)
     n = max(pa["frames"], pb["frames"])
     fontfile = find_font(font)
+    staged = partial_path(out)
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         draw_font = ""
@@ -793,11 +833,16 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
         cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(a.resolve()), "-i", str(b.resolve()), "-filter_complex", ";".join(graph),
                "-map", "[out]", "-frames:v", str(n), "-r", rate, "-c:v", "libx264", "-preset", "slow", "-crf", "16",
                "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-               "-movflags", "+faststart", "-an", str(out.resolve())]
-        r = subprocess.run(cmd, cwd=tmpdir, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if r.returncode != 0:
-            raise UsageError(f"ffmpeg failed: {r.stderr.strip()}")
-    check = verify_clip(out, ra, n)
+               "-movflags", "+faststart", "-an", str(staged.resolve())]
+        try:
+            r = subprocess.run(cmd, cwd=tmpdir, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r.returncode != 0:
+                raise UsageError(f"ffmpeg failed: {r.stderr.strip()}")
+            check = verify_clip(staged, ra, n)
+            if not check["failures"]:
+                os.replace(staged, out)
+        finally:
+            staged.unlink(missing_ok=True)
     summary = {"out": str(out), "layout": layout, "labels": labels, "fps": rate, "frames": check["frames"],
                "size": check["size"], "font": Path(fontfile).name if fontfile else "ffmpeg default"}
     return summary, check["failures"]
@@ -894,8 +939,10 @@ def record(args: argparse.Namespace) -> int:
         raise UsageError("--dpr must be above 0 and at most 4")
     if not 0 <= args.crf <= 51:
         raise UsageError("--crf must be 0-51")
-    if args.settle < 0 or args.ready_timeout <= 0:
-        raise UsageError("--settle must be 0 or more and --ready-timeout above 0")
+    if not (math.isfinite(args.settle) and args.settle >= 0):
+        raise UsageError("--settle must be a finite number, 0 or more")
+    if not (math.isfinite(args.ready_timeout) and args.ready_timeout > 0):
+        raise UsageError("--ready-timeout must be a finite number above 0")
     pointer_at(args.pointer, 0.0, w, h)
     parse_scroll(args.scroll, {"max": 1, "vh": 1})
     out = Path(args.out)
