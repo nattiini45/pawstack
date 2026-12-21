@@ -150,8 +150,8 @@ class TestEvalBlind(unittest.TestCase):
         self.assertNotIn("malformed", r.stdout, "a note with braces in it still parses")
         p = self._score(d, "--pairs", "control", "change")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("résumé", (d / "pairs.md").read_text(encoding="utf-8"))
-        self.assertIn("café", (d / "pairs.md").read_text(encoding="utf-8"))
+        self.assertIn("résumé", (d / "out" / "tasks" / "pairs.md").read_text(encoding="utf-8"))
+        self.assertIn("café", (d / "out" / "tasks" / "pairs.md").read_text(encoding="utf-8"))
 
     def test_eval_score_lists_an_out_of_range_judgment_and_calls_no_win(self) -> None:
         r = self._score(self._suite("bad-judge", malformed=True))
@@ -420,7 +420,7 @@ class TestEvalBlind(unittest.TestCase):
             with self.subTest(args):
                 r = self._score(d, *args)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-                self.assertFalse((d / "pairs.md").exists())
+                self.assertFalse((d / "out" / "tasks" / "pairs.md").exists())
 
     def test_runner_spec_replaces_malformed_judge_files(self) -> None:
         spec = (self.SKILLS / "eval-blind" / "references" / "runner-spec.md").read_text(encoding="utf-8")
@@ -674,13 +674,27 @@ class TestEvalBlind(unittest.TestCase):
         self.assertRegex(r.stdout, r"pass\^k +words ")
 
     def test_eval_score_refuses_a_placebo_that_carries_the_skill(self) -> None:
-        d = self._suite("placebo-body")
-        (d / "variants" / "placebo.md").write_text("Old rule.\n", encoding="utf-8")
-        r = self._score(d)
-        self.assertEqual(r.returncode, 2, r.stdout)
-        self.assertIn("placebo", r.stderr)
-        self.assertIn("empty", r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
+        for name, raw in {"plain": "Old rule.\n", "empty-frontmatter": "---\n---\nOld rule.\n---\n"}.items():
+            with self.subTest(name):
+                d = self._suite(f"placebo-body-{name}")
+                (d / "variants" / "placebo.md").write_text(raw, encoding="utf-8")
+                r = self._score(d)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn("placebo", r.stderr)
+                self.assertIn("empty", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+
+    def test_eval_score_reports_undecodable_variants_before_scoring(self) -> None:
+        for arm in ("placebo", "change"):
+            with self.subTest(arm):
+                d = self._suite(f"badvar-{arm}")
+                (d / "variants" / f"{arm}.md").write_bytes("Old rule.\n".encode("utf-16"))
+                r = self._score(d)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn(f"variants/{arm}.md", r.stderr)
+                self.assertIn("UTF-8", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertNotIn("Δ control", r.stdout, "no verdicts are printed before variants are read")
 
     def test_eval_score_t95_critical_values_round_up_and_a_borderline_gap_is_no_win(self) -> None:
         import importlib.util
@@ -715,6 +729,20 @@ class TestEvalBlind(unittest.TestCase):
         self.assertEqual((d / "pairs-key.txt").read_bytes(), before, "the task file is frozen; the key goes under out/<set>/")
         key = (d / "out" / "pairs-key" / "pairs-key.txt").read_text(encoding="utf-8")
         self.assertIn("task 1:", key)
+        self.assertTrue((d / "out" / "pairs-key" / "pairs.md").is_file())
+
+    def test_eval_score_pairs_sheet_and_key_stay_with_their_set(self) -> None:
+        d = self._suite("pairs-set")
+        (d / "heldout.txt").write_text("\n".join(f"Held-out {i}" for i in range(1, 7)) + "\n", encoding="utf-8")
+        shutil.copytree(d / "out" / "tasks", d / "out" / "heldout")
+        self.assertEqual(self._score(d, "--pairs", "control", "change").returncode, 0)
+        dev = (d / "out" / "tasks" / "pairs.md").read_text(encoding="utf-8")
+        r = self._score(d, "--set", "heldout", "--pairs", "control", "change", "--seed", "7")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((d / "out" / "tasks" / "pairs.md").read_text(encoding="utf-8"), dev, "the dev sheet survives a heldout export")
+        self.assertIn("Held-out 1", (d / "out" / "heldout" / "pairs.md").read_text(encoding="utf-8"))
+        self.assertFalse((d / "pairs.md").exists())
+        self.assertFalse((d / "pairs-key.txt").exists())
 
     def test_eval_score_reports_an_undecodable_reply_without_a_traceback(self) -> None:
         d = self._suite("undecodable")
