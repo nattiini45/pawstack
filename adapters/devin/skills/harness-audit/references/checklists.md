@@ -49,7 +49,7 @@ A changed adapter leaves things behind: hook entries pointing at moved shims, fi
 
 | # | Item | Question |
 |---|---|---|
-| 1 | Ledger | Install the previous and the changed version with the affected packs into the same explicit `--target-dir <scratch>`. Does the ledger list exactly the managed paths the new bundle expects, and is every dropped, unmodified file gone from disk? For an intentional skill retirement or rename within the same packs, first verify the expected refusal (it lists the removals), then retry the changed version on the scratch target with `--allow-removed-skills` before comparing paths. Use `--status` only for ledger health. |
+| 1 | Ledger | Install the previous and the changed version with the affected packs into the same explicit `--target-dir <scratch>`. Does the ledger list exactly the managed paths the new bundle expects, and is every dropped, unmodified file gone from disk? For an intentional skill retirement or rename within the same packs, a reinstall without `--allow-removed-skills` keeps the retired skill installed, tracked in the ledger, and prints `keep installed skill`: confirm that line, then retry the changed version on the scratch target with `--allow-removed-skills` before comparing paths. Use `--status` only for ledger health. |
 | 2 | Hook entries | Does reinstall replace the old hook wiring in the host's settings file instead of adding a second copy, and keep the user's own hooks? |
 | 3 | Uninstall | Does `install.py --uninstall` on a scratch target remove every pawstack file and hook entry, and nothing else? |
 | 4 | Background tasks | Who stops tasks pawstack hooks or helpers start when the agent stops, a headless run exits or the host restarts? Are orphans marked, not shown running forever? |
