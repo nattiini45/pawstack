@@ -52,7 +52,7 @@ python -B scripts/check_budgets.py
 python -B -m unittest discover -s hooks/tests -v
 
 # 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
-python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config
+python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config/plugins/pawstack
 python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude
 python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*)
 python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder
@@ -144,6 +144,17 @@ devin plugins install nattiini45/pawstack
 The plugin loads the Core contracts and worker guidance in every session through `rules/pawstack-core.md` and exposes every host-compatible skill (all packs except Hermes-only `hermes-ops`, about 2 MB of committed files) under `/pawstack:` (for example `/pawstack:pickup`). Pawstack's Python checks run on demand from the repository root, and its safety boundaries are advisory in Devin.
 
 Because Devin reads the repository, the plugin files are committed: `.devin-plugin/plugin.json`, `rules/pawstack-core.md` and `adapters/devin/skills/`. They are compiled from `adapters/devin/manifest.json` (`repo_files`) like every other adapter. After changing shared rules, any skill or the Devin adapter, run `python -B scripts/build.py --host all --pack all --write-repo-files` and commit the result; `build.py --host all --pack all --check` reports any drift.
+
+### Install in Antigravity
+
+Pawstack ships a self-contained native Antigravity plugin at `plugins/pawstack/` (`plugin.json`, root `hooks.json`, `rules/AGENTS.md`, every host-compatible skill pack, `hooks/`, `scripts/`, `templates/`, `LICENSE`, `THIRD_PARTY.md`, and `third_party/`).
+
+- **From this checkout (via `plugins.json`):** add `{"entries": [{"path": "<path-to-pawstack>/plugins"}]}` to `~/.gemini/config/plugins.json` (global) or `.agents/plugins.json` (workspace). Point `path` at the parent `plugins/` directory, since Antigravity scans each entry one level deep. The `SessionStart` hook injects the loaded `PAWSTACK_PLUGIN_ROOT` so `<PAWSTACK_PLUGIN_ROOT>` references in rules, worker briefs, and helper commands resolve directly inside this checkout with no separate global install.
+- **Copy into the global plugin folder (any pack selection):** run `python -B scripts/install.py --host antigravity --pack all` (default: `~/.gemini/config/plugins/pawstack`). For existing flat installs under `~/.gemini/config`, run `python -B scripts/install.py --host antigravity --uninstall --target-dir ~/.gemini/config` first so rules, skills, and hooks are not loaded twice.
+
+`plugins/pawstack/hooks.json` uses relative `./hooks/shims/antigravity.py` paths (Antigravity runs plugin hooks with the plugin directory as cwd). Note that `python` must be on `PATH` when using the committed plugin directly; `hooks.json` covers `SessionStart`, `PreToolUse` (`run_command`, `write_file`/`edit_file`/`read_file`, `write_to_file`/`replace_file_content`/`view_file`, `swarm`, `invoke_subagent`, `run_workflow`), and `Stop`.
+
+Because `plugins/pawstack/` is committed, rebuild it after changing shared rules, skills, hooks, or `adapters/antigravity/`: run `python -B scripts/build.py --host all --pack all --write-repo-files` and commit the result; `build.py --host all --pack all --check` catches drift.
 
 ### External pack sources
 

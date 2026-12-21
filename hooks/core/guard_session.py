@@ -27,15 +27,202 @@ def session_start_line(session_id: str | None, state_dir: str | Path | None = No
     return SESSION_START_LINE
 
 
+def _find_repo_root(start: Path) -> Path | None:
+    try:
+        cur = start.resolve()
+    except OSError:
+        cur = start
+    while True:
+        try:
+            if (cur / ".git").exists():
+                return cur
+        except OSError:
+            return None
+        if cur.parent == cur:
+            return None
+        cur = cur.parent
+
+
+def _resolve_plugins_json_path(
+    raw: Any,
+    base_dir: Path,
+    fallback_dir: Path | None,
+    home: Path,
+) -> Path | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text == "~":
+        return home
+    if text.startswith("~/") or text.startswith("~\\"):
+        return home / text[2:]
+    cand = Path(text)
+    if cand.is_absolute():
+        return cand
+    rel = base_dir / text
+    if fallback_dir is not None and not rel.exists():
+        alt = fallback_dir / text
+        if alt.exists():
+            return alt
+    return rel
+
+
+def _str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [item for item in val if isinstance(item, str) and item]
+
+
+def _matches_exclude(plugin_dir: Path, patterns: list[str]) -> bool:
+    posix = plugin_dir.as_posix()
+    for pat in patterns:
+        if "/" in pat:
+            if posix.endswith(pat):
+                return True
+        elif plugin_dir.name == pat:
+            return True
+    return False
+
+
+def _matches_entry_include(plugin_dir: Path, entry_dir: Path, patterns: list[str]) -> bool:
+    if not patterns:
+        return True
+    try:
+        rel = plugin_dir.relative_to(entry_dir).as_posix()
+    except ValueError:
+        rel = plugin_dir.name
+    for pat in patterns:
+        if pat.startswith("/") or ".." in Path(pat).parts:
+            continue
+        if plugin_dir.name == pat or rel == pat:
+            return True
+    return False
+
+
+def _matches_inherit_include(plugin_dir: Path, patterns: list[str]) -> bool:
+    if not patterns:
+        return True
+    posix = plugin_dir.as_posix()
+    for pat in patterns:
+        if "/" in pat:
+            if posix.endswith(pat):
+                return True
+        elif plugin_dir.name == pat:
+            return True
+    return False
+
+
+def _collect_plugins_json_rules(
+    cfg_path: Path,
+    base_dir: Path,
+    fallback_dir: Path | None,
+    home: Path,
+    active_stack: frozenset[str] = frozenset(),
+    inherit_includes: tuple[list[str], ...] = (),
+    inherit_excludes: tuple[list[str], ...] = (),
+) -> list[Path]:
+    try:
+        cfg_key = os.path.normcase(os.path.realpath(str(cfg_path)))
+    except OSError:
+        return []
+    if cfg_key in active_stack or not cfg_path.is_file():
+        return []
+    next_stack = active_stack | {cfg_key}
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, TypeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    found: list[Path] = []
+    inherits = data.get("inherits")
+    if isinstance(inherits, list):
+        for item in inherits:
+            if not isinstance(item, dict):
+                continue
+            target = _resolve_plugins_json_path(item.get("path"), base_dir, fallback_dir, home)
+            if target is None:
+                continue
+            inc = _str_list(item.get("include_only"))
+            exc = _str_list(item.get("exclude"))
+            next_inc = inherit_includes + ((inc,) if inc else ())
+            next_exc = inherit_excludes + ((exc,) if exc else ())
+            found.extend(
+                _collect_plugins_json_rules(
+                    target,
+                    target.parent,
+                    fallback_dir,
+                    home,
+                    active_stack=next_stack,
+                    inherit_includes=next_inc,
+                    inherit_excludes=next_exc,
+                )
+            )
+
+    entries = data.get("entries")
+    if isinstance(entries, list):
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            entry_dir = _resolve_plugins_json_path(item.get("path"), base_dir, fallback_dir, home)
+            if entry_dir is None or not entry_dir.is_dir():
+                continue
+            entry_inc = _str_list(item.get("include_only"))
+            entry_exc = _str_list(item.get("exclude"))
+            try:
+                children = sorted(entry_dir.iterdir())
+            except OSError:
+                continue
+            for plugin_dir in children:
+                try:
+                    if not plugin_dir.is_dir():
+                        continue
+                except OSError:
+                    continue
+                if entry_inc and not _matches_entry_include(plugin_dir, entry_dir, entry_inc):
+                    continue
+                if entry_exc and _matches_exclude(plugin_dir, entry_exc):
+                    continue
+                if any(not _matches_inherit_include(plugin_dir, pats) for pats in inherit_includes):
+                    continue
+                if any(_matches_exclude(plugin_dir, pats) for pats in inherit_excludes):
+                    continue
+                rules_dir = plugin_dir / "rules"
+                if rules_dir.is_dir():
+                    try:
+                        found.extend(sorted(rules_dir.glob("*.md")))
+                    except OSError:
+                        pass
+    return found
+
+
 def scan_rule_budgets(
     cwd: str,
     home_dir: str | Path | None = None,
     warn_bytes: int = RULE_BUDGET_WARN_BYTES,
     cap_bytes: int = RULE_BUDGET_CAP_BYTES,
 ) -> list[dict[str, Any]]:
-    """Measure always-on rule files including `.agents/rules/*.md` and `~/.gemini/antigravity/*.md` (PR #7 bug fix)."""
+    """Measure always-on rule files including `.agents/rules/*.md`, plugin `rules/*.md`, `plugins.json`, and `~/.gemini/antigravity/*.md`."""
     root = Path(cwd) if cwd else Path.cwd()
     home = Path(home_dir) if home_dir is not None else Path.home()
+    repo_root = _find_repo_root(root)
+    ws_chain: list[Path] = []
+    if repo_root is not None:
+        try:
+            cur = root.resolve()
+        except OSError:
+            cur = root
+        while True:
+            ws_chain.append(cur)
+            if cur == repo_root or cur.parent == cur:
+                break
+            cur = cur.parent
+    else:
+        ws_chain.append(root)
+
     candidates: list[Path] = [
         root / "AGENTS.md",
         root / "CLAUDE.md",
@@ -44,12 +231,27 @@ def scan_rule_budgets(
         home / ".gemini" / "config" / "GEMINI.md",
         home / ".claude" / "CLAUDE.md",
     ]
-    for glob_dir in (root / ".agents" / "rules", home / ".gemini" / "antigravity"):
+    glob_specs: list[tuple[Path, str]] = [
+        (home / ".gemini" / "antigravity", "*.md"),
+        (home / ".gemini" / "config" / "plugins", "*/rules/*.md"),
+    ]
+    for ws_dir in ws_chain:
+        glob_specs.append((ws_dir / ".agents" / "rules", "*.md"))
+        glob_specs.append((ws_dir / ".agents" / "plugins", "*/rules/*.md"))
+    for glob_dir, pattern in glob_specs:
         if glob_dir.is_dir():
             try:
-                candidates.extend(sorted(glob_dir.glob("*.md")))
+                candidates.extend(sorted(glob_dir.glob(pattern)))
             except OSError:
                 pass
+
+    for ws_dir in ws_chain:
+        cfg = ws_dir / ".agents" / "plugins.json"
+        if cfg.is_file():
+            candidates.extend(_collect_plugins_json_rules(cfg, ws_dir, repo_root or root, home))
+    global_cfg = home / ".gemini" / "config" / "plugins.json"
+    if global_cfg.is_file():
+        candidates.extend(_collect_plugins_json_rules(global_cfg, global_cfg.parent, None, home))
 
     seen: set[str] = set()
     findings: list[dict[str, Any]] = []

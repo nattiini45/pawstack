@@ -8980,3 +8980,245 @@ class TestUpstreamLinks(unittest.TestCase):
         for f in sorted((self.ROOT / "skills").rglob("*.md")):
             hits = self._routing_hits(f.read_text(encoding="utf-8"))
             self.assertEqual(hits, [], f"{f.relative_to(self.ROOT)} routes to a link family")
+
+
+class AntigravityRepoPluginTests(unittest.TestCase):
+    """Antigravity plugin under plugins/pawstack/: compiled files, manifest, camelCase hooks, F1 root resolution, F2 plugins.json scan."""
+
+    ROOT = _HOOKS_ROOT.parent
+
+    @classmethod
+    def build(cls):
+        sys.path.insert(0, str(cls.ROOT / "scripts"))
+        try:
+            import build as paw_build
+        finally:
+            sys.path.pop(0)
+        return paw_build
+
+    def test_committed_plugin_bundle_matches_compiler(self) -> None:
+        paw_build = self.build()
+        plugin_dir = self.ROOT / "plugins" / "pawstack"
+        manifest = json.loads((self.ROOT / "adapters" / "antigravity" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["paths"]["rules_file"], "rules/AGENTS.md")
+        self.assertEqual(manifest["install"]["default_target"], "~/.gemini/config/plugins/pawstack")
+        self.assertEqual(manifest["install"].get("portable_root"), "<PAWSTACK_PLUGIN_ROOT>")
+        self.assertEqual(manifest["repo_files"]["pack"], "all")
+        self.assertNotIn("build-manifest.json", manifest["repo_files"]["map"])
+        self.assertNotIn("rules-table.md", manifest["repo_files"]["map"])
+
+        plugin_json = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin_json["name"], "pawstack")
+        for forbidden in ("apps", "mcpServers", "skills", "hooks"):
+            self.assertNotIn(forbidden, plugin_json)
+
+        hooks_cfg = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
+        pre = hooks_cfg["pawstack"]["PreToolUse"][0]
+        self.assertIn("write_to_file", pre["matcher"])
+        self.assertIn("replace_file_content", pre["matcher"])
+        self.assertIn("view_file", pre["matcher"])
+        self.assertIn("./hooks/shims/antigravity.py", pre["hooks"][0]["command"])
+
+        rules = (plugin_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("Don't settle for functional when exceptional is an option.", rules)
+        self.assertNotIn("~/.gemini/config", rules)
+        self.assertIn("<PAWSTACK_PLUGIN_ROOT>", rules)
+        self.assertLessEqual(len(rules.encode("utf-8")), 7_500)
+
+        expected_skills = sorted(paw_build.resolve_pack_skills(paw_build.load_packs(self.ROOT), "all", host="antigravity"))
+        committed_skills = sorted(p.parent.name for p in (plugin_dir / "skills").glob("*/SKILL.md"))
+        self.assertEqual(committed_skills, expected_skills)
+        for rel in ("hooks/shims/antigravity.py", "scripts/upstream_refs.py", "LICENSE", "THIRD_PARTY.md"):
+            self.assertTrue((plugin_dir / rel).is_file(), f"missing plugins/pawstack/{rel}")
+        self.assertTrue((plugin_dir / "third_party").is_dir(), "missing plugins/pawstack/third_party/")
+
+        repo_files = paw_build.render_repo_files(self.ROOT, "antigravity")
+        self.assertIsNotNone(repo_files)
+        self.assertEqual(paw_build.check_repo_files(self.ROOT, "antigravity", repo_files), [])
+
+    def test_checkout_registration_resolves_resources_with_empty_global_dir(self) -> None:
+        """F1: checkout-only plugin resolves worker/quirks/pre-pr/upstream_refs from loaded plugin root, even with empty global dir."""
+        plugin_dir = self.ROOT / "plugins" / "pawstack"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            home = Path(tmp) / "empty-home"
+            (ws / ".agents").mkdir(parents=True)
+            (home / ".gemini" / "config" / "plugins").mkdir(parents=True)
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": str(plugin_dir.parent)}]}),
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(home),
+                "USERPROFILE": str(home),
+                "TMPDIR": tmp,
+                "TEMP": tmp,
+                "TMP": tmp,
+                "PAWSTACK_NO_START_FETCH": "1",
+            }
+            shim = plugin_dir / "hooks" / "shims" / "antigravity.py"
+            payload = json.dumps({"workspacePaths": [str(ws)], "conversationId": "conv-f1", "hookEventName": "SessionStart"})
+            res = _run_py(shim, ["SessionStart"], payload, cwd=str(plugin_dir), env=env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            msg = "\n".join(step["systemMessage"]["systemMessage"] for step in out.get("injectSteps", []))
+            expected_root = plugin_dir.resolve().as_posix()
+            self.assertIn(f"PAWSTACK_PLUGIN_ROOT={expected_root}", msg)
+            self.assertNotIn("~/.gemini/config", msg)
+
+            # Resolving <PAWSTACK_PLUGIN_ROOT> in bundled rules and skills points at real files inside this checkout.
+            rules = (plugin_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+            review_skill = (plugin_dir / "skills" / "review" / "SKILL.md").read_text(encoding="utf-8")
+            pickup_skill = (plugin_dir / "skills" / "pickup" / "SKILL.md").read_text(encoding="utf-8")
+            for text in (rules, review_skill, pickup_skill):
+                self.assertNotIn("~/.gemini/config", text)
+            self.assertIn("<PAWSTACK_PLUGIN_ROOT>/worker.md", pickup_skill)
+            self.assertIn("<PAWSTACK_PLUGIN_ROOT>/bindings/antigravity.md", pickup_skill)
+            self.assertIn("<PAWSTACK_PLUGIN_ROOT>/hooks/shims/cli_gate.py", review_skill)
+
+            resolved_root = Path(expected_root)
+            for rel in ("worker.md", "bindings/antigravity.md", "hooks/shims/cli_gate.py", "scripts/upstream_refs.py"):
+                self.assertTrue((resolved_root / rel).is_file(), f"missing {rel} under resolved root")
+            self.assertEqual(list((home / ".gemini" / "config" / "plugins").iterdir()), [])
+
+    def test_conversation_id_and_hook_event_name_camel_case(self) -> None:
+        from core.types import HookInput
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hi = HookInput.from_payload({"conversationId": "conv-123", "hookEventName": "PreToolUse"})
+            self.assertEqual(hi.session_id, "conv-123")
+            self.assertEqual(agy_shim._infer_event({"hookEventName": "SessionStart"}, ""), "SessionStart")
+
+            env = {"TMPDIR": tmp, "TEMP": tmp, "TMP": tmp, "PAWSTACK_NO_START_FETCH": "1"}
+            script = _HOOKS_ROOT / "shims" / "antigravity.py"
+            payload_a = json.dumps({"workspacePaths": [tmp], "conversationId": "conv-a", "hookEventName": "SessionStart"})
+            first = _run_py(script, [], payload_a, cwd=tmp, env=env)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn("exceptional is an option", first.stdout)
+            second = _run_py(script, [], payload_a, cwd=tmp, env=env)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertNotIn("exceptional is an option", second.stdout)
+            payload_b = json.dumps({"workspacePaths": [tmp], "conversationId": "conv-b", "hookEventName": "SessionStart"})
+            third = _run_py(script, [], payload_b, cwd=tmp, env=env)
+            self.assertIn("exceptional is an option", third.stdout)
+
+    def test_native_file_tools_and_stop_decision(self) -> None:
+        from core.types import HookInput
+
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen = Path(tmp) / "allowed"
+            frozen.mkdir()
+            (Path(tmp) / ".pawstack").mkdir()
+            (Path(tmp) / ".pawstack" / "freeze").write_text(str(frozen) + "\n", encoding="utf-8")
+            for tool in ("write_to_file", "replace_file_content"):
+                _, out = agy_shim.handle_payload(
+                    {"cwd": tmp, "conversationId": "conv-f", "toolCall": {"name": tool, "args": {"TargetFile": str(Path(tmp) / "outside.txt")}}},
+                    event_arg="PreToolUse",
+                )
+                self.assertEqual(out["decision"], "deny", tool)
+
+            hi = HookInput.from_payload({"toolCall": {"name": "view_file", "args": {"AbsolutePath": "/tmp/a.txt"}}})
+            self.assertEqual(hi.file_path, "/tmp/a.txt")
+
+            with mock.patch.dict(os.environ, {"PAWSTACK_SHELL": "ps51"}):
+                _, view_out = agy_shim.handle_payload(
+                    {
+                        "cwd": tmp,
+                        "toolCall": {"name": "view_file", "args": {"AbsolutePath": str(Path(tmp) / "a.txt")}},
+                    },
+                    event_arg="PreToolUse",
+                )
+            self.assertEqual(view_out["decision"], "allow")
+            _, stop_allow = agy_shim.handle_payload({"cwd": tmp, "fullyIdle": True}, event_arg="Stop")
+            self.assertEqual(stop_allow, {"decision": "allow"})
+            _, stop_cont = agy_shim.handle_payload({"cwd": tmp, "continuationActive": True}, event_arg="Stop")
+            self.assertEqual(stop_cont, {"decision": "allow"})
+
+    def test_rule_budget_scans_plugin_rules_and_plugins_json_entries(self) -> None:
+        """F2: scan .agents/plugins, ~/.gemini/config/plugins, and workspace/global plugins.json entries (with inherits, dedup, malformed tolerance)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            sub = ws / "packages" / "app"
+            home = Path(tmp) / "home"
+            ext_ws_plugins = Path(tmp) / "ext-checkout" / "plugins"
+            ext_global_plugins = home / "shared-plugins"
+            ext_rel_plugins = ws / "vendor-plugins"
+            ext_inherited_plugins = Path(tmp) / "inherited-plugins"
+            for d in (
+                sub,
+                ws / ".git",
+                ws / ".agents" / "plugins" / "demo" / "rules",
+                home / ".gemini" / "config" / "plugins" / "demo" / "rules",
+                ext_ws_plugins / "pawstack" / "rules",
+                ext_ws_plugins / "skipped" / "rules",
+                ext_global_plugins / "tilde-plugin" / "rules",
+                ext_rel_plugins / "rel-plugin" / "rules",
+                ext_inherited_plugins / "inh-plugin" / "rules",
+            ):
+                d.mkdir(parents=True)
+
+            ws_rule = ws / ".agents" / "plugins" / "demo" / "rules" / "AGENTS.md"
+            home_rule = home / ".gemini" / "config" / "plugins" / "demo" / "rules" / "AGENTS.md"
+            ext_ws_rule = ext_ws_plugins / "pawstack" / "rules" / "AGENTS.md"
+            skipped_rule = ext_ws_plugins / "skipped" / "rules" / "AGENTS.md"
+            tilde_rule = ext_global_plugins / "tilde-plugin" / "rules" / "AGENTS.md"
+            rel_rule = ext_rel_plugins / "rel-plugin" / "rules" / "AGENTS.md"
+            inh_rule = ext_inherited_plugins / "inh-plugin" / "rules" / "AGENTS.md"
+
+            ws_rule.write_text("a" * 25_000, encoding="utf-8")
+            home_rule.write_text("b" * 21_000, encoding="utf-8")
+            ext_ws_rule.write_text("c" * 25_500, encoding="utf-8")
+            skipped_rule.write_text("d" * 26_000, encoding="utf-8")
+            tilde_rule.write_text("e" * 25_100, encoding="utf-8")
+            rel_rule.write_text("f" * 21_500, encoding="utf-8")
+            inh_rule.write_text("g" * 25_200, encoding="utf-8")
+
+            # Inherited config with self-cycle to verify cycle safety.
+            inherited_cfg = Path(tmp) / "shared-plugins.json"
+            inherited_cfg.write_text(
+                json.dumps({
+                    "inherits": [{"path": str(inherited_cfg)}],
+                    "entries": [{"path": str(ext_inherited_plugins)}],
+                }),
+                encoding="utf-8",
+            )
+            # Workspace plugins.json at repo root (checked even when cwd is a subdirectory) + malformed nested config.
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [{"path": str(inherited_cfg)}],
+                    "entries": [
+                        {"path": str(ext_ws_plugins), "exclude": ["skipped"]},
+                        {"path": "vendor-plugins", "include_only": ["rel-plugin"]},
+                        {"path": str(Path(tmp) / "missing-dir")},
+                        "not-a-dict",
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (sub / ".agents").mkdir(parents=True)
+            (sub / ".agents" / "plugins.json").write_text("{broken json", encoding="utf-8")
+
+            # Global plugins.json also registers ext_ws_plugins (tests realpath dedup) and a ~/ path.
+            (home / ".gemini" / "config" / "plugins.json").write_text(
+                json.dumps({
+                    "entries": [
+                        {"path": "~/shared-plugins"},
+                        {"path": str(ext_ws_plugins), "include_only": ["pawstack"]},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            raw_hits = scan_rule_budgets(str(sub), home_dir=home)
+            resolved_paths = [Path(h["path"]).resolve() for h in raw_hits]
+            self.assertEqual(len(resolved_paths), len(set(resolved_paths)), "duplicate realpath hits not deduplicated")
+            hits = {Path(h["path"]).resolve(): h["status"] for h in raw_hits}
+
+            self.assertEqual(hits.get(ws_rule.resolve()), "over_cap")
+            self.assertEqual(hits.get(home_rule.resolve()), "warn")
+            self.assertEqual(hits.get(ext_ws_rule.resolve()), "over_cap")
+            self.assertEqual(hits.get(tilde_rule.resolve()), "over_cap")
+            self.assertEqual(hits.get(rel_rule.resolve()), "warn")
+            self.assertEqual(hits.get(inh_rule.resolve()), "over_cap")
+            self.assertNotIn(skipped_rule.resolve(), hits)
+

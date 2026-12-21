@@ -24,16 +24,16 @@ from core.types import Decision, HookInput, strongest
 from shims.common_io import emit_json, parse_json_safe, read_stdin_bounded, run_shim_safely
 
 _SHELL_TOOLS = frozenset({"run_command", "Bash", "PowerShell"})
-_WRITE_TOOLS = frozenset({"write_file", "edit_file", "Write", "Edit", "MultiEdit"})
-_FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "Read", "Write", "Edit", "MultiEdit"})
+_WRITE_TOOLS = frozenset({"write_file", "edit_file", "write_to_file", "replace_file_content", "Write", "Edit", "MultiEdit"})
+_FILE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "view_file", "write_to_file", "replace_file_content", "Read", "Write", "Edit", "MultiEdit"})
 _AGENT_TOOLS = frozenset({"swarm", "invoke_subagent", "run_workflow", "Agent", "Workflow"})
 
 
 def _infer_event(payload: dict[str, Any], event_arg: str) -> str:
     if event_arg:
         return event_arg
-    if payload.get("hook_event_name"):
-        return str(payload["hook_event_name"])
+    if payload.get("hookEventName") or payload.get("hook_event_name"):
+        return str(payload.get("hookEventName") or payload["hook_event_name"])
     if "toolCall" in payload or "tool_name" in payload or "command" in payload:
         return "PreToolUse"
     if "transcriptPath" in payload or "fullyIdle" in payload or "terminationReason" in payload:
@@ -95,18 +95,30 @@ def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, d
     if event == "Stop":
         # Antigravity Stop hook: only check idle stops when not already continuing.
         if payload.get("continuationActive"):
-            return 0, {}
+            return 0, {"decision": "allow"}
         v = check_stop(payload)
         if v.decision == Decision.BLOCK_ONCE:
             return 0, {"decision": "continue", "reason": v.format_message()}
-        return 0, {}
+        return 0, {"decision": "allow"}
 
     if event == "SessionStart":
-        # Antigravity SessionStart: includes 20KB/24KB check over .agents/rules/*.md & ~/.gemini/antigravity/*.md!
-        v = build_session_context(payload, repo_info={"repo": False}, cwd=hi.cwd, session_id=hi.session_id, platform=hi.platform)
-        if not v.is_allow:
-            return 0, {"injectSteps": [{"systemMessage": {"systemMessage": v.reason}}]}
-        return 0, {}
+        # Antigravity SessionStart: inject resolved plugin root and run 20KB/24KB rule-budget checks.
+        plugin_root = Path(__file__).resolve().parents[2]
+        v = build_session_context(
+            payload,
+            repo_info={"repo": False},
+            cwd=hi.cwd,
+            session_id=hi.session_id,
+            platform=hi.platform,
+            install_root=plugin_root,
+        )
+        parts = [
+            f"PAWSTACK_PLUGIN_ROOT={plugin_root.as_posix()} "
+            "(resolve <PAWSTACK_PLUGIN_ROOT> in pawstack rules, worker brief, and helper commands to this path)."
+        ]
+        if not v.is_allow and v.reason:
+            parts.append(v.reason)
+        return 0, {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(parts)}}]}
 
     return 0, {}
 
