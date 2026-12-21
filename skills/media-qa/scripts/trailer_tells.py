@@ -20,6 +20,7 @@ import json
 import math
 import os
 import re
+import statistics
 import subprocess
 import sys
 
@@ -116,7 +117,7 @@ def parse_audio(stderr: str, buckets: int) -> dict:
     peak = -120.0
     for m in re.finditer(r"Peak_level=(-?[0-9.]+|-inf|nan)", stderr, re.I):
         peak = max(peak, _db(m.group(1)))
-    return {"rms": rms, "peak_dbfs": round(peak, 1)}
+    return {"rms": rms, "peak_dbfs": peak}
 
 
 def shot_stats(cuts: list[float], duration: float) -> dict:
@@ -124,9 +125,8 @@ def shot_stats(cuts: list[float], duration: float) -> dict:
     lengths = [times[i] - times[i - 1] for i in range(1, len(times))]
     if not lengths:
         return {"count": 0, "mean_sec": 0.0, "median_sec": 0.0, "cuts_per_sec": 0.0}
-    ordered = sorted(lengths)
     return {"count": len(lengths), "mean_sec": round(sum(lengths) / len(lengths), 2),
-            "median_sec": round(ordered[len(ordered) // 2], 2),
+            "median_sec": round(float(statistics.median(lengths)), 2),
             "cuts_per_sec": round(len(cuts) / duration, 3)}
 
 
@@ -161,7 +161,7 @@ def checklist(m: dict) -> list[tuple[str, str, str]]:
     fraction = m["fade_fraction"]
     if shots["count"] >= 3 and fraction > 0.4:
         findings.append(("CRITICAL", "fade-to-black",
-                         f"{m['fade_cuts']}/{shots['count']} shots cut inside a fade to black ({_pct(fraction)}): "
+                         f"{m['fade_cuts']}/{shots['count'] - 1} cuts sit inside a fade to black ({_pct(fraction)}): "
                          "slideshow rhythm; use hard or match cuts"))
     elif shots["count"] >= 3 and fraction >= 0.2:
         findings.append(("WARN", "fade-to-black", f"{_pct(fraction)} of cuts sit inside a fade to black; use fewer"))
@@ -226,7 +226,8 @@ def measure(video: str, ffmpeg: str, scene_threshold: float = 0.15, runner=subpr
     if m["has_audio"]:
         buckets = max(30, round(duration))
         samples = max(1, round(48000 * duration / buckets))
-        audio_filter = (f"aresample=48000,asetnsamples=n={samples}:p=0,astats=metadata=1:reset=1,"
+        whole = round(48000 * duration)
+        audio_filter = (f"aresample=48000,apad=whole_len={whole},asetnsamples=n={samples}:p=0,astats=metadata=1:reset=1,"
                         "ametadata=print:key=lavfi.astats.Overall.RMS_level,"
                         "ametadata=print:key=lavfi.astats.Overall.Peak_level")
         code, err = _ffmpeg(ffmpeg, ["-i", video, "-af", audio_filter, "-f", "null", "-"], PASS_TIMEOUT, runner)
@@ -255,7 +256,7 @@ def render(m: dict, findings: list[tuple[str, str, str]]) -> str:
     if m["has_audio"]:
         silent = sum(1 for v in m["rms"] if v < SILENT_DB) / len(m["rms"])
         lines.append(f"- **Audio:** {_pct(silent)} under -50 dBFS | RMS stdev {stdev(audible_buckets(m['rms'])):.2f} dB "
-                     f"| peak {m['peak_dbfs']:g} dBFS")
+                     f"| peak {round(m['peak_dbfs'], 1):g} dBFS")
     else:
         lines.append("- **Audio:** none")
     for severity in ("CRITICAL", "WARN", "NOTE"):

@@ -183,6 +183,10 @@ class TestMediaQaTrailerTells(unittest.TestCase):
 
     def test_silence_peak_resolution_pacing_and_no_audio_thresholds(self) -> None:
         self.assertEqual(self.tags(self.checklist(rms=[-60.0] * 3 + [0.0, 6.0, 12.0, 18.0, 24.0, 30.0, 36.0])), [])
+        faded = self.checklist(shots={"count": 4, "median_sec": 5.0, "mean_sec": 5.0, "cuts_per_sec": 0.3},
+                               fade_cuts=3, fade_fraction=1.0)
+        message = next(msg for sev, tag, msg in faded if tag == "fade-to-black")
+        self.assertTrue(message.startswith("3/3 cuts sit inside a fade to black (100.0%)"), message)
         self.assertEqual(self.tags(self.checklist(rms=[-60.0] * 5 + [0.0, 6.0, 12.0, 18.0, 24.0]), "WARN"), ["audio-silence"])
         self.assertEqual(self.tags(self.checklist(peak_dbfs=-0.5), "WARN"), ["audio-peak"])
         self.assertEqual(self.tags(self.checklist(peak_dbfs=-1.0)), [])
@@ -199,6 +203,10 @@ class TestMediaQaTrailerTells(unittest.TestCase):
         mod = self.load()
         stats = mod.shot_stats([1.0, 2.0, 4.0, 8.0], 10.0)
         self.assertEqual((stats["count"], stats["median_sec"], stats["cuts_per_sec"]), (5, 2.0, 0.4))
+        even = mod.shot_stats([0.2, 0.5, 0.9], 1.8)
+        self.assertEqual(even["count"], 4)
+        self.assertEqual(even["median_sec"], 0.35, "four shots of 0.2, 0.3, 0.4 and 0.9 s have a median of 0.35 s")
+        self.assertEqual(self.tags(self.checklist(shots=even), "WARN"), ["pacing"])
         self.assertEqual(mod.shot_stats([], 12.0), {"count": 1, "mean_sec": 12.0, "median_sec": 12.0, "cuts_per_sec": 0.0})
         self.assertEqual(mod.fade_fraction([4.9, 5.0, 5.3, 7.0], [(4.58, 5.25)]), (3, 0.75))
         self.assertEqual(mod.fade_fraction([], []), (0, 0.0))
@@ -207,6 +215,9 @@ class TestMediaQaTrailerTells(unittest.TestCase):
         audio = mod.parse_audio("RMS_level=-30.0\nPeak_level=-2.5\nRMS_level=-inf\nPeak_level=-12.0\nRMS_level=nan\nPeak_level=-9.0\nRMS_level=3.0\nPeak_level=-1.0\n", 3)
         self.assertEqual(audio["rms"], [-30.0, -120.0, -120.0])
         self.assertEqual(audio["peak_dbfs"], -1.0)
+        hot = mod.parse_audio("RMS_level=-20.0\nPeak_level=-0.96\n", 1)
+        self.assertEqual(hot["peak_dbfs"], -0.96, "the sample peak stays unrounded for the comparison")
+        self.assertEqual(self.tags(self.checklist(peak_dbfs=hot["peak_dbfs"]), "WARN"), ["audio-peak"])
         probe = mod.parse_probe(self.PROBE)
         self.assertEqual((probe["duration_sec"], probe["width"], probe["height"], probe["fps"], probe["has_audio"]), (20.0, 1280, 720, 30.0, True))
         silent = mod.parse_probe(self.PROBE.split("  Stream #0:1")[0])
@@ -231,6 +242,7 @@ class TestMediaQaTrailerTells(unittest.TestCase):
         self.assertTrue(any("blackdetect=d=0.2:pic_th=0.98" in a for a in run.calls[2]))
         audio_cmd = " ".join(run.calls[3])
         self.assertIn("aresample=48000", audio_cmd)
+        self.assertIn("apad=whole_len=960000", audio_cmd, "the track is padded to the clip length before bucketing")
         self.assertIn("ametadata=print:key=lavfi.astats.Overall.RMS_level", audio_cmd)
         self.assertEqual((m["duration_sec"], m["width"], m["height"], m["fps"], m["has_audio"]), (20.0, 1280, 720, 30.0, True))
         self.assertEqual(m["shots"], {"count": 3, "mean_sec": 6.67, "median_sec": 5.0, "cuts_per_sec": 0.1})
@@ -324,6 +336,22 @@ class TestMediaQaTrailerTells(unittest.TestCase):
                 self.assertNotIn("file", out.getvalue())
         self.assertEqual(mod.main([], runner=self.runner(), path_var=str(self.tmp / "good"), cwd=str(self.tmp), stdout=io.StringIO(), stderr=io.StringIO()), 2)
         self.assertEqual(mod.main([str(self.tmp / "v.mp4"), "--json", "--bogus"], runner=self.runner(), path_var=str(self.tmp / "good"), cwd=str(self.tmp), stdout=io.StringIO(), stderr=io.StringIO()), 2)
+
+    def test_real_ffmpeg_counts_a_soundtrack_that_ends_early_as_dead_air(self) -> None:
+        self.need_ffmpeg()
+        clip = self.tmp / "short-audio.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+                        "-af", "volume='if(lt(mod(t,1),0.5),0.9,0.15)':eval=frame", "-c:a", "aac", "-b:a", "96k",
+                        str(self.tmp / "half.m4a")], check=True, capture_output=True, timeout=60)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=10",
+                        "-i", str(self.tmp / "half.m4a"), "-map", "0:v", "-map", "1:a", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", "-c:a", "copy", "-t", "10", str(clip)], check=True, capture_output=True, timeout=60)
+        r = _run_py(self.SCRIPT, [str(clip), "--json"], cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertGreaterEqual(doc["silent_ratio"], 0.45, "the second half of the 10 s clip has no audio")
+        self.assertIn({"severity": "WARN", "tag": "audio-silence"},
+                      [{"severity": f["severity"], "tag": f["tag"]} for f in doc["findings"]])
 
     def test_real_ffmpeg_flags_a_fade_heavy_drone_trailer(self) -> None:
         self.need_ffmpeg()
