@@ -864,11 +864,10 @@ def read_ftyp(fh, head: bytes, size: int) -> bytes | None:
         box = int.from_bytes(head[8:16], "big")
     elif box == 0:
         box = size
-    if box < 16 or box > size:
+    if box < 16 or box > size or box > FTYP_CAP:
         return None
-    limit = min(box, FTYP_CAP)
-    data = head if limit <= len(head) else head + fh.read(limit - len(head))
-    return data[:limit] if len(data) >= limit else None
+    data = head if box <= len(head) else head + fh.read(box - len(head))
+    return data[:box] if len(data) >= box else None
 
 
 def ftyp_brands(box: bytes | None) -> list[bytes]:
@@ -877,15 +876,18 @@ def ftyp_brands(box: bytes | None) -> list[bytes]:
         return []
     start = 16 if int.from_bytes(box[0:4], "big") == 1 else 8
     body = box[start:]
-    if len(body) < 8:
+    if len(body) < 8 or len(body) % 4 != 0:
         return []
     brands = [body[0:4]] + [body[i:i + 4] for i in range(8, len(body), 4)]
     return [b for b in brands if len(b) == 4]
 
 
 def json_value(text: str):
-    """json.loads refusing NaN/Infinity, which strict JSON readers reject."""
-    return json.loads(text, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"{token} is not a JSON number")))
+    """json.loads refusing NaN/Infinity and reporting nesting past the parser limit as bad JSON."""
+    try:
+        return json.loads(text, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"{token} is not a JSON number")))
+    except RecursionError:
+        raise ValueError("JSON nesting is too deep for the parser") from None
 
 
 EVIDENCE = {  # extension -> (byte floor, magic test)
@@ -943,8 +945,8 @@ def check_evidence_file(p: Path) -> str:
                 return "empty JSON"
         except OSError as exc:
             return f"cannot read: {exc.strerror or exc}"
-        except (UnicodeDecodeError, ValueError):
-            return "not valid JSON"
+        except (UnicodeDecodeError, ValueError) as exc:
+            return f"not valid JSON: {exc}"
     return ""
 
 

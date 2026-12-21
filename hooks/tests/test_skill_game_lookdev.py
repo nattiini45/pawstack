@@ -239,6 +239,44 @@ class TestGameLookdevPremium(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("cannot read scorecard", r.stderr)
 
+    def test_oversized_and_misaligned_ftyp_boxes_are_refused(self) -> None:
+        oversized = self.tmp / "oversized.mp4"
+        size = 65540
+        box = bytearray(size)
+        box[0:4] = size.to_bytes(4, "big")
+        box[4:8] = b"ftyp"
+        box[8:12] = b"isom"
+        box[12:16] = b"\x00\x00\x02\x00"
+        for i in range(16, size, 4):
+            box[i:i + 4] = b"mp41"
+        box[-4:] = b"avif"
+        oversized.write_bytes(bytes(box) + b"\0" * 2048)
+        r = _run_py(self.LOOK, ["evidence", str(oversized)])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("header does not match", r.stdout)
+        misaligned = self.tmp / "misaligned.mp4"
+        misaligned.write_bytes(b"\x00\x00\x00\x11ftypisom\x00\x00\x02\x00x" + b"\0" * 2048)
+        r = _run_py(self.LOOK, ["evidence", str(misaligned)])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("header does not match", r.stdout)
+
+    def test_deeply_nested_json_fails_its_row_and_the_batch_continues(self) -> None:
+        deep = self.tmp / "deep.json"
+        deep.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+        shot = self.tmp / "shot.png"
+        _write_png(shot, 64, 64, lambda x, y: ((x * 37) % 256, (y * 91) % 256, (x * y) % 256))
+        r = _run_py(self.LOOK, ["evidence", str(deep), str(shot), "--json-out", str(self.tmp / "e.json")])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        rows = {Path(x["path"]).name: x["problem"] for x in json.loads((self.tmp / "e.json").read_text(encoding="utf-8"))["rows"]}
+        self.assertIn("not valid JSON", rows["deep.json"])
+        self.assertIn("nesting", rows["deep.json"].lower())
+        self.assertEqual(rows["shot.png"], "")
+        card = self.tmp / "deep_card.json"
+        card.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+        r = _run_py(self.LOOK, ["scorecard", str(card)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cannot read scorecard", r.stderr)
+
     def load(self):
         spec = importlib.util.spec_from_file_location("lookdev_check_under_test", self.LOOK)
         mod = importlib.util.module_from_spec(spec)

@@ -35,7 +35,10 @@ class BadInput(Exception):
 
 
 def json_value(text: str):
-    return json.loads(text, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"{token} is not a JSON number")))
+    try:
+        return json.loads(text, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(f"{token} is not a JSON number")))
+    except RecursionError:
+        raise ValueError("JSON nesting is too deep for the parser") from None
 
 
 def load(path: str) -> dict:
@@ -86,10 +89,10 @@ def cmd_timing(a) -> dict:
         if v <= 0:
             fails.append(f"{n} is 0 ms: drop it from the brief or give it time")
     if "impact" in ms and ms["impact"] > 0:
-        if ms["impact"] < frame:
-            fails.append(f"impact {ms['impact']:g} ms is shorter than one frame at {fps:g} fps ({frame:.1f} ms): it may never show")
-        elif frame > 70.0 and ms["impact"] > 70.0:
+        if frame > 70.0:
             fails.append(f"impact {ms['impact']:g} ms: the peak must snap open within 70 ms, but one frame at {fps:g} fps is {frame:.1f} ms, so the timing and frame-rate constraints cannot both hold")
+        elif ms["impact"] < frame:
+            fails.append(f"impact {ms['impact']:g} ms is shorter than one frame at {fps:g} fps ({frame:.1f} ms): it may never show")
         elif ms["impact"] > 3 * frame:
             fails.append(f"impact {ms['impact']:g} ms is {ms['impact'] / frame:.1f} frames at {fps:g} fps: the peak must snap open within 3 frames")
         elif ms["impact"] > 70.0:

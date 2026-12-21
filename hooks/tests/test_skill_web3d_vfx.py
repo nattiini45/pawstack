@@ -167,9 +167,10 @@ class TestWeb3dVfx(unittest.TestCase):
         code, v = self.vfx("timing", self.brief([("impact", 100), ("linger", 500)], fps=10), "--kind", "hit")
         self.assertEqual(code, 1, v)
         self.assertTrue(any("70 ms" in f and "10 fps" in f and "cannot" in f for f in v["fails"]), v)
-        code, v = self.vfx("timing", self.brief([("impact", 70), ("linger", 500)], fps=10), "--kind", "hit")
-        self.assertEqual(code, 1, v)
-        self.assertIn("shorter than one frame", v["fails"][0])
+        for ms in (70, 40):
+            code, v = self.vfx("timing", self.brief([("impact", ms), ("linger", 500)], fps=10), "--kind", "hit")
+            self.assertEqual(code, 1, (ms, v))
+            self.assertTrue(any("70 ms" in f and "10 fps" in f and "cannot both hold" in f for f in v["fails"]), (ms, v))
         code, v = self.vfx("timing", self.brief([("impact", 60), ("linger", 500)], fps=24), "--kind", "hit")
         self.assertEqual(code, 0, v)
         code, v = self.vfx("timing", self.brief([("impact", 75), ("linger", 500)], fps=24), "--kind", "hit")
