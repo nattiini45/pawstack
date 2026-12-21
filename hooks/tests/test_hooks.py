@@ -9332,7 +9332,9 @@ class AntigravityRepoPluginTests(unittest.TestCase):
                 encoding="utf-8",
             )
             leaf_reads = 0
+            pair_scans = 0
             orig_read = Path.read_text
+            orig_iterdir = Path.iterdir
 
             def counting_read(self_path, *args, **kwargs):
                 nonlocal leaf_reads
@@ -9340,14 +9342,24 @@ class AntigravityRepoPluginTests(unittest.TestCase):
                     leaf_reads += 1
                 return orig_read(self_path, *args, **kwargs)
 
-            with mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read):
+            def counting_iterdir(self_path, *args, **kwargs):
+                nonlocal pair_scans
+                if self_path.resolve() == pair_plugins.resolve():
+                    pair_scans += 1
+                return orig_iterdir(self_path, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read),
+                mock.patch.object(Path, "iterdir", autospec=True, side_effect=counting_iterdir),
+            ):
                 hits_f5 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
             self.assertEqual(hits_f5.get((pair_plugins / "alpha" / "rules" / "AGENTS.md").resolve()), "over_cap")
             self.assertEqual(hits_f5.get((pair_plugins / "beta" / "rules" / "AGENTS.md").resolve()), "over_cap")
-            # One read for include_only=["alpha"] (shared across 4 paths through mid_a/mid_b) + one read for include_only=["beta"].
-            self.assertEqual(leaf_reads, 2, f"expected 2 memoized reads (alpha + beta), got {leaf_reads}")
+            # Parsed config is cached once across filter states; directory scan runs twice (once for alpha, once for beta).
+            self.assertEqual(leaf_reads, 1, f"expected 1 cached config read, got {leaf_reads}")
+            self.assertEqual(pair_scans, 2, f"expected 2 memoized filter-state scans (alpha + beta), got {pair_scans}")
 
-            # F7/F8: distinct filter groups reached via A->B, B->A, and A->A->B (plus reordered/duplicate patterns) share one leaf read.
+            # F7/F8: distinct filter groups reached via A->B, B->A, and A->A->B (plus reordered/duplicate patterns) share one state scan.
             hop_a = Path(tmp) / "hop_a.json"
             hop_b = Path(tmp) / "hop_b.json"
             hop_b2 = Path(tmp) / "hop_b2.json"
@@ -9379,11 +9391,16 @@ class AntigravityRepoPluginTests(unittest.TestCase):
                 encoding="utf-8",
             )
             leaf_reads = 0
-            with mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read):
+            pair_scans = 0
+            with (
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read),
+                mock.patch.object(Path, "iterdir", autospec=True, side_effect=counting_iterdir),
+            ):
                 hits_f7 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
             self.assertEqual(hits_f7.get((pair_plugins / "alpha" / "rules" / "AGENTS.md").resolve()), "over_cap")
             self.assertNotIn((pair_plugins / "beta" / "rules" / "AGENTS.md").resolve(), hits_f7)
             self.assertEqual(leaf_reads, 1, f"A->B, B->A, and A->A->B should read leaf once, got {leaf_reads}")
+            self.assertEqual(pair_scans, 1, f"A->B, B->A, and A->A->B should evaluate leaf state once, got {pair_scans}")
 
             # F6: '..' segments and symlinked base directory aliases must not poison memoization for relative suffix filters in either order.
             real_base = Path(tmp) / "real"
@@ -9422,3 +9439,102 @@ class AntigravityRepoPluginTests(unittest.TestCase):
                     )
                     hits_f6 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
                     self.assertEqual(hits_f6.get(real_demo_rule.resolve()), "over_cap", f"order={order}")
+
+                # F9: absolute exclude for /f9-work/plugins/demo must not exclude /f9-other/plugins/demo reached via /f9-work/link/../plugins/demo.
+                work_dir = Path(tmp) / "f9-work"
+                other_dir = Path(tmp) / "f9-other"
+                (work_dir / "plugins" / "demo" / "rules").mkdir(parents=True)
+                work_rule = work_dir / "plugins" / "demo" / "rules" / "AGENTS.md"
+                work_rule.write_text("k" * 25_000, encoding="utf-8")
+                (other_dir / "sub").mkdir(parents=True)
+                (other_dir / "plugins" / "demo" / "rules").mkdir(parents=True)
+                other_rule = other_dir / "plugins" / "demo" / "rules" / "AGENTS.md"
+                other_rule.write_text("m" * 25_000, encoding="utf-8")
+                os.symlink(other_dir / "sub", work_dir / "link", target_is_directory=True)
+                (ws / ".agents" / "plugins.json").write_text(
+                    json.dumps({
+                        "entries": [
+                            {"path": str(work_dir / "link" / ".." / "plugins"), "exclude": [str(work_dir / "plugins" / "demo")]},
+                            {"path": str(work_dir / "plugins"), "exclude": [str(work_dir / "plugins" / "demo")]},
+                        ]
+                    }),
+                    encoding="utf-8",
+                )
+                hits_f9 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+                self.assertEqual(hits_f9.get(other_rule.resolve()), "over_cap", "symlink+.. resolves to /other/plugins/demo, not /work/plugins/demo")
+                self.assertNotIn(work_rule.resolve(), hits_f9)
+
+            # F10: deeply nested JSON causing RecursionError must be isolated so SessionStart still emits plugin root and other E21 warnings.
+            deep_json = Path(tmp) / "deep.json"
+            deep_json.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [{"path": str(deep_json)}],
+                    "entries": [{"path": str(Path(tmp) / "plugins")}],
+                }),
+                encoding="utf-8",
+            )
+            hits_f10 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f10.get(real_rule.resolve()), "over_cap")
+            res_f10 = _run_py(
+                shim,
+                ["SessionStart"],
+                json.dumps({"workspacePaths": [str(ws)], "conversationId": "conv-f10", "hookEventName": "SessionStart"}),
+                cwd=str(plugin_dir),
+                env=env,
+            )
+            self.assertEqual(res_f10.returncode, 0, res_f10.stderr)
+            msg_f10 = "\n".join(s["systemMessage"]["systemMessage"] for s in json.loads(res_f10.stdout).get("injectSteps", []))
+            self.assertIn(f"PAWSTACK_PLUGIN_ROOT={plugin_dir.resolve().as_posix()}", msg_f10)
+            self.assertIn("E21 rule budget", msg_f10)
+            self.assertIn(str(real_rule), msg_f10)
+
+            # F11: branching DAG with distinct exclusions per edge hits shared work limit, caches parsed configs, and returns partial results.
+            dag_plugins = Path(tmp) / "dag-plugins"
+            dag_rule_dir = dag_plugins / "survives" / "rules"
+            dag_rule_dir.mkdir(parents=True)
+            dag_rule = dag_rule_dir / "AGENTS.md"
+            dag_rule.write_text("d" * 25_000, encoding="utf-8")
+            depth = 12
+            dag_leaf = Path(tmp) / f"dag_{depth}.json"
+            dag_leaf.write_text(json.dumps({"entries": [{"path": str(dag_plugins)}]}), encoding="utf-8")
+            for idx in range(depth - 1, -1, -1):
+                nxt = Path(tmp) / f"dag_{idx + 1}.json"
+                (Path(tmp) / f"dag_{idx}.json").write_text(
+                    json.dumps({
+                        "inherits": [
+                            {"path": str(nxt), "exclude": [f"skip-{idx}-a"]},
+                            {"path": str(nxt), "exclude": [f"skip-{idx}-b"]},
+                        ]
+                    }),
+                    encoding="utf-8",
+                )
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"inherits": [{"path": str(Path(tmp) / "dag_0.json")}]}),
+                encoding="utf-8",
+            )
+            dag_leaf_reads = 0
+            dag_leaf_scans = 0
+
+            def counting_dag_read(self_path, *args, **kwargs):
+                nonlocal dag_leaf_reads
+                if self_path.resolve() == dag_leaf.resolve():
+                    dag_leaf_reads += 1
+                return orig_read(self_path, *args, **kwargs)
+
+            def counting_dag_iterdir(self_path, *args, **kwargs):
+                nonlocal dag_leaf_scans
+                if self_path.resolve() == dag_plugins.resolve():
+                    dag_leaf_scans += 1
+                return orig_iterdir(self_path, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_dag_read),
+                mock.patch.object(Path, "iterdir", autospec=True, side_effect=counting_dag_iterdir),
+            ):
+                hits_f11 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f11.get(dag_rule.resolve()), "over_cap")
+            self.assertEqual(dag_leaf_reads, 1, f"dag leaf should be parsed once via cache, got {dag_leaf_reads}")
+            self.assertGreaterEqual(dag_leaf_scans, 1)
+            self.assertLessEqual(dag_leaf_scans, guard_session.PLUGINS_JSON_MAX_VISITS)
+

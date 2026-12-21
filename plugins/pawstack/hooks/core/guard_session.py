@@ -14,6 +14,7 @@ from .types import Verdict, allow, warn
 
 RULE_BUDGET_WARN_BYTES = 20_000
 RULE_BUDGET_CAP_BYTES = 24_000
+PLUGINS_JSON_MAX_VISITS = 256
 SESSION_START_LINE = "Don't settle for functional when exceptional is an option."
 
 
@@ -80,7 +81,6 @@ def _str_list(val: Any) -> tuple[str, ...]:
 
 def _matches_path_filter(plugin_dir: Path, patterns: tuple[str, ...] | list[str]) -> bool:
     plugin_parts = tuple(os.path.normcase(p) for p in plugin_dir.parts)
-    plugin_norm = os.path.normcase(os.path.normpath(str(plugin_dir)))
     plugin_real: str | None = None
     for raw in patterns:
         if "\x00" in raw:
@@ -98,9 +98,6 @@ def _matches_path_filter(plugin_dir: Path, patterns: tuple[str, ...] | list[str]
         except ValueError:
             continue
         if is_abs:
-            pat_norm = os.path.normcase(os.path.normpath(pat))
-            if plugin_norm == pat_norm:
-                return True
             try:
                 if plugin_real is None:
                     plugin_real = os.path.normcase(os.path.realpath(str(plugin_dir)))
@@ -149,18 +146,32 @@ def _lexical_key(path: Path | None) -> tuple[str, ...] | None:
     return tuple(os.path.normcase(part) for part in path.parts)
 
 
+_StateKey = tuple[
+    str,
+    tuple[str, ...] | None,
+    tuple[str, ...] | None,
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[str, ...], ...],
+]
+
+
 def _collect_plugins_json_rules(
     cfg_path: Path,
     base_dir: Path,
     fallback_dir: Path | None,
     home: Path,
     active_stack: frozenset[str] = frozenset(),
-    seen_states: set[
-        tuple[str, tuple[str, ...] | None, tuple[str, ...] | None, tuple[tuple[str, ...], ...], tuple[tuple[str, ...], ...]]
-    ] | None = None,
+    seen_states: set[_StateKey] | None = None,
+    parsed_cache: dict[str, dict[str, Any] | None] | None = None,
+    visit_budget: list[int] | None = None,
     inherit_includes: tuple[tuple[str, ...], ...] = (),
     inherit_excludes: tuple[tuple[str, ...], ...] = (),
 ) -> list[Path]:
+    if visit_budget is None:
+        visit_budget = [PLUGINS_JSON_MAX_VISITS]
+    if visit_budget[0] <= 0:
+        return []
+    visit_budget[0] -= 1
     try:
         cfg_key = os.path.normcase(os.path.realpath(str(cfg_path)))
         if cfg_key in active_stack or not cfg_path.is_file():
@@ -169,7 +180,7 @@ def _collect_plugins_json_rules(
         return []
     if seen_states is None:
         seen_states = set()
-    state_key = (
+    state_key: _StateKey = (
         cfg_key,
         _lexical_key(base_dir),
         _lexical_key(fallback_dir),
@@ -180,17 +191,26 @@ def _collect_plugins_json_rules(
         return []
     seen_states.add(state_key)
     next_stack = active_stack | {cfg_key}
-    try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, TypeError):
-        return []
-    if not isinstance(data, dict):
+    if parsed_cache is None:
+        parsed_cache = {}
+    if cfg_key in parsed_cache:
+        data = parsed_cache[cfg_key]
+    else:
+        try:
+            raw_data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            data = raw_data if isinstance(raw_data, dict) else None
+        except (OSError, ValueError, TypeError, RecursionError):
+            data = None
+        parsed_cache[cfg_key] = data
+    if data is None:
         return []
 
     found: list[Path] = []
     inherits = data.get("inherits")
     if isinstance(inherits, list):
         for item in inherits:
+            if visit_budget[0] <= 0:
+                break
             if not isinstance(item, dict):
                 continue
             target = _resolve_plugins_json_path(item.get("path"), base_dir, fallback_dir, home)
@@ -208,6 +228,8 @@ def _collect_plugins_json_rules(
                     home,
                     active_stack=next_stack,
                     seen_states=seen_states,
+                    parsed_cache=parsed_cache,
+                    visit_budget=visit_budget,
                     inherit_includes=next_inc,
                     inherit_excludes=next_exc,
                 )
@@ -298,14 +320,36 @@ def scan_rule_budgets(
             except OSError:
                 pass
 
-    seen_states: set[tuple[str, str, str, tuple[tuple[str, ...], ...], tuple[tuple[str, ...], ...]]] = set()
+    seen_states: set[_StateKey] = set()
+    parsed_cache: dict[str, dict[str, Any] | None] = {}
+    visit_budget = [PLUGINS_JSON_MAX_VISITS]
     for ws_dir in ws_chain:
         cfg = ws_dir / ".agents" / "plugins.json"
         if cfg.is_file():
-            candidates.extend(_collect_plugins_json_rules(cfg, ws_dir, repo_root or root, home, seen_states=seen_states))
+            candidates.extend(
+                _collect_plugins_json_rules(
+                    cfg,
+                    ws_dir,
+                    repo_root or root,
+                    home,
+                    seen_states=seen_states,
+                    parsed_cache=parsed_cache,
+                    visit_budget=visit_budget,
+                )
+            )
     global_cfg = home / ".gemini" / "config" / "plugins.json"
     if global_cfg.is_file():
-        candidates.extend(_collect_plugins_json_rules(global_cfg, global_cfg.parent, None, home, seen_states=seen_states))
+        candidates.extend(
+            _collect_plugins_json_rules(
+                global_cfg,
+                global_cfg.parent,
+                None,
+                home,
+                seen_states=seen_states,
+                parsed_cache=parsed_cache,
+                visit_budget=visit_budget,
+            )
+        )
 
     seen: set[str] = set()
     findings: list[dict[str, Any]] = []
