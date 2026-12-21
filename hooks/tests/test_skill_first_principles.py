@@ -58,8 +58,10 @@ class TestFirstPrinciplesSkill(unittest.TestCase):
     def test_asks_through_the_ask_ladder_on_every_host(self) -> None:
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("{{TOOL:ask}}", text)
-        for label in ("`observed`", "`inferred`", "`unverified`"):
+        for label in ("`observed`", "`tool-reported`", "`inferred`", "`unverified`"):
             self.assertIn(label, text)
+        self.assertIn("no read or measurement has confirmed the effect", text)
+        self.assertIn("test the best option's key assumption", text.split("---", 2)[1])
         paw_build = _paw_build()
         for host in paw_build.HARNESS_IDS:
             manifest, _ = paw_build.load_adapter(ROOT, host)
