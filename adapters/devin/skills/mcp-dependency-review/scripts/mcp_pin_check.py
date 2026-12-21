@@ -38,9 +38,20 @@ SHELLS = {"sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"}
 NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "--workspace", "--node-options",
                    "--loglevel", "--tag", "--location", "--script-shell", "--shell", "--before", "--cpu", "--os", "--libc",
                    "--logs-dir", "--logs-max", "--fetch-retries", "--fetch-timeout", "--cafile", "--proxy",
-                   "--https-proxy", "--noproxy"}
+                   "--https-proxy", "--noproxy", "--user-agent", "--auth-type", "--cert", "--key", "--maxsockets",
+                   "--min-release-age", "--otp", "--scope", "--which", "--cwd", "--dir", "--filter", "--config",
+                   "--config-file"}
+NPM_BOOL_FLAGS = {"-y", "--yes", "--no", "-q", "--quiet", "-s", "--silent", "-d", "--dd", "--ddd", "-v", "--verbose",
+                  "--offline", "--prefer-offline", "--prefer-online", "--ignore-scripts", "--no-install", "--install",
+                  "--workspaces", "--include-workspace-root", "--no-workspaces", "--no-package-lock", "--package-lock",
+                  "--omit-dev", "--production", "--no-audit", "--no-fund", "--fund", "--audit", "--color", "--no-color",
+                  "--unicode", "--no-unicode", "--timing", "--json", "--parseable", "-p", "--no-save", "--dry-run",
+                  "--force", "-f", "--global", "-g", "--bun", "--smol", "--hot", "--watch", "--no-clear-screen",
+                  "--allow-scripts", "--prefer-frozen-lockfile", "--frozen-lockfile", "--no-lockfile",
+                  "--pure-lockfile", "-h", "--help", "-V", "--version", "--all", "--if-present"}
 NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
+CMD_VAR_RE = re.compile(r"%(?:[^%\s]+%|~?[0-9*])|![^!\s]+!")
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
                   "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file",
                   "--upgrade-package", "-P", "--config-file", "--exclude-newer", "--exclude-newer-package", "--color",
@@ -65,7 +76,7 @@ _NUM = r"(?:0|[1-9][0-9]*)"
 _PRE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _BLD = r"[0-9A-Za-z-]+"
 SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BLD}(?:\.{_BLD})*)?$", re.ASCII)
-PEP440 = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z.]+)?$", re.ASCII)
+PEP440 = re.compile(r"^(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z.]+)?$", re.ASCII)
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
 
@@ -176,11 +187,12 @@ def classify_image(image: str) -> dict:
 
 def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bool = False,
              pkg_flags: set[str] = NPM_PKG_FLAGS) -> list[dict]:
-    packages, positional, extra, has_call, i = [], [], [], False, 0
+    packages, positional, extra, has_call, ambiguous, i = [], [], [], False, False, 0
     while i < len(args):
         a = args[i]
         if a == "--":
-            positional.extend(args[i + 1:])
+            if not ambiguous:
+                positional.extend(args[i + 1:])
             break
         key = a.split("=", 1)[0]
         if key in NPM_CALL_FLAGS:
@@ -197,14 +209,22 @@ def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bo
                 i += 1
         elif key in NPM_VALUE_FLAGS:
             i += 0 if "=" in a else 1
+        elif key in NPM_BOOL_FLAGS or ("=" in a and a.startswith("-")) or (
+                a.startswith("-") and not a.startswith("--") and len(a) > 1 and set(a[1:]) <= set("yqsdfvghV")):
+            pass
+        elif a.startswith("-") and len(a) > 1:
+            extra.append(finding("REVIEW", f"{label} {key}",
+                                 "unknown option: review whether its operand hides the package"))
+            ambiguous = True
         elif not a.startswith("-"):
-            positional.append(a)
-            if exec_first or (not scan_all and not packages):
-                break
+            if not ambiguous:
+                positional.append(a)
+                if exec_first or (not scan_all and not packages):
+                    break
         i += 1
     if packages:
         return [*[classify_npm(p) for p in packages], *extra]
-    if positional and not has_call:
+    if positional and not has_call and not ambiguous:
         return [classify_npm(positional[0]), *extra]
     if extra:
         return extra
@@ -336,7 +356,9 @@ def classify_command(argv: list[str]) -> list[dict]:
     tool, args = tool_name(argv[0]), [str(a) for a in argv[1:]]
     if tool == "cmd" and args[:1] and args[0].lower() in ("/c", "/k") and len(args) > 1:
         rest = args[1:]
-        if not any(ch in tok for tok in rest for ch in "&|;<>\r\n") and not any(ch.isspace() for ch in rest[0]):
+        if (not any(ch in tok for tok in rest for ch in "&|;<>\r\n")
+                and not any(CMD_VAR_RE.search(tok) for tok in rest)
+                and not any(ch.isspace() for ch in rest[0])):
             return classify_command(rest)
     if tool in SHELLS:
         flag = next((a for a in args if a.lower() in ("-c", "-command", "/c", "/k", "-lc")), "")
@@ -494,12 +516,14 @@ def load(path: Path) -> dict:
         except tomllib.TOMLDecodeError as exc:
             raise UsageError(f"{path}: invalid TOML ({exc})") from exc
     try:
-        return json.loads(text)
-    except json.JSONDecodeError:
         try:
+            return json.loads(text)
+        except json.JSONDecodeError:
             return json.loads(strip_jsonc(text))
-        except json.JSONDecodeError as exc:
-            raise UsageError(f"{path}: invalid JSON ({exc.msg} at line {exc.lineno})") from exc
+    except json.JSONDecodeError as exc:
+        raise UsageError(f"{path}: invalid JSON ({exc.msg} at line {exc.lineno})") from exc
+    except (RecursionError, ValueError) as exc:
+        raise UsageError(f"{path}: invalid JSON ({exc})") from exc
 
 
 def servers_of(data) -> tuple[list[tuple[str, str, object]], list[str]]:
@@ -529,8 +553,9 @@ def servers_of(data) -> tuple[list[tuple[str, str, object]], list[str]]:
     return entries, problems
 
 
-def discover(root: Path) -> list[Path]:
+def discover(root: Path) -> tuple[list[Path], list[Path]]:
     hits: list[Path] = []
+    skipped_symlinks: list[Path] = []
     stack: list[Path] = [root]
     while stack:
         d = stack.pop()
@@ -544,15 +569,22 @@ def discover(root: Path) -> list[Path]:
             in_codex = d.name == ".codex"
         subdirs: list[Path] = []
         for p in entries:
+            is_config_name = p.name in CONFIG_NAMES or (p.name == "config.toml" and in_codex)
             if p.is_symlink():
+                if is_config_name:
+                    skipped_symlinks.append(p)
                 continue
             if p.is_dir():
                 if p.name not in SKIP_DIRS:
                     subdirs.append(p)
-            elif p.is_file() and (p.name in CONFIG_NAMES or (p.name == "config.toml" and in_codex)):
+            elif p.is_file() and is_config_name:
                 hits.append(p)
         stack.extend(reversed(subdirs))
-    return hits
+    return hits, skipped_symlinks
+
+
+def md_cell(value: str) -> str:
+    return str(value).replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", "\\|")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -563,16 +595,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-empty", action="store_true", help="exit 0 when no config is found")
     a = ap.parse_args(argv)
     try:
-        files = []
+        files: list[Path] = []
+        skipped_symlinks: list[Path] = []
         for raw in a.paths or ["."]:
             p = Path(raw)
             if p.is_dir():
-                files.extend(discover(p))
+                found, syms = discover(p)
+                files.extend(found)
+                skipped_symlinks.extend(syms)
             elif p.is_file():
                 files.append(p)
             else:
                 raise UsageError(f"{raw}: no such file or directory")
         rows = []
+        for s in skipped_symlinks:
+            rows.append({"config": s.as_posix(), "server": "(config)",
+                         **finding("REVIEW", "symlinked config",
+                                   "symlinked config skipped during discovery: pass it explicitly or inspect its target")})
         for f in files:
             entries, problems = servers_of(load(f))
             for problem in problems:
@@ -586,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     except UsageError as exc:
         print(f"mcp_pin_check: {exc}", file=sys.stderr)
         return 2
-    if not files and not a.allow_empty:
+    if not files and not skipped_symlinks and not a.allow_empty:
         print("mcp_pin_check: no MCP config found; nothing checked (pass --allow-empty to accept)", file=sys.stderr)
         return 2
     if not rows and not a.allow_empty:
@@ -600,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
         return code
     print("| Config | Server | Reference | Result | Why |\n|---|---|---|---|---|")
     for r in rows:
-        print(f"| {r['config']} | {r['server']} | `{r['reference']}` | {r['result']} | {r['why']} |")
+        print(f"| {md_cell(r['config'])} | {md_cell(r['server'])} | `{md_cell(r['reference'])}` | {r['result']} | {md_cell(r['why'])} |")
     print(f"\n{len(files)} config(s), {len(rows)} reference(s): " + ", ".join(f"{v} {k}" for k, v in counts.items()))
     print("No server was run. SAFE covers the direct selector only; this is not a full MCP security review.")
     return code

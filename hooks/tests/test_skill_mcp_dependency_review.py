@@ -373,6 +373,82 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertEqual(u_rows[("py_sub", "${input:package}@1.2.3")], "REVIEW")
         self.assertEqual(self.check(sub_path, "--strict").returncode, 1)
 
+    def test_npm_user_agent_unknown_option_and_cmd_var_expansion(self) -> None:
+        self.write("ua/.mcp.json", self.servers(
+            ua_sep=["npx", "--user-agent", "custom/1.0.0", "server@latest"],
+            ua_eq=["npx", "--user-agent=custom/1.0.0", "server@latest"]))
+        code, rows = self.rows(str(self.tmp / "ua" / ".mcp.json"))
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[("ua_sep", "server@latest")], "HIGH")
+        self.assertEqual(rows[("ua_eq", "server@latest")], "HIGH")
+        self.assertNotIn(("ua_sep", "custom/1.0.0"), rows)
+
+        self.write("amb/.mcp.json", self.servers(
+            unk=["npx", "--future-npm-opt", "fake@1.0.0", "server@latest"],
+            pct=["cmd", "/c", "npx.cmd", "-y", "%PKG%@1.2.3"],
+            bang=["cmd", "/c", "npx.cmd", "-y", "!PKG!@1.2.3"]))
+        amb_path = str(self.tmp / "amb" / ".mcp.json")
+        a_code, a_rows = self.rows(amb_path)
+        self.assertEqual(a_code, 0)
+        self.assertEqual(a_rows[("unk", "npx --future-npm-opt")], "REVIEW")
+        self.assertNotIn(("unk", "fake@1.0.0"), a_rows)
+        self.assertEqual(a_rows[("pct", "cmd /c")], "REVIEW")
+        self.assertEqual(a_rows[("bang", "cmd /c")], "REVIEW")
+        self.assertEqual(self.check(amb_path, "--strict").returncode, 1)
+
+    def test_epoch_pin_markdown_union_escape_symlink_discovery_and_decoder_limits(self) -> None:
+        self.write("epoch/.mcp.json", self.servers(
+            ep=["uvx", "--from", "pkg==1!2.3.4", "pkg"]))
+        e_code, e_rows = self.rows(str(self.tmp / "epoch" / ".mcp.json"))
+        self.assertEqual(e_code, 0)
+        self.assertEqual(e_rows[("ep", "pkg==1!2.3.4")], "SAFE")
+
+        self.write("union/.mcp.json", self.servers(
+            rng=["npx", "tool@^1.0.0 || ^2.0.0"]))
+        u_path = str(self.tmp / "union" / ".mcp.json")
+        md = self.check(u_path)
+        self.assertEqual(md.returncode, 1)
+        data_lines = [ln for ln in md.stdout.splitlines() if ln.startswith("| ") and "tool@" in ln]
+        self.assertEqual(len(data_lines), 1, md.stdout)
+        self.assertIn(r"tool@^1.0.0 \|\| ^2.0.0", data_lines[0])
+        self.assertEqual(data_lines[0].replace(r"\|", "").count("|"), 6, data_lines[0])
+        js = json.loads(self.check(u_path, "--json").stdout)
+        self.assertEqual(js["findings"][0]["reference"], "tool@^1.0.0 || ^2.0.0")
+
+        import importlib.util
+        import os
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("mcp_pin_check_under_test", self.SKILL / "scripts" / "mcp_pin_check.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sample = self.write("deep/.mcp.json", '{"mcpServers": {}}')
+        with mock.patch.object(mod.json, "loads", side_effect=RecursionError("maximum recursion depth exceeded")):
+            with self.assertRaises(mod.UsageError):
+                mod.load(sample)
+        huge_int = self.write("huge/.mcp.json", '{"mcpServers": {"a": ' + "9" * 5000 + '}}')
+        env = dict(os.environ)
+        env["PYTHONINTMAXSTRDIGITS"] = "4300"
+        r_huge = subprocess.run(
+            [sys.executable, "-B", str(self.SKILL / "scripts" / "mcp_pin_check.py"), str(huge_int)],
+            cwd=str(self.tmp), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        if hasattr(sys, "set_int_max_str_digits"):
+            self.assertEqual(r_huge.returncode, 2, r_huge.stdout + r_huge.stderr)
+            self.assertNotIn("Traceback", r_huge.stderr)
+
+        target = self.write("real_cfg.json", self.servers(ok=["npx", "pinned@1.0.0"]))
+        sym_dir = self.tmp / "symscan"
+        sym_dir.mkdir()
+        link = sym_dir / ".mcp.json"
+        try:
+            link.symlink_to(target)
+        except OSError:
+            return
+        s_code, s_rows = self.rows(str(sym_dir))
+        self.assertEqual(s_code, 0)
+        self.assertTrue(any(res == "REVIEW" for res in s_rows.values()), s_rows)
+        self.assertEqual(self.check(str(sym_dir), "--strict").returncode, 1)
+
     def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
         self.write("ok/.mcp.json", self.servers(
             exec=["npm", "exec", "exe", "--package", "pinned@1.0.0"],
