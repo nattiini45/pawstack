@@ -9347,4 +9347,58 @@ class AntigravityRepoPluginTests(unittest.TestCase):
             # One read for include_only=["alpha"] (shared across 4 paths through mid_a/mid_b) + one read for include_only=["beta"].
             self.assertEqual(leaf_reads, 2, f"expected 2 memoized reads (alpha + beta), got {leaf_reads}")
 
+            # F7: reordered patterns within a group and reordered/duplicate groups share one memoized leaf read.
+            mid_order_1 = Path(tmp) / "mid_order_1.json"
+            mid_order_2 = Path(tmp) / "mid_order_2.json"
+            mid_order_1.write_text(
+                json.dumps({"inherits": [{"path": str(leaf), "include_only": ["alpha", "beta"], "exclude": ["gamma", "delta"]}]}),
+                encoding="utf-8",
+            )
+            mid_order_2.write_text(
+                json.dumps({"inherits": [{"path": str(leaf), "include_only": ["beta", "alpha", "alpha"], "exclude": ["delta", "gamma"]}]}),
+                encoding="utf-8",
+            )
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({
+                    "inherits": [
+                        {"path": str(mid_order_1), "include_only": ["beta", "alpha"]},
+                        {"path": str(mid_order_2), "include_only": ["alpha", "beta"]},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            leaf_reads = 0
+            with mock.patch.object(Path, "read_text", autospec=True, side_effect=counting_read):
+                hits_f7 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+            self.assertEqual(hits_f7.get((pair_plugins / "alpha" / "rules" / "AGENTS.md").resolve()), "over_cap")
+            self.assertEqual(hits_f7.get((pair_plugins / "beta" / "rules" / "AGENTS.md").resolve()), "over_cap")
+            self.assertEqual(leaf_reads, 1, f"reordered equivalent filter groups should read leaf once, got {leaf_reads}")
+
+            # F6: symlinked base directory alias must not poison memoization for a relative suffix filter in either order.
+            real_base = Path(tmp) / "real"
+            real_demo_rules = real_base / "plugins" / "demo" / "rules"
+            real_demo_rules.mkdir(parents=True)
+            real_demo_rule = real_demo_rules / "AGENTS.md"
+            real_demo_rule.write_text("w" * 25_000, encoding="utf-8")
+            (real_base / "shared.json").write_text(json.dumps({"entries": [{"path": "plugins"}]}), encoding="utf-8")
+            alias_base = Path(tmp) / "alias"
+            symlink_ok = False
+            try:
+                os.symlink(real_base, alias_base, target_is_directory=True)
+                symlink_ok = alias_base.is_dir()
+            except OSError:
+                symlink_ok = False
+            if symlink_ok:
+                for order in (
+                    [str(alias_base / "shared.json"), str(real_base / "shared.json")],
+                    [str(real_base / "shared.json"), str(alias_base / "shared.json")],
+                ):
+                    (ws / ".agents" / "plugins.json").write_text(
+                        json.dumps({"inherits": [{"path": p, "include_only": ["real/plugins/demo"]} for p in order]}),
+                        encoding="utf-8",
+                    )
+                    hits_f6 = {Path(h["path"]).resolve(): h["status"] for h in guard_session.scan_rule_budgets(str(ws), home_dir=home)}
+                    self.assertEqual(hits_f6.get(real_demo_rule.resolve()), "over_cap", f"order={order}")
+
+
 

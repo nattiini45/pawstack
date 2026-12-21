@@ -75,7 +75,7 @@ def _resolve_plugins_json_path(
 def _str_list(val: Any) -> tuple[str, ...]:
     if not isinstance(val, list):
         return ()
-    return tuple(item for item in val if isinstance(item, str) and item and "\x00" not in item)
+    return tuple(sorted({item.strip() for item in val if isinstance(item, str) and item.strip() and "\x00" not in item}))
 
 
 def _matches_path_filter(plugin_dir: Path, patterns: tuple[str, ...] | list[str]) -> bool:
@@ -143,11 +143,11 @@ def _matches_inherit_include(plugin_dir: Path, patterns: tuple[str, ...] | list[
     return _matches_path_filter(plugin_dir, patterns)
 
 
-def _canonical_key(path: Path | None) -> str:
+def _lexical_key(path: Path | None) -> str:
     if path is None:
         return ""
     try:
-        return os.path.normcase(os.path.realpath(str(path)))
+        return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
     except (OSError, ValueError):
         return ""
 
@@ -172,8 +172,8 @@ def _collect_plugins_json_rules(
         seen_states = set()
     state_key = (
         cfg_key,
-        _canonical_key(base_dir),
-        _canonical_key(fallback_dir),
+        _lexical_key(base_dir),
+        _lexical_key(fallback_dir),
         inherit_includes,
         inherit_excludes,
     )
@@ -199,8 +199,8 @@ def _collect_plugins_json_rules(
                 continue
             inc = _str_list(item.get("include_only"))
             exc = _str_list(item.get("exclude"))
-            next_inc = inherit_includes + ((inc,) if inc else ())
-            next_exc = inherit_excludes + ((exc,) if exc else ())
+            next_inc = tuple(sorted(set(inherit_includes) | ({inc} if inc else set())))
+            next_exc = tuple(sorted(set(inherit_excludes) | ({exc} if exc else set())))
             found.extend(
                 _collect_plugins_json_rules(
                     target,
