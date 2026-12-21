@@ -56,3 +56,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Ideas credited, nothing copied
+
+The "Bounds fit for a generated replacement" section of `references/asset-checks.md` and the bounds-fit sentence in `SKILL.md` are pawstack's own wording. Their numbers and method come from github.com/scenario-labs/blender-plugin at commit 18875b6b91d595aac491f9f1cc2556b7c8501e9e (`docs/MESH_APPLICATION.md`, "Bounds fit for remeshes and copied parts"), which is GPL-3.0-or-later: numbers and method only, no text or code is copied, so its licence text is not carried here. The "Measure the reference first" section takes the method (measure before modelling; without calibration an image gives proportions only) from github.com/sixtysevenlf/dsh-blender-plugin at commit c8d2475ddd301deaa9a3ec14a40f4b26d1f0069a (`skills/blender-modeling/SKILL.md` section 0.6.1), a repository with per-component licences (BSD-3-Clause, GPL-3.0-or-later, MIT): idea only, nothing copied. The THIRD_PARTY.md file in the pawstack repository says why.
+
