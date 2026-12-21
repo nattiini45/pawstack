@@ -35,7 +35,7 @@ Every request carries the always-on block, the skill list and the tool definitio
 
 | # | Item | Question |
 |---|---|---|
-| 1 | Inventory | Which parts does one real request carry besides the user's text (always-on block, skill list, tool definitions, per-turn blocks)? `check_budgets.py` gives static bundle bytes only; measure runtime parts from a host request trace or a serialized payload, and write `unknown` without one. |
+| 1 | Inventory | Which parts does one real request carry besides the user's text (always-on block, skill list, tool definitions, per-turn blocks)? `check_budgets.py` reports only always-on bytes, frontmatter totals and the heaviest skill-body bytes, not the size of every shipped file; measure runtime parts from a host request trace or a serialized payload, and write `unknown` without one. |
 | 2 | Necessity | For each part, what goes wrong without it? A part with no answer is a cut candidate. |
 | 3 | Volatile early | Does anything that changes per turn (time, counters, paths) sit inside the always-on block or tool definitions? |
 | 4 | Frequency | Does an injected block need every turn, or only at start, on change or at key points? |
@@ -49,7 +49,7 @@ A changed adapter leaves things behind: hook entries pointing at moved shims, fi
 
 | # | Item | Question |
 |---|---|---|
-| 1 | Ledger | Install the previous and the changed version with the affected packs into the same explicit `--target-dir <scratch>`. Does the ledger list exactly the managed paths the new bundle expects, and is every dropped, unmodified file gone from disk? Use `--status` only for ledger health. |
+| 1 | Ledger | Install the previous and the changed version with the affected packs into the same explicit `--target-dir <scratch>`. Does the ledger list exactly the managed paths the new bundle expects, and is every dropped, unmodified file gone from disk? For an intentional skill retirement or rename within the same packs, first verify the expected refusal (it lists the removals), then retry the changed version on the scratch target with `--allow-removed-skills` before comparing paths. Use `--status` only for ledger health. |
 | 2 | Hook entries | Does reinstall replace the old hook wiring in the host's settings file instead of adding a second copy, and keep the user's own hooks? |
 | 3 | Uninstall | Does `install.py --uninstall` on a scratch target remove every pawstack file and hook entry, and nothing else? |
 | 4 | Background tasks | Who stops tasks pawstack hooks or helpers start when the agent stops, a headless run exits or the host restarts? Are orphans marked, not shown running forever? |
