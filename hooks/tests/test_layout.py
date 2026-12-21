@@ -389,6 +389,59 @@ class TestPacksFromFrontmatter(_TempRepo):
                 finally:
                     shutil.copytree(saved, root / "skills" / "cleanup")
 
+    def test_a_legacy_toolkit_install_reinstalls_unchanged_without_the_override(self) -> None:
+        root = self.copy_repo()
+        kit = self.write_toolkit("kit", ["kit-alpha"])
+        sources = self.tmp / "sources.json"
+        _write(sources, json.dumps({"schema_version": 1, "sources": {"kit": {"path": str(kit)}}}))
+        target = self.tmp / "install"
+        cmd = ["--root", str(root), "--host", "codex", "--pack", "core,kit:main", "--target-dir", str(target), "--sources", str(sources)]
+        first = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        ledger_path = target / ".pawstack-manifest.json"
+        legacy = json.loads(ledger_path.read_text(encoding="utf-8"))
+        legacy.pop("skills", None)
+        legacy.pop("skill_owners", None)
+        ledger_path.write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8", newline="\n")
+        again = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(ledger["skill_owners"]["kit-alpha"], "toolkit:kit")
+        self.assertEqual(ledger["skill_owners"]["cleanup"], "builtin")
+        _write(kit / "skills" / "kit-alpha" / "SKILL.md", (kit / "skills" / "kit-alpha" / "SKILL.md").read_text(encoding="utf-8") + "\n2. Updated.\n")
+        legacy = json.loads(ledger_path.read_text(encoding="utf-8"))
+        legacy.pop("skills", None)
+        legacy.pop("skill_owners", None)
+        ledger_path.write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8", newline="\n")
+        edited = _run(root / "scripts" / "install.py", *cmd)
+        self.assertNotEqual(edited.returncode, 0)
+        self.assertIn("kit-alpha", edited.stderr)
+
+    def test_os_metadata_files_in_the_skills_folder_are_ignored_but_nothing_else_is(self) -> None:
+        root = self.copy_repo()
+        names = ("Thumbs.db", "desktop.ini", ".DS_Store")
+        for name in names:
+            with self.subTest(name):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                root = self.copy_repo()
+                _write(root / "skills" / name, "metadata\n")
+                self.assertEqual(len(paw_build.load_packs(root)["packs"]["core"]["skills"]), 12)
+                if os.name != "nt" and hasattr(os, "symlink"):
+                    (root / "skills" / name).unlink()
+                    _symlink(self, root / "packs.json", root / "skills" / name)
+                    with self.assertRaisesRegex(ValueError, "not a skill folder"):
+                        paw_build.load_packs(root)
+        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+        root = self.copy_repo()
+        for child in list((root / "skills").iterdir()):
+            shutil.rmtree(child)
+        _write(root / "skills" / ".DS_Store", "metadata\n")
+        with self.assertRaisesRegex(ValueError, "no skill folders"):
+            paw_build.load_packs(root)
+        _write(root / "skills" / "stray.md", "# not a skill\n")
+        with self.assertRaisesRegex(ValueError, "skills/stray.md: not a skill folder"):
+            paw_build.load_packs(root)
+
     def test_counts_follow_a_new_skill(self) -> None:
         root = self.copy_repo()
         before = paw_build.load_packs(root)

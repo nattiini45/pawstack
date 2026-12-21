@@ -227,6 +227,7 @@ def resolve_tokens(text: str, tokens: dict[str, str], source_label: str) -> str:
 
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+OS_METADATA_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 RULE_ROW_RE = re.compile(r"^\| `E\d+` \|")
 CELL_DELIMITER_RE = re.compile(r"(?<!\\)(?:\\\\)*\|")
 
@@ -317,7 +318,8 @@ def load_packs(root: Path) -> dict[str, Any]:
     skills_dir = root / "skills"
     if skills_dir.is_symlink() or not skills_dir.is_dir():
         raise ValueError("skills: missing or not a directory; the skill catalog is incomplete")
-    folders = sorted(skills_dir.iterdir(), key=lambda p: p.name)
+    folders = [p for p in sorted(skills_dir.iterdir(), key=lambda p: p.name)
+               if not (p.name in OS_METADATA_FILES and not p.is_symlink() and p.is_file())]
     if not folders:
         raise ValueError("skills: no skill folders; the skill catalog is incomplete")
     missing = missing_tracked_skills(root)

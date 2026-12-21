@@ -394,12 +394,33 @@ def run_install(
                 protected.append(skill)
             elif owner.startswith("toolkit:") and prior_sources.get(owner.split(":", 1)[1]) == new_sources.get(owner.split(":", 1)[1]):
                 protected.append(skill)
+        skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
+        bundle_hashes = {rel: sha256_bytes(data) for rel, data in bundle.items()}
+
+        def unchanged_toolkit(skill: str) -> bool:
+            new_owner = new_owners.get(skill, "")
+            if not new_owner.startswith("toolkit:"):
+                return False
+            source = new_owner.split(":", 1)[1]
+            if source not in prior_sources or prior_sources.get(source) != new_sources.get(source):
+                return False
+            prefix = f"{skills_subdir}/{skill}/"
+            prior = {rel: sha for rel, sha in prior_files.items() if rel.startswith(prefix)}
+            return prior == {rel: sha for rel, sha in bundle_hashes.items() if rel.startswith(prefix)}
+
         replaced = []
         for skill in sorted(prior_skills & new_skills):
             owner = (prior_owners or {}).get(skill)
-            if new_owners.get(skill) != "builtin" and owner in ("builtin", None):
-                was = "built-in" if owner == "builtin" else "unknown (earlier ledger)"
-                replaced.append(f"{skill} ({was} -> {new_owners[skill]})")
+            new_owner = new_owners.get(skill, "")
+            if new_owner == owner or new_owner == "builtin":
+                continue
+            if owner == "builtin":
+                replaced.append(f"{skill} (built-in -> {new_owner})")
+            elif owner is None:
+                if not unchanged_toolkit(skill):
+                    replaced.append(f"{skill} (unknown (earlier ledger) -> {new_owner})")
+            else:
+                replaced.append(f"{skill} ({owner} -> {new_owner})")
         if protected or replaced:
             what = []
             if protected:
