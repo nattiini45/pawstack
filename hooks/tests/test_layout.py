@@ -158,6 +158,35 @@ class TestPacksFromFrontmatter(_TempRepo):
         after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
         self.assertEqual(after, before)
 
+    def test_a_reinstall_refuses_to_drop_one_missing_skill_unless_confirmed(self) -> None:
+        root = self.copy_repo()
+        target = self.tmp / "install"
+        cmd = ["--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target)]
+        first = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        self.assertTrue(any("cleanup" in k and k.endswith("/SKILL.md") for k in before), sorted(before))
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("cleanup", ledger["skills"])
+        shutil.rmtree(root / "skills" / "cleanup")
+        for legacy in (False, True):
+            with self.subTest("ledger without a skills list" if legacy else "current ledger"):
+                if legacy:
+                    old = {k: v for k, v in ledger.items() if k != "skills"}
+                    (target / ".pawstack-manifest.json").write_text(json.dumps(old, indent=2) + "\n", encoding="utf-8", newline="\n")
+                was = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+                refused = _run(root / "scripts" / "install.py", *cmd)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("cleanup", refused.stderr)
+                self.assertIn("--allow-removed-skills", refused.stderr)
+                after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+                self.assertEqual(after, was)
+        confirmed = _run(root / "scripts" / "install.py", *cmd, "--allow-removed-skills")
+        self.assertEqual(confirmed.returncode, 0, confirmed.stdout + confirmed.stderr)
+        after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        self.assertFalse(any("cleanup" in k for k in after))
+        self.assertEqual({k for k in before if "cleanup" not in k and k != ".pawstack-manifest.json"}, set(after) - {".pawstack-manifest.json"})
+
     def test_counts_follow_a_new_skill(self) -> None:
         root = self.copy_repo()
         before = paw_build.load_packs(root)

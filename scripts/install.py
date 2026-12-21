@@ -329,6 +329,15 @@ def _remove_empty_parents(path: Path, stop: Path) -> None:
         path = path.parent
 
 
+def _bundle_skills(files: dict[str, bytes]) -> set[str]:
+    """Skill names shipped by a bundle: the folder of each SKILL.md it installs."""
+    return {Path(rel).parent.name for rel in files if Path(rel).name == "SKILL.md"}
+
+
+def _pack_set(pack_arg: str) -> frozenset[str]:
+    return frozenset(part.strip() for part in pack_arg.split(",") if part.strip())
+
+
 def run_install(
     root: Path,
     host: str,
@@ -337,6 +346,7 @@ def run_install(
     repo_dir: Path | None,
     dry_run: bool,
     toolkits: list[Any] | None = None,
+    allow_removed_skills: bool = False,
 ) -> int:
     target_dir = target_dir.resolve()
     manifest, _ = paw_build.load_adapter(root, host)
@@ -350,6 +360,17 @@ def run_install(
     actions: list[str] = []
     prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
     new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
+    new_skills = _bundle_skills(bundle)
+    prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}))
+    if (prior_ledger and not allow_removed_skills and _pack_set(str(prior_ledger.get("packs", ""))) == _pack_set(pack_arg)
+            and prior_sources == new_sources):
+        removed = sorted(prior_skills - new_skills)
+        if removed:
+            raise RuntimeError(
+                f"Refusing to remove installed skill(s) {', '.join(removed)} while installing the same packs from an "
+                "incomplete checkout; restore the skill folders, or re-run with --allow-removed-skills if the removal "
+                "is intended"
+            )
     for name in sorted(set(prior_sources) | set(new_sources)):
         old, new = prior_sources.get(name), new_sources.get(name)
         if old != new:
@@ -466,6 +487,7 @@ def run_install(
         "live_hook_config": live_hook_cfg_rel,
         "git_hooks": git_hooks_written,
         "files": new_ledger_files,
+        "skills": sorted(new_skills),
     }
     if new_sources:
         ledger_obj["sources"] = new_sources
@@ -593,6 +615,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-dir", default=None, help="Optional git repo path for per-repo git hook chaining")
     parser.add_argument("--root", default=None, help="Source repository root (default: parent of scripts/)")
     parser.add_argument("--dry-run", action="store_true", help="Print planned changes without writing")
+    parser.add_argument(
+        "--allow-removed-skills",
+        action="store_true",
+        help="Allow a reinstall of the same packs to drop skills an earlier install had; without it a missing skill folder stops the install",
+    )
     parser.add_argument("--uninstall", action="store_true", help="Remove ledger-owned pawstack files & marked blocks")
     parser.add_argument("--status", action="store_true", help="Inspect installation ledger health")
     parser.add_argument("--sources", default=None, help="Private external pack sources file (see scripts/sources.py)")
@@ -644,7 +671,8 @@ def main(argv: list[str] | None = None) -> int:
             rc = max(
                 rc,
                 run_install(
-                    root, args.host, args.pack, target, rdir if i == 0 else None, dry_run=args.dry_run, toolkits=toolkits
+                    root, args.host, args.pack, target, rdir if i == 0 else None, dry_run=args.dry_run, toolkits=toolkits,
+                    allow_removed_skills=args.allow_removed_skills,
                 ),
             )
         return rc
