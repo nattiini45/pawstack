@@ -209,15 +209,32 @@ class TestGameLookdevPremium(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("still image", r.stdout)
         extended = self.tmp / "extended.mp4"
-        extended.write_bytes(b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x18isom\x00\x00\x02\x00isommp41"
+        extended.write_bytes(b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x20isom\x00\x00\x02\x00isommp41"
                              + b"\x00\x00\x00\x10freeavifmif1" + b"\0" * 2048)
         r = _run_py(self.LOOK, ["evidence", str(extended)])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        extended_still = self.tmp / "extended_still.mp4"
+        extended_still.write_bytes(b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x20isom\x00\x00\x02\x00isomavif"
+                                   + b"\0" * 2048)
+        r = _run_py(self.LOOK, ["evidence", str(extended_still)])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("still image", r.stdout)
         overlong = self.tmp / "overlong.mp4"
         overlong.write_bytes(b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x20\x00isom\x00\x00\x02\x00isommp41" + b"\0" * 2048)
         r = _run_py(self.LOOK, ["evidence", str(overlong)])
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("header does not match", r.stdout)
+        eof_pad = b"mp41" * 260
+        for label, payload in (
+            ("eof_zero", b"\x00\x00\x00\x00ftypisom\x00\x00\x02\x00" + eof_pad),
+            ("eof_explicit", (16 + len(eof_pad)).to_bytes(4, "big") + b"ftypisom\x00\x00\x02\x00" + eof_pad),
+            ("eof_extended", b"\x00\x00\x00\x01ftyp" + (24 + len(eof_pad)).to_bytes(8, "big") + b"isom\x00\x00\x02\x00" + eof_pad),
+        ):
+            path = self.tmp / f"{label}.mp4"
+            path.write_bytes(payload)
+            r = _run_py(self.LOOK, ["evidence", str(path)])
+            self.assertEqual(r.returncode, 1, (label, r.stdout + r.stderr))
+            self.assertIn("header does not match", r.stdout, label)
 
     def test_evidence_refuses_an_audio_only_major_brand_renamed_to_mp4(self) -> None:
         for brand in (b"M4A ", b"M4B "):

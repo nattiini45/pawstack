@@ -864,7 +864,7 @@ def read_ftyp(fh, head: bytes, size: int) -> bytes | None:
         box = int.from_bytes(head[8:16], "big")
     elif box == 0:
         box = size
-    if box < 16 or box > size or box > FTYP_CAP:
+    if box < 16 or size - box < 8 or box > FTYP_CAP:
         return None
     data = head if box <= len(head) else head + fh.read(box - len(head))
     return data[:box] if len(data) >= box else None
