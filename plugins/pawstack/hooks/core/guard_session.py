@@ -143,13 +143,10 @@ def _matches_inherit_include(plugin_dir: Path, patterns: tuple[str, ...] | list[
     return _matches_path_filter(plugin_dir, patterns)
 
 
-def _lexical_key(path: Path | None) -> str:
+def _lexical_key(path: Path | None) -> tuple[str, ...] | None:
     if path is None:
-        return ""
-    try:
-        return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
-    except (OSError, ValueError):
-        return ""
+        return None
+    return tuple(os.path.normcase(part) for part in path.parts)
 
 
 def _collect_plugins_json_rules(
@@ -158,7 +155,9 @@ def _collect_plugins_json_rules(
     fallback_dir: Path | None,
     home: Path,
     active_stack: frozenset[str] = frozenset(),
-    seen_states: set[tuple[str, str, str, tuple[tuple[str, ...], ...], tuple[tuple[str, ...], ...]]] | None = None,
+    seen_states: set[
+        tuple[str, tuple[str, ...] | None, tuple[str, ...] | None, tuple[tuple[str, ...], ...], tuple[tuple[str, ...], ...]]
+    ] | None = None,
     inherit_includes: tuple[tuple[str, ...], ...] = (),
     inherit_excludes: tuple[tuple[str, ...], ...] = (),
 ) -> list[Path]:
