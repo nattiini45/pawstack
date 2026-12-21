@@ -227,6 +227,14 @@ PINS: dict[str, dict[str, str]] = {
         "licence": "MIT",
         "kind": "link",
     },
+    "notfair-plugin": {
+        "url": "https://github.com/nowork-studio/notfair-plugin",
+        "rev": "9a489f5120dc3f69cde9d2b2c9e5ce9ed1dc4190",
+        "root": "skills",
+        "tree": "4241e96ca79f6eb2ce610912c16bf2c1e71e7c33",
+        "licence": "MIT",
+        "kind": "link",
+    },
 }
 READABLE_SUFFIXES = (".md",)
 DEFAULT_DIR = "~/.cache/pawstack/upstream"

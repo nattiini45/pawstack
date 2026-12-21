@@ -1,0 +1,1 @@
+- **Upstream link: `notfair-plugin`** (`scripts/upstream_refs.py`, `third_party/upstream-links.md`, all 12 adapters, 0 always-on bytes): pinned `nowork-studio/notfair-plugin` (`skills/`, MIT, commit `9a489f5120dc3f69cde9d2b2c9e5ce9ed1dc4190`) as a `"kind": "link"` pointer with no skill text; `Unity-Technologies/skills` remains held out (Unity Companion License).

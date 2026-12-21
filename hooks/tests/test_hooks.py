@@ -8908,7 +8908,7 @@ class TestUpstreamLinks(unittest.TestCase):
 
     ROOT = _HOOKS_ROOT.parent
     BRIDGES = {"engineering", "modern-web-guidance", "ui-sdk", "impeccable", "security-audit"}
-    HELD = ("Unity-Technologies/skills", "nowork-studio/notfair")
+    HELD = ("Unity-Technologies/skills",)
 
     def setUp(self) -> None:
         self.refs = _load_upstream_refs()
@@ -8916,8 +8916,9 @@ class TestUpstreamLinks(unittest.TestCase):
 
     def test_bridges_stay_as_they_were_and_links_are_marked(self) -> None:
         self.assertEqual(set(self.refs.PINS) - set(self.links), self.BRIDGES)
-        self.assertGreaterEqual(len(self.links), 20)
+        self.assertGreaterEqual(len(self.links), 21)
         self.assertEqual(self.links["unreal-engine-skills"]["root"], "skills", "the plugin's hook folder is outside the sparse checkout and never served")
+        self.assertEqual(self.links["notfair-plugin"]["root"], "skills", "MCP configs and install scripts sit outside the sparse checkout and are never served")
         for fam, pin in self.refs.PINS.items():
             self.assertIn(pin.get("kind", "bridge"), ("bridge", "link"), fam)
 
