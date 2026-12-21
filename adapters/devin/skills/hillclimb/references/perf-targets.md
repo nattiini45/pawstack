@@ -21,7 +21,7 @@ Cold start or first load, every interaction, navigation, data loading, search, l
 
 ## Method
 - Measure before changing anything. CPU: flame graphs. Memory: allocation tracking. Each resource (CPU, main thread, GPU, disk, network): utilisation, saturation and errors. Fix the biggest cost first.
-- One benchmark or scripted trace per path you touch, run before and after enough times to compare statistically; report only significant changes, with the run count and spread.
+- One benchmark or scripted trace per path you touch, run before and after enough times to compare statistically; report only significant changes, with the run count and spread. For a p99 target, each trial computes p99 over its individual observations (one input per run cannot show p99), and the median across trials is taken only over trial-level p99 estimates. Check the worst realistic workload separately.
 - Add a check that fails when a number regresses, and show it failing once with a planted slowdown.
 - Behaviour does not change: the tests near each change keep passing.
 - Tuning cannot reach a target: change the design, or report the path's current p99 and the hard limit that stops it (display refresh, network round trip, device, OS, a third-party service).

@@ -47,8 +47,12 @@ class TestHillclimbSkill(unittest.TestCase):
             self.assertEqual(bundle.get(f"{subdir}/hillclimb/NOTICE.md"), (SKILL / "NOTICE.md").read_bytes(), host)
             self.assertEqual(bundle.get(f"{subdir}/hillclimb/references/perf-targets.md"), (SKILL / "references" / "perf-targets.md").read_bytes(), host)
             if "hark-skills.json" in bundle:
-                payload = {s["name"]: s["content"] for s in json.loads(bundle["hark-skills.json"])["custom_skills"]}
-                self.assertIn((SKILL / "NOTICE.md").read_text(encoding="utf-8"), payload["hillclimb"])
+                payload = {s["name"]: s for s in json.loads(bundle["hark-skills.json"])["custom_skills"]}
+                self.assertIn((SKILL / "NOTICE.md").read_text(encoding="utf-8"), payload["hillclimb"]["content"])
+                self.assertIn("references/perf-targets.md", payload["hillclimb"]["files"])
+        ref = (SKILL / "references" / "perf-targets.md").read_text(encoding="utf-8")
+        self.assertIn("each trial computes p99 over its individual observations", ref)
+        self.assertIn("median across trials is taken only over trial-level p99 estimates", ref)
 
     def test_points_to_perf_targets_without_a_fixed_multiple(self) -> None:
         raw = (SKILL / "SKILL.md").read_text(encoding="utf-8")
