@@ -131,7 +131,8 @@
         "render-regression",
         "sfz-instrument-build",
         "music-model-colab-run",
-        "audio-licence-guard"
+        "audio-licence-guard",
+        "game-sfx"
       ]
     },
     "hermes-ops": {
