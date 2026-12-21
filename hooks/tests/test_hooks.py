@@ -5523,6 +5523,19 @@ class TestBlenderAssetChecks(unittest.TestCase):
             counts.append((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]))
         self.assertEqual(counts, [(1, 0), (0, 0)])
 
+    # review round 13 regressions -----------------------------------------------------
+    def test_zero_tolerance_z_fighting_does_not_depend_on_grid_cells(self) -> None:
+        cell = math.sqrt(2.0) / 2 ** (1 / 3)
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        counts = []
+        for z in (0.5 * cell, 3 * cell):
+            low, high = z - 8e-13, z + 2e-13
+            verts = [[0.0, 0.0, low], [1.0, 0.0, low], [0.0, 1.0, low], [0.0, 0.0, high], [1.0, 0.0, high], [0.0, 1.0, high]]
+            ob = {"name": "Pair", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            counts.append(self.by_id(self.mesh_report([ob], eps=0.0, contact_tol=0.0))["z_fighting"]["count"])
+        self.assertEqual(counts, [1, 1])
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"

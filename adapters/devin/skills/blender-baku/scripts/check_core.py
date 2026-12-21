@@ -645,7 +645,7 @@ def _contact_and_zfight(objs, opts):
         return set(), Counter(), Counter(), None
     lo, hi = _bounds(pts)
     diag = _length(_sub(hi, lo)) or 1.0
-    pad = max(eps, tol)
+    pad = max(eps + 1e-12 * diag, tol)
     grid = _Grid(max(diag / max(1.0, len(tris) ** (1 / 3)), 4 * pad))
     normals = []
     for ti, (a, b, c) in enumerate(tris):
