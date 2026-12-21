@@ -36,6 +36,8 @@ class TestHarnessAuditSkill(unittest.TestCase):
         for gate in ("scripts/check_budgets.py", "scripts/build.py", "install.py", "manifest.json", "references/checklists.md"):
             self.assertIn(gate, body)
         self.assertIn("`unknown`", body)
+        self.assertIn("empty scratch target", body)
+        self.assertIn("idempotence", body)
 
     def test_four_checklists_with_numbered_items_and_evidence_column(self) -> None:
         import re
@@ -49,6 +51,8 @@ class TestHarnessAuditSkill(unittest.TestCase):
         self.assertIn("cache", ref)
         self.assertIn("same process", ref)
         self.assertIn("--uninstall", ref)
+        self.assertIn("idempotence", ref)
+        self.assertNotIn("--allow-removed-skills", ref)
 
     def test_notice_credits_mcode_stack_mit_only(self) -> None:
         text = (self.ROOT / "third_party" / "mcode-stack-ronny.md").read_text(encoding="utf-8")
