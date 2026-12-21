@@ -150,7 +150,7 @@ class TestPacksFromFrontmatter(_TempRepo):
         first = _run(root / "scripts" / "install.py", "--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target))
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         before = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
-        self.assertTrue(any(k.endswith("/SKILL.md") for k in before))
+        self.assertTrue(any(Path(k).name == "SKILL.md" for k in before))
         shutil.rmtree(root / "skills")
         again = _run(root / "scripts" / "install.py", "--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target))
         self.assertNotEqual(again.returncode, 0)
@@ -165,7 +165,7 @@ class TestPacksFromFrontmatter(_TempRepo):
         first = _run(root / "scripts" / "install.py", *cmd)
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         before = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
-        self.assertTrue(any("cleanup" in k and k.endswith("/SKILL.md") for k in before), sorted(before))
+        self.assertTrue(any(Path(k).name == "SKILL.md" and "cleanup" in Path(k).parts for k in before), sorted(before))
         ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
         self.assertIn("cleanup", ledger["skills"])
         shutil.rmtree(root / "skills" / "cleanup")
@@ -186,6 +186,74 @@ class TestPacksFromFrontmatter(_TempRepo):
         after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
         self.assertFalse(any("cleanup" in k for k in after))
         self.assertEqual({k for k in before if "cleanup" not in k and k != ".pawstack-manifest.json"}, set(after) - {".pawstack-manifest.json"})
+
+    def git_fixture(self, root: Path) -> None:
+        env = {**_env(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+               "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
+            subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True)
+
+    def test_a_checkout_missing_a_tracked_skill_folder_is_refused_on_build_and_install(self) -> None:
+        root = self.copy_repo()
+        self.git_fixture(root)
+        bundle = paw_build.build_host_bundle(root, "codex", "core")
+        self.assertTrue(any(Path(k).parts[-2:] == ("cleanup", "SKILL.md") for k in bundle), sorted(bundle))
+        shutil.rmtree(root / "skills" / "cleanup")
+        with self.assertRaisesRegex(ValueError, "tracked in git but missing from this checkout: cleanup"):
+            paw_build.build_host_bundle(root, "codex", "core")
+        target = self.tmp / "fresh-install"
+        refused = _run(root / "scripts" / "install.py", "--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("cleanup", refused.stderr)
+        self.assertFalse((target / ".pawstack-manifest.json").exists())
+        shutil.copytree(ROOT / "skills" / "cleanup", root / "skills" / "cleanup")
+        self.add_skill(root, "fixture-untracked-skill", "core")
+        self.assertIn("fixture-untracked-skill", paw_build.load_packs(root)["packs"]["core"]["skills"])
+
+    def write_toolkit(self, name: str, skills: list[str]) -> Path:
+        kit = self.tmp / name
+        manifest = {"schema_version": 1, "name": name, "entry_skill": skills[0],
+                    "packs": {"main": {"description": "Fixture pack.", "hosts": None, "skills": skills}}}
+        _write(kit / "pawstack-pack.json", json.dumps(manifest))
+        for skill in skills:
+            _write(kit / "skills" / skill / "SKILL.md",
+                   f"---\nname: {skill}\ndescription: Load before fixture work. Example external skill for tests.\n---\n# {skill}\n\n1. Do the fixture step.\n")
+        return kit
+
+    def test_a_toolkit_revision_never_excuses_a_missing_builtin_skill(self) -> None:
+        root = self.copy_repo()
+        kit = self.write_toolkit("kit", ["kit-alpha", "kit-beta"])
+        sources = self.tmp / "sources.json"
+        _write(sources, json.dumps({"schema_version": 1, "sources": {"kit": {"path": str(kit)}}}))
+        target = self.tmp / "install"
+        cmd = ["--root", str(root), "--host", "codex", "--pack", "core,kit:main", "--target-dir", str(target), "--sources", str(sources)]
+        first = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(ledger["skill_owners"]["cleanup"], "builtin")
+        self.assertEqual(ledger["skill_owners"]["kit-alpha"], "toolkit:kit")
+        self.assertEqual(ledger["skill_owners"]["kit-beta"], "toolkit:kit")
+        was = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        saved = self.tmp / "cleanup-saved"
+        shutil.copytree(root / "skills" / "cleanup", saved)
+        shutil.rmtree(root / "skills" / "cleanup")
+        shutil.rmtree(kit / "skills" / "kit-beta")
+        self.write_toolkit("kit", ["kit-alpha"])
+        refused = _run(root / "scripts" / "install.py", *cmd)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("cleanup", refused.stderr)
+        self.assertNotIn("kit-beta", refused.stderr)
+        self.assertEqual({str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}, was)
+        shutil.copytree(saved, root / "skills" / "cleanup")
+        done = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        self.assertFalse(any("kit-beta" in k for k in after))
+        self.assertTrue(any(Path(k).name == "SKILL.md" and "cleanup" in Path(k).parts for k in after))
+        ledger = json.loads((target / ".pawstack-manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn("kit-beta", ledger["skills"])
+        self.assertNotIn("kit-beta", ledger["skill_owners"])
 
     def test_counts_follow_a_new_skill(self) -> None:
         root = self.copy_repo()

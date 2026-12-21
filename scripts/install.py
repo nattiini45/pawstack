@@ -338,6 +338,17 @@ def _pack_set(pack_arg: str) -> frozenset[str]:
     return frozenset(part.strip() for part in pack_arg.split(",") if part.strip())
 
 
+def _skill_owners(root: Path, packs_data: dict[str, Any], bundle_skills: set[str], toolkits: list[Any] | None) -> dict[str, str]:
+    """Who owns each installed skill: "builtin" for pawsack's own catalog, "toolkit:<source>" for a sourced pack."""
+    builtin = {s for info in packs_data["packs"].values() for s in info["skills"]}
+    from_toolkit: dict[str, str] = {}
+    for kit in toolkits or []:
+        for info in kit.packs.values():
+            for skill in info.get("skills", []):
+                from_toolkit[skill] = f"toolkit:{kit.name}"
+    return {skill: ("builtin" if skill in builtin else from_toolkit.get(skill, "unknown")) for skill in sorted(bundle_skills)}
+
+
 def run_install(
     root: Path,
     host: str,
@@ -352,7 +363,8 @@ def run_install(
     manifest, _ = paw_build.load_adapter(root, host)
     rules_rel = manifest["paths"]["rules_file"]
     bundle = paw_build.build_host_bundle(root, host, pack_arg, install_root=target_dir, toolkits=toolkits)
-    for line in paw_build.pack_recommend_warnings(paw_build.load_packs(root), pack_arg, host):
+    packs_data = paw_build.load_packs(root)
+    for line in paw_build.pack_recommend_warnings(packs_data, pack_arg, host):
         print(line, file=sys.stderr)
 
     prior_ledger = load_ledger(target_dir) or {}
@@ -361,15 +373,23 @@ def run_install(
     prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
     new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
     new_skills = _bundle_skills(bundle)
-    prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}))
-    if (prior_ledger and not allow_removed_skills and _pack_set(str(prior_ledger.get("packs", ""))) == _pack_set(pack_arg)
-            and prior_sources == new_sources):
-        removed = sorted(prior_skills - new_skills)
-        if removed:
+    new_owners = _skill_owners(root, packs_data, new_skills, toolkits)
+    prior_owners: dict[str, str] | None = prior_ledger.get("skill_owners")
+    if (prior_ledger and not allow_removed_skills and _pack_set(str(prior_ledger.get("packs", ""))) == _pack_set(pack_arg)):
+        prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}))
+        protected = []
+        for skill in sorted(prior_skills - new_skills):
+            owner = (prior_owners or {}).get(skill)
+            if owner == "builtin" or owner is None:
+                protected.append(skill)
+            elif owner.startswith("toolkit:") and prior_sources.get(owner.split(":", 1)[1]) == new_sources.get(owner.split(":", 1)[1]):
+                protected.append(skill)
+        if protected:
             raise RuntimeError(
-                f"Refusing to remove installed skill(s) {', '.join(removed)} while installing the same packs from an "
-                "incomplete checkout; restore the skill folders, or re-run with --allow-removed-skills if the removal "
-                "is intended"
+                f"Refusing to remove installed skill(s) {', '.join(protected)} while installing the same packs: a "
+                "built-in skill folder is missing from this checkout, or a toolkit source did not change (an earlier "
+                "ledger cannot tell a retired toolkit skill from a missing one); restore them, or re-run with "
+                "--allow-removed-skills if the removal is intended"
             )
     for name in sorted(set(prior_sources) | set(new_sources)):
         old, new = prior_sources.get(name), new_sources.get(name)
@@ -488,6 +508,7 @@ def run_install(
         "git_hooks": git_hooks_written,
         "files": new_ledger_files,
         "skills": sorted(new_skills),
+        "skill_owners": new_owners,
     }
     if new_sources:
         ledger_obj["sources"] = new_sources

@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -267,6 +268,28 @@ def per_change_files(root: Path, rel: str) -> list[tuple[str, bytes]]:
     return out
 
 
+def missing_tracked_skills(root: Path) -> list[str]:
+    """Built-in skill folders tracked in this checkout's git index whose SKILL.md is absent from the working tree.
+
+    Empty when root carries no git metadata (an export or a copied tree), since there is then no record of what
+    the catalog should hold.
+    """
+    try:
+        result = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "skills"],
+                                capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    missing = set()
+    for rel in result.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        parts = Path(rel).parts
+        if len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md":
+            if not (root / "skills" / parts[1] / "SKILL.md").is_file():
+                missing.add(parts[1])
+    return sorted(missing)
+
+
 def load_packs(root: Path) -> dict[str, Any]:
     """Pack definitions from packs.json, filled from each skill's frontmatter.
 
@@ -289,6 +312,10 @@ def load_packs(root: Path) -> dict[str, Any]:
     folders = sorted(skills_dir.iterdir(), key=lambda p: p.name)
     if not folders:
         raise ValueError("skills: no skill folders; the skill catalog is incomplete")
+    missing = missing_tracked_skills(root)
+    if missing:
+        raise ValueError("skills: tracked in git but missing from this checkout: " + ", ".join(missing)
+                         + "; an incomplete checkout cannot be built or installed")
     for folder in folders:
         skill = folder.name
         label = f"skills/{skill}/SKILL.md"
