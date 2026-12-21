@@ -7120,8 +7120,35 @@ class TestMediaQaWebCapture(unittest.TestCase):
         wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
         heard = page.evaluate("async () => { const v = document.getElementById('v'); let n = 0;"
                               " v.addEventListener('playing', () => n++); const a = v.play(); v.pause(); const b = v.play();"
-                              " await a; await b; return n; }")
+                              " const first = await a.then(() => 'resolved', e => e.name); await b; return [n, first]; }")
+        self.assertEqual(heard, [1, "AbortError"])
+
+    def test_a_repeated_play_settles_after_the_first_start(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        heard = page.evaluate("async () => { const v = document.getElementById('v'); let n = 0;"
+                              " v.addEventListener('playing', () => n++); v.play(); await v.play(); return n; }")
         self.assertEqual(heard, 1)
+
+    def test_playing_waits_for_playable_data(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        seen = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.src = 'v.mp4';"
+                             " document.body.append(w); const at = w.readyState; let size = null;"
+                             " w.addEventListener('playing', () => { size = [w.videoWidth, w.readyState >= 3]; }); await w.play(); return [at, size]; }")
+        self.assertEqual(seen, [0, [160, True]])
+
+    def test_play_loads_media_marked_preload_none(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        seen = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.preload = 'none'; w.src = 'v.mp4';"
+                             " document.body.append(w); const r = await Promise.race([w.play().then(() => 'resolved', e => e.name),"
+                             " new Promise(s => setTimeout(() => s('timeout'), 5000))]); return [r, w.readyState >= 3, w.preload]; }")
+        self.assertEqual(seen, ["resolved", True, "none"])
+
+    def test_play_on_media_that_fails_to_load_rejects(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>")
+        seen = page.evaluate("async () => { const w = document.createElement('video'); w.muted = true; w.src = 'missing.mp4';"
+                             " document.body.append(w); let n = 0; w.addEventListener('playing', () => n++);"
+                             " const why = await w.play().then(() => 'resolved', e => e.name); return [why, n]; }")
+        self.assertEqual(seen, ["NotSupportedError", 0])
 
     def test_play_rewinds_an_out_of_range_seek(self) -> None:
         wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__once = document.getElementById('box').animate("

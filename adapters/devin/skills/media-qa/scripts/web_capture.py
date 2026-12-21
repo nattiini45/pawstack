@@ -182,18 +182,50 @@ CLOCK = r"""
   });
   proto.play = function () {
     vids.add(this);
-    if (this.__playing) return Promise.resolve();
+    if (this.__playing) return this.__start ? this.__start.promise : Promise.resolve();
     anchor(this, this.currentTime);
     this.__playing = true;
     const start = this.__start = {};
     nativePause.call(this);
-    return new Promise(resolve => setTimeout(() => {
-      if (this.__playing && this.__start === start) this.dispatchEvent(new Event('playing'));
-      resolve();
-    }, 0));
+    start.promise = new Promise((resolve, reject) => {
+      const lazy = this.readyState < 3 && this.getAttribute('preload') === 'none';
+      const off = () => {
+        this.removeEventListener('canplay', ready);
+        this.removeEventListener('error', fail);
+        start.abort = null;
+        if (lazy && this.getAttribute('preload') === 'auto') this.setAttribute('preload', 'none');
+      };
+      const fail = () => {
+        off();
+        start.promise = Promise.reject(new DOMException('Failed to load because no supported source was found.', 'NotSupportedError'));
+        start.promise.catch(() => {});
+        reject(new DOMException('Failed to load because no supported source was found.', 'NotSupportedError'));
+      };
+      const ready = () => {
+        this.removeEventListener('canplay', ready);
+        setTimeout(() => {
+          if (this.__start !== start) return;
+          off();
+          this.dispatchEvent(new Event('playing'));
+          start.promise = Promise.resolve();
+          resolve();
+        }, 0);
+      };
+      start.abort = () => { off(); reject(new DOMException('The play() request was interrupted by a call to pause().', 'AbortError')); };
+      if (this.error) fail();
+      else if (this.readyState >= 3) ready();
+      else {
+        this.addEventListener('canplay', ready);
+        this.addEventListener('error', fail);
+        if (lazy) this.setAttribute('preload', 'auto');
+      }
+    });
+    return start.promise;
   };
   proto.pause = function () {
     vids.add(this);
+    if (this.__start && this.__start.abort) this.__start.abort();
+    this.__start = null;
     if (this.__playing) {
       const pos = position(this);
       this.__playing = false;
