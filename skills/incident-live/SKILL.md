@@ -5,7 +5,7 @@ pack: ops-and-platform
 ---
 <!-- pawstack's own wording; adapted from oh-my-hermes (MIT), github.com/rlaope/oh-my-hermes at 9290cd3, agent-skills/omh-live-incident-response. Licence notice: NOTICE.md in this skill's folder. -->
 # Live incident
-For an outage that is open now (a service down, a forge refusing pushes, a gateway crash-looping). A planned change is `ops-change`; a bug with no live damage is `diagnose`. Keep the timeline with `scripts/incident_log.py` (run from this skill's folder, `--log` outside any public repo); it refuses edits, secrets and an early close.
+For an outage that is open now (a service down, a forge refusing pushes, a gateway crash-looping). A planned change is `ops-change`; a bug with no live damage is `diagnose`. Keep the timeline with `scripts/incident_log.py` (run from this skill's folder, `--log` outside any public repo); it refuses edits, secrets, a backward clock and an early close, and holds a `<log>.lock` so concurrent responders never lose an entry.
 
 1. **Open and declare.** `open` with the user-visible symptom, the observation behind the severity, and the commander. Solo operator: the owner commands and decides, the agent operates and keeps the log. SEV1: a core flow down or wrong for most users, or data being lost. SEV2: degraded, or down for some. SEV3: a workaround exists. Unknown reach: declare higher, lower later by a `severity` entry naming the measurement.
 2. **Name the recovery signal first:** what you will read, its healthy value with unit and window, before touching anything.

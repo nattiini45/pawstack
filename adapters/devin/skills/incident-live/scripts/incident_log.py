@@ -18,19 +18,24 @@ the owner thread at each severity change and at close.
 
 Rules it enforces: one `open` per file; severity changes append; a temporary mitigation names what
 removes it; an `observed` send carries the connector's result; `close` needs a `met` recovery read
-after the last action or mitigation, and lists temporary mitigations as follow-ups; nothing is
-written after close; text that looks like a secret is refused and not echoed.
+after the last action or mitigation (not one later corrected), and lists temporary mitigations as
+follow-ups; nothing is written after close; text that looks like a secret is refused and not echoed.
+Read and append hold an exclusive lock on `<log>.lock`, so two responders never lose an entry. A clock
+that went backwards is refused before writing. `verify` and `show` need a non-empty log.
 Exit status: 0 ok, 1 the chain is broken, 2 usage error or a rule refused the entry.
 """
 # pawstack's own code. Timeline, mitigation and recovery rules adapted from oh-my-hermes (MIT); licence notice: NOTICE.md in this skill's folder.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
+import os
 import re
 import sys
+import time
 from pathlib import Path
 
 LEVELS = ("SEV1", "SEV2", "SEV3")
@@ -59,11 +64,55 @@ def digest(entry: dict) -> str:
     return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+@contextlib.contextmanager
+def locked(log: Path):
+    """Exclusive interprocess lock on <log>.lock, held across read, validation and append."""
+    lock_path = log.with_name(log.name + ".lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, "a+b")
+        handle.seek(0, 2)
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+    except OSError as exc:
+        raise Refused(f"cannot open the lock file {lock_path} ({exc})") from exc
+    try:
+        if os.name == "nt":
+            import msvcrt
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise Refused(f"timed out waiting for the lock on {lock_path}") from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
 def read_chain(log: Path) -> tuple[list[dict], str]:
     if not log.exists():
         return [], GENESIS
     prev, entries = GENESIS, []
-    for n, line in enumerate(log.read_text(encoding="utf-8").splitlines(), 1):
+    with log.open("r", encoding="utf-8", newline="\n") as fh:
+        lines = [line.rstrip("\n") for line in fh.readlines()]
+    for n, line in enumerate(lines, 1):
         try:
             entry = json.loads(line)
         except json.JSONDecodeError as exc:
@@ -85,10 +134,20 @@ def append(log: Path, entries: list[dict], prev: str, by: str, kind: str, **fiel
             raise Refused("text looks like a secret; name it without its value (see secret-handling)")
     if not by.strip():
         raise Refused("--by names who acted")
-    entry = {"seq": len(entries) + 1, "ts": now(), "by": by, "kind": kind, **fields, "prev": prev}
+    stamp = now()
+    if entries and stamp < entries[-1].get("ts", ""):
+        raise Refused(f"the clock reads {stamp}, older than the log tail {entries[-1]['ts']} (clock skew); "
+                      "fix the clock before appending")
+    entry = {"seq": len(entries) + 1, "ts": stamp, "by": by, "kind": kind, **fields, "prev": prev}
     entry["sha"] = digest(entry)
+    lead = ""
+    if log.exists() and log.stat().st_size:
+        with log.open("rb") as fh:
+            fh.seek(-1, 2)
+            if fh.read(1) != b"\n":
+                lead = "\n"
     with log.open("a", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=False) + "\n")
+        fh.write(lead + json.dumps(entry, ensure_ascii=False, sort_keys=False) + "\n")
     return entry
 
 
@@ -100,10 +159,16 @@ def cmd_close(log: Path, entries: list[dict], prev: str, by: str) -> int:
     rec = last_index(entries, ("recovery",))
     if rec < 0:
         raise Refused("no recovery read on record: run `recover` against the named signal first")
-    if entries[rec]["verdict"] != "met":
+    reading = entries[rec]
+    if not all(str(reading.get(k, "")).strip() for k in ("signal", "healthy", "observed")):
+        raise Refused(f"recovery read #{reading['seq']} has a blank signal, healthy value or observed value")
+    if reading["verdict"] != "met":
         raise Refused("the last recovery read is not-met; the incident stays open")
     if last_index(entries, CHANGES) > rec:
         raise Refused("a change came after the last recovery read; read the signal again")
+    corrected = [e["seq"] for e in entries[rec + 1:] if e.get("corrects") == reading["seq"]]
+    if corrected:
+        raise Refused(f"recovery read #{reading['seq']} was corrected at #{corrected[-1]}; record a new `recover` read")
     temporary = [e for e in entries if e["kind"] == "mitigation" and e["mitigation"] == "temporary"]
     follow_ups = [f"#{e['seq']} {e['what']} -> {e['removal']}" for e in temporary]
     append(log, entries, prev, by, "close", recovery_seq=entries[rec]["seq"], follow_ups=follow_ups)
@@ -175,47 +240,28 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if exc.code else 0
     log = Path(a.log)
     try:
-        entries, head = read_chain(log)
-        if a.cmd == "verify":
-            print(f"ok: {len(entries)} entries, head {head}")
-            return 0
-        if a.cmd == "show":
-            return cmd_show(entries, head)
-        if a.cmd == "open":
-            if entries or log.exists():
-                raise Refused(f"{log} already holds an incident; one incident per file")
-        elif not entries:
-            raise Refused(f"{log} holds no incident; run `open` first")
-        elif entries[-1]["kind"] == "close":
-            raise Refused("the incident is closed; follow-ups go through ops-change")
-        level = getattr(a, "severity", None) or getattr(a, "level", None)
-        if level is not None and level not in LEVELS:
-            raise Refused(f"severity must be one of {', '.join(LEVELS)}")
-        if a.cmd == "open":
-            append(log, entries, head, a.by, "open", title=a.title, level=level, evidence=a.evidence, commander=a.commander)
-        elif a.cmd == "add":
-            if a.corrects is not None and not 1 <= a.corrects <= len(entries):
-                raise Refused(f"--corrects {a.corrects} names no entry")
-            extra = {"corrects": a.corrects} if a.corrects is not None else {}
-            append(log, entries, head, a.by, a.type, text=a.text, **extra)
-        elif a.cmd == "severity":
-            append(log, entries, head, a.by, "severity", level=level, evidence=a.evidence)
-        elif a.cmd == "mitigate":
-            if a.kind == "temporary" and not (a.removal or "").strip():
-                raise Refused("a temporary mitigation needs --removal: what takes it out again, and when")
-            append(log, entries, head, a.by, "mitigation", what=a.what, where=a.where, mitigation=a.kind,
-                   removal=a.removal or "")
-        elif a.cmd == "recover":
-            append(log, entries, head, a.by, "recovery", signal=a.signal, healthy=a.healthy, observed=a.observed,
-                   verdict=a.verdict)
-        elif a.cmd == "comms":
-            if a.state == "observed" and not (a.result or "").strip():
-                raise Refused("an observed send needs --result: what the connector returned")
-            append(log, entries, head, a.by, "comms", channel=a.channel, state=a.state, text=a.text, result=a.result or "")
-        elif a.cmd == "close":
-            return cmd_close(log, entries, head, a.by)
-        print(f"appended #{len(entries) + 1} to {log}")
-        return 0
+        with locked(log):
+            entries, head = read_chain(log)
+            if a.cmd == "verify":
+                if not entries:
+                    raise Refused(f"{log} holds no incident; nothing to verify")
+                print(f"ok: {len(entries)} entries, head {head}")
+                return 0
+            if a.cmd == "show":
+                if not entries:
+                    raise Refused(f"{log} holds no incident; run `open` first")
+                return cmd_show(entries, head)
+            if a.cmd == "open":
+                if entries or log.exists():
+                    raise Refused(f"{log} already holds an incident; one incident per file")
+            elif not entries:
+                raise Refused(f"{log} holds no incident; run `open` first")
+            elif entries[-1]["kind"] == "close":
+                raise Refused("the incident is closed; follow-ups go through ops-change")
+            level = a.severity if a.cmd == "open" else (a.level if a.cmd == "severity" else None)
+            if level is not None and level not in LEVELS:
+                raise Refused(f"severity must be one of {', '.join(LEVELS)}")
+            return dispatch(a, log, entries, head, level)
     except Broken as exc:
         print(f"incident_log: chain broken: {exc}", file=sys.stderr)
         return 1
@@ -225,6 +271,37 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         print(f"incident_log: {exc}", file=sys.stderr)
         return 2
+
+
+def dispatch(a, log: Path, entries: list[dict], head: str, level: str | None) -> int:
+    if a.cmd == "open":
+        append(log, entries, head, a.by, "open", title=a.title, level=level, evidence=a.evidence, commander=a.commander)
+    elif a.cmd == "add":
+        if a.corrects is not None and not 1 <= a.corrects <= len(entries):
+            raise Refused(f"--corrects {a.corrects} names no entry")
+        extra = {"corrects": a.corrects} if a.corrects is not None else {}
+        append(log, entries, head, a.by, a.type, text=a.text, **extra)
+    elif a.cmd == "severity":
+        append(log, entries, head, a.by, "severity", level=level, evidence=a.evidence)
+    elif a.cmd == "mitigate":
+        if a.kind == "temporary" and not (a.removal or "").strip():
+            raise Refused("a temporary mitigation needs --removal: what takes it out again, and when")
+        append(log, entries, head, a.by, "mitigation", what=a.what, where=a.where, mitigation=a.kind,
+               removal=a.removal or "")
+    elif a.cmd == "recover":
+        for flag in ("signal", "healthy", "observed"):
+            if not str(getattr(a, flag)).strip():
+                raise Refused(f"a recovery read needs a non-blank --{flag}")
+        append(log, entries, head, a.by, "recovery", signal=a.signal.strip(), healthy=a.healthy.strip(),
+               observed=a.observed.strip(), verdict=a.verdict)
+    elif a.cmd == "comms":
+        if a.state == "observed" and not (a.result or "").strip():
+            raise Refused("an observed send needs --result: what the connector returned")
+        append(log, entries, head, a.by, "comms", channel=a.channel, state=a.state, text=a.text, result=a.result or "")
+    elif a.cmd == "close":
+        return cmd_close(log, entries, head, a.by)
+    print(f"appended #{len(entries) + 1} to {log}")
+    return 0
 
 
 if __name__ == "__main__":

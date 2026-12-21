@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -46,7 +49,7 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def entries(self) -> list:
-        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").split("\n") if line]
 
     def test_open_once_and_severity_changes_append(self) -> None:
         self.opened()
@@ -114,6 +117,118 @@ class TestIncidentLiveSkill(unittest.TestCase):
                                       "--by", "agent").returncode, 2)
         self.assertEqual(self.run_log("comms", "--channel", "status page", "--state", "prepared", "--text",
                                       "Pushes fail; next update 11:00", "--by", "agent").returncode, 0)
+
+    def test_an_append_waits_for_the_log_lock(self) -> None:
+        self.opened()
+        hold = (
+            "import os, sys\n"
+            "h = open(sys.argv[1], 'a+b')\n"
+            "h.seek(0, 2)\n"
+            "if h.tell() == 0:\n    h.write(b'0'); h.flush()\n"
+            "if os.name == 'nt':\n"
+            "    import msvcrt\n    h.seek(0); msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)\n"
+            "else:\n"
+            "    import fcntl\n    fcntl.flock(h.fileno(), fcntl.LOCK_EX)\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.readline()\n"
+            "if os.name == 'nt':\n"
+            "    h.seek(0); msvcrt.locking(h.fileno(), msvcrt.LK_UNLCK, 1)\n"
+            "else:\n"
+            "    fcntl.flock(h.fileno(), fcntl.LOCK_UN)\n"
+        )
+        holder = subprocess.Popen([sys.executable, "-c", hold, str(self.log) + ".lock"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            writer = subprocess.Popen([sys.executable, "-B", str(SKILL / "scripts" / "incident_log.py"), "add",
+                                       "observation", "--text", "waits for the lock", "--by", "agent", "--log", str(self.log)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.6)
+            self.assertIsNone(writer.poll(), "an append must wait for the log lock")
+            holder.stdin.write("\n")
+            holder.stdin.flush()
+            out, err = writer.communicate(timeout=30)
+            self.assertEqual(writer.returncode, 0, err)
+        finally:
+            holder.stdin.close()
+            holder.wait(timeout=30)
+        self.assertEqual(self.run_log("verify").returncode, 0)
+        self.assertEqual(len(self.entries()), 2)
+
+    def test_unicode_line_separator_survives_appends_and_verify(self) -> None:
+        self.opened()
+        self.assertEqual(self.run_log("add", "observation", "--text", "latency 120\u2028ms", "--by", "agent").returncode, 0)
+        self.assertEqual(self.run_log("add", "action", "--text", "restarted the runner", "--by", "agent").returncode, 0)
+        r = self.run_log("verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.entries()), 3)
+        self.assertIn("\u2028", self.entries()[1]["text"])
+
+    def test_an_unterminated_last_line_is_extended_not_concatenated(self) -> None:
+        self.opened()
+        raw = self.log.read_bytes()
+        self.assertTrue(raw.endswith(b"\n"))
+        self.log.write_bytes(raw[:-1])
+        self.assertEqual(self.run_log("verify").returncode, 0, "a missing final newline is still a valid prefix")
+        r = self.run_log("add", "observation", "--text", "after the cut", "--by", "agent")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.run_log("verify").returncode, 0)
+        self.assertEqual(len(self.entries()), 2)
+
+    def test_a_corrected_recovery_read_does_not_close_until_read_again(self) -> None:
+        self.opened()
+        self.assertEqual(self.run_log("recover", "--signal", "push p95", "--healthy", "< 2 s", "--observed", "0.5 s",
+                                      "--verdict", "met", "--by", "agent").returncode, 0)
+        rec = len(self.entries())
+        self.assertEqual(self.run_log("add", "decision", "--text", "that reading was taken on the wrong host",
+                                      "--corrects", str(rec), "--by", "agent").returncode, 0)
+        r = self.run_log("close", "--by", "owner")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("corrected", r.stderr)
+        self.assertEqual(self.run_log("recover", "--signal", "push p95", "--healthy", "< 2 s", "--observed", "0.4 s",
+                                      "--verdict", "met", "--by", "agent").returncode, 0)
+        self.assertEqual(self.run_log("close", "--by", "owner").returncode, 0)
+
+    def test_blank_recovery_evidence_is_refused(self) -> None:
+        self.opened()
+        for flag in ("--signal", "--healthy", "--observed"):
+            args = {"--signal": "s", "--healthy": "<2 s", "--observed": "0.5 s"}
+            args[flag] = "   "
+            argv = ["recover"]
+            for k, v in args.items():
+                argv += [k, v]
+            argv += ["--verdict", "met", "--by", "agent"]
+            r = self.run_log(*argv)
+            self.assertEqual(r.returncode, 2, flag)
+            self.assertIn(flag.lstrip("-"), r.stderr)
+        self.assertEqual(len(self.entries()), 1)
+
+    def test_a_backward_clock_is_refused_before_writing(self) -> None:
+        spec = importlib.util.spec_from_file_location("incident_log_under_test", SKILL / "scripts" / "incident_log.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        first = {"seq": 1, "ts": "2999-01-01T00:00:00Z", "by": "agent", "kind": "open", "title": "t", "level": "SEV2",
+                 "evidence": "e", "commander": "owner", "prev": "0" * 64}
+        first["sha"] = mod.digest(first)
+        self.log.write_text(json.dumps(first) + "\n", encoding="utf-8")
+        before = self.log.read_bytes()
+        r = self.run_log("add", "observation", "--text", "too early", "--by", "agent")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("clock", r.stderr.lower())
+        self.assertEqual(self.log.read_bytes(), before)
+        self.assertEqual(self.run_log("verify").returncode, 0)
+
+    def test_verify_and_show_need_a_non_empty_log(self) -> None:
+        self.assertEqual(self.run_log("verify").returncode, 2, "a missing log is not a verified incident")
+        self.assertEqual(self.run_log("show").returncode, 2)
+        self.log.write_text("", encoding="utf-8")
+        self.assertEqual(self.run_log("verify").returncode, 2)
+        self.assertEqual(self.run_log("show").returncode, 2)
+
+    def test_open_rejects_an_empty_severity(self) -> None:
+        r = self.run_log("open", "--title", "t", "--severity", "", "--evidence", "e", "--commander", "o", "--by", "agent")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse(self.log.exists() and self.log.read_text(encoding="utf-8").strip())
 
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
