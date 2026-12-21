@@ -83,7 +83,8 @@
         "session-learn",
         "agents-md-refine",
         "eval-blind",
-        "secret-handling"
+        "secret-handling",
+        "harness-audit"
       ]
     },
     "game-and-media": {
