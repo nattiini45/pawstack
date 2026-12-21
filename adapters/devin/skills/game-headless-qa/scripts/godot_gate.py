@@ -193,8 +193,8 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
             if not complete or late_eof:
                 if late_eof or hit_deadline or time.monotonic() >= deadline:
                     code = None
+                _kill_tree(proc, job)
                 if not complete:
-                    _kill_tree(proc, job)
                     pump.join(DRAIN_TIMEOUT)
         else:
             pump.join(DRAIN_TIMEOUT)
@@ -281,6 +281,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     if short:
         raise SystemExit(f"godot_gate run: marker {short[0]!r} is too short to be unique; an engine line can contain it. "
                          f"Print a string of {MIN_MARKER}+ characters only your script logs, such as PROBE_RUN_OK")
+    if any(not p.strip() for p in a.allow_error):
+        raise SystemExit("godot_gate run: --allow-error pattern must be non-blank")
     try:
         allow = [re.compile(p) for p in a.allow_error]
     except (re.error, RecursionError, OverflowError, ValueError) as exc:
@@ -352,8 +354,181 @@ def cmd_run(a: argparse.Namespace) -> int:
     })
 
 
-NODE = re.compile(r'^\[node\s+(.*)\]\s*$')
-ATTR = re.compile(r'(\w+)=("(?:[^"\\]|\\.)*"|\S+)')
+def _tscn_node_headers(text: str) -> list[str]:
+    """Extract body text of top-level [node ...] headers, respecting strings, nested brackets and ; comments."""
+    headers: list[str] = []
+    i, n = 0, len(text)
+    at_line_start = True
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == ";":
+            nl = text.find("\n", i)
+            if nl == -1:
+                break
+            i = nl + 1
+            at_line_start = True
+            continue
+        if ch == '"':
+            in_str = True
+            at_line_start = False
+            i += 1
+            continue
+        if ch == "\n":
+            at_line_start = True
+            i += 1
+            continue
+        if at_line_start and ch in " \t\r":
+            i += 1
+            continue
+        if at_line_start and ch == "[":
+            depth = 1
+            j = i + 1
+            buf: list[str] = []
+            h_str = False
+            while j < n and depth > 0:
+                c = text[j]
+                if h_str:
+                    buf.append(c)
+                    if c == "\\" and j + 1 < n:
+                        buf.append(text[j + 1])
+                        j += 2
+                        continue
+                    if c == '"':
+                        h_str = False
+                    j += 1
+                    continue
+                if c == ";":
+                    nl = text.find("\n", j)
+                    if nl == -1:
+                        j = n
+                        break
+                    buf.append(" ")
+                    j = nl + 1
+                    continue
+                if c == '"':
+                    h_str = True
+                    buf.append(c)
+                elif c == "[":
+                    depth += 1
+                    buf.append(c)
+                elif c == "]":
+                    depth -= 1
+                    if depth > 0:
+                        buf.append(c)
+                else:
+                    buf.append(c)
+                j += 1
+            if depth == 0:
+                k = j
+                while k < n and text[k] in " \t\r":
+                    k += 1
+                trailing_ok = (k == n or text[k] in ("\n", ";"))
+                body = "".join(buf).strip()
+                if trailing_ok and re.match(r"^node(?:\s|$)", body):
+                    headers.append(body[4:].strip())
+                i = j
+                at_line_start = False
+                continue
+            break
+        at_line_start = False
+        i += 1
+    return headers
+
+
+def _parse_header_attrs(body: str) -> dict[str, str]:
+    """Parse top-level key=value attributes inside a .tscn header body, skipping nested [...] or (...) values."""
+    attrs: dict[str, str] = {}
+    i, n = 0, len(body)
+    while i < n:
+        while i < n and body[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        k0 = i
+        while i < n and (body[i].isalnum() or body[i] == "_"):
+            i += 1
+        key = body[k0:i]
+        while i < n and body[i].isspace():
+            i += 1
+        if not key or i >= n or body[i] != "=":
+            i += 1
+            continue
+        i += 1
+        while i < n and body[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if body[i] == '"':
+            i += 1
+            val_chars: list[str] = []
+            while i < n:
+                c = body[i]
+                if c == "\\" and i + 1 < n:
+                    val_chars.append(body[i + 1])
+                    i += 2
+                    continue
+                if c == '"':
+                    i += 1
+                    break
+                val_chars.append(c)
+                i += 1
+            attrs[key] = "".join(val_chars)
+        elif body[i] == "[":
+            depth = 1
+            i += 1
+            in_s = False
+            while i < n and depth > 0:
+                c = body[i]
+                if in_s:
+                    if c == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if c == '"':
+                        in_s = False
+                elif c == '"':
+                    in_s = True
+                elif c == "[":
+                    depth += 1
+                elif c == "]":
+                    depth -= 1
+                i += 1
+        else:
+            v0 = i
+            pdepth = 0
+            in_s = False
+            while i < n:
+                c = body[i]
+                if in_s:
+                    if c == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if c == '"':
+                        in_s = False
+                elif c == '"':
+                    in_s = True
+                elif c == "(":
+                    pdepth += 1
+                elif c == ")" and pdepth > 0:
+                    pdepth -= 1
+                elif c.isspace() and pdepth == 0:
+                    break
+                i += 1
+            attrs[key] = body[v0:i]
+    return attrs
+
+
+def _is_windows_crash_code(code: int) -> bool:
+    """True for known Windows abnormal termination exit codes (NTSTATUS exceptions, CRT abort)."""
+    return code == 0x40000015 or (0x80000000 <= code <= 0xFFFFFFFF)
 
 
 def cmd_tscn(a: argparse.Namespace) -> int:
@@ -366,29 +541,10 @@ def cmd_tscn(a: argparse.Namespace) -> int:
     if not text.lstrip().startswith("[gd_scene"):
         raise SystemExit(f"godot_gate tscn: {p} is not a text scene (.tscn); save as text to read it back")
     paths = []
-    in_str = False
-    for line in text.splitlines():
-        if not in_str:
-            m = NODE.match(line.strip())
-            if m:
-                attrs = {k: v.strip('"') for k, v in ATTR.findall(m.group(1))}
-                name, parent = attrs.get("name", ""), attrs.get("parent")
-                paths.append("." if parent is None else (name if parent == "." else f"{parent}/{name}"))
-        i, n = 0, len(line)
-        while i < n:
-            ch = line[i]
-            if in_str:
-                if ch == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if ch == '"':
-                    in_str = False
-            else:
-                if ch == ";":
-                    break
-                if ch == '"':
-                    in_str = True
-            i += 1
+    for header in _tscn_node_headers(text):
+        attrs = _parse_header_attrs(header)
+        name, parent = attrs.get("name", ""), attrs.get("parent")
+        paths.append("." if parent is None else (name if parent == "." else f"{parent}/{name}"))
     fails = []
     if a.expect_nodes is not None and len(paths) != a.expect_nodes:
         fails.append(f"{len(paths)} node(s) saved, expected {a.expect_nodes}")
@@ -423,6 +579,8 @@ def cmd_canary(a: argparse.Namespace) -> int:
         fails.append(CANARY_REFUSALS[code])
     elif code < 0:
         fails.append(f"the check was killed by signal {-code}: it reported no verdict on the planted fault")
+    elif _is_windows_crash_code(code):
+        fails.append(f"the check terminated abnormally (0x{code & 0xFFFFFFFF:08X}): it reported no verdict on the planted fault")
     else:
         if a.expect_exit is not None and code != a.expect_exit:
             fails.append(f"exit {code}, expected {a.expect_exit}: the check may have failed for another reason")

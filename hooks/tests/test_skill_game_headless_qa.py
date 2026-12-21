@@ -231,6 +231,22 @@ class TestGodotHeadlessGate(unittest.TestCase):
         self.assertEqual(v["nodes"], 2, v)
         self.assertEqual(v["paths"], [".", "A"], v)
         self.assertEqual(v["fails"], ["missing node path(s): A/B/C"], v)
+        multiline = self.tmp / "multiline.tscn"
+        multiline.write_text(
+            '[gd_scene format=3]\n'
+            '[node name="Root" type="Node3D"] ; root comment with ]\n'
+            '[node name="A"\n'
+            ' type="Node3D" ; inline comment with ]\n'
+            ' groups=["enemy", "name=\\"Fake\\""]\n'
+            ' parent="."]\n'
+            '[node\n'
+            ' name="B"\n'
+            ' parent="A"] ; trailing comment\n',
+            encoding="utf-8",
+        )
+        code, v = self.gate("tscn", str(multiline), "--expect-nodes", "3", "--require", "A", "--require", "A/B")
+        self.assertEqual(code, 0, v)
+        self.assertEqual(v["paths"], [".", "A", "A/B"], v)
 
     def test_scene_read_back_refuses_binary_scenes_and_empty_expectations(self) -> None:
         scn = self.tmp / "x.scn"
@@ -314,6 +330,19 @@ class TestGodotHeadlessGate(unittest.TestCase):
             killed = _run_py(self.GATE, ["canary", "--timeout", "10", "--expect-exit", "1", "--", sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"])
             self.assertEqual(killed.returncode, 1, killed.stdout + killed.stderr)
             self.assertTrue(any("signal" in f for f in json.loads(killed.stdout)["fails"]), killed.stdout)
+        import importlib.util
+        import io
+        spec = importlib.util.spec_from_file_location("godot_gate_canary_test", self.GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for crash_code in (0xC0000005, 0xC0000409, 0x80000003, 0x40000015):
+            buf = io.StringIO()
+            with (mock.patch.object(mod, "run_bounded", return_value=(crash_code, fault, True)),
+                  contextlib.redirect_stdout(buf)):
+                rc = mod.main(["canary", "--timeout", "10", "--expect-diag", "bad_test.gd:1: error", "--", "linter", "bad_test.gd"])
+            self.assertEqual(rc, 1, (hex(crash_code), buf.getvalue()))
+            cv = json.loads(buf.getvalue())
+            self.assertTrue(any("abnormal" in f or "crash" in f for f in cv["fails"]), (hex(crash_code), cv))
 
     def test_a_clean_parent_that_leaves_stdout_open_fails_both_modes(self) -> None:
         pids = self.tmp / "pids"
@@ -533,14 +562,17 @@ class TestGodotHeadlessGate(unittest.TestCase):
                 pass
 
         clock = iter([100.0, 102.0, 102.0, 102.0, 102.0])
+        late_kills = []
         try:
             with (mock.patch.object(mod, "WINDOWS", False),
                   mock.patch.object(mod.subprocess, "Popen", return_value=FakeProc4()),
+                  mock.patch.object(mod, "_kill_tree", side_effect=lambda p, j=None: late_kills.append((p.pid, j))),
                   mock.patch.object(mod.time, "monotonic", side_effect=lambda: next(clock, 102.0))):
                 code4, out4, complete4 = mod.run_bounded(["godot"], 1.0)
             self.assertIsNone(code4, "EOF recorded after the command deadline must count as a timeout")
             self.assertIn("PROBE_RUN_OK", out4)
             self.assertTrue(complete4)
+            self.assertEqual(late_kills, [(9004, None)], "late EOF past deadline must still terminate remaining group members")
         finally:
             with contextlib.suppress(OSError):
                 os.close(w_fd4)
@@ -691,6 +723,13 @@ class TestGodotHeadlessGate(unittest.TestCase):
         self.assertEqual(len(v["errors"]), 1, "an ERROR after an uncounted leak line is still an ordinary error")
 
     def test_malformed_allow_error_pattern_is_bad_input(self) -> None:
+        marker = self.tmp / "blank-allow-should-not-run"
+        for blank in ("", "   "):
+            r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--allow-error", blank, "--",
+                                    sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).write_text('ran'); print('PROBE_RUN_OK')"])
+            self.assertEqual(r.returncode, 2, (blank, r.stdout + r.stderr))
+            self.assertIn("allow-error", r.stderr)
+            self.assertFalse(marker.exists(), "blank --allow-error must fail before launching the runner")
         for pattern in ("[", "a{999999999999999999}", "(" * 10000, "a{" + "9" * 5000 + "}"):
             r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--allow-error", pattern, "--",
                                     *self.godot("PROBE_RUN_OK\n", 0)])
