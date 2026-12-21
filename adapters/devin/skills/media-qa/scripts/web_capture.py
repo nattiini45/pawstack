@@ -298,7 +298,7 @@ CLOCK = r"""
     nativePause.call(this);
   };
   Object.defineProperty(proto, 'paused', { get() { return !this.__playing; }, configurable: true });
-  const canAdopt = v => v.autoplay && (!vids.has(v) || v.__adoptable);
+  const canAdopt = v => v.autoplay && !v.__dead && (!vids.has(v) || v.__adoptable);
   const adoptable = () => [...document.querySelectorAll('video, audio')].some(canAdopt);
   const adopt = () => document.querySelectorAll('video, audio').forEach(v => {
     if (!canAdopt(v)) return;
@@ -472,6 +472,7 @@ CLOCK = r"""
       if (realNow() > deadline) {
         for (const v of touched) if (!v.__dead) stalls.push(stall(v, goal(v), 'chain'));
         touched.clear();
+        document.querySelectorAll('video, audio').forEach(v => { if (canAdopt(v)) stalls.push(stall(v, native(v), 'chain')); });
         break;
       }
     }

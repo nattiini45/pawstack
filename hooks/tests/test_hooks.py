@@ -7342,6 +7342,19 @@ class TestMediaQaWebCapture(unittest.TestCase):
                              " const b = document.getElementById('b'); return [r.stalls, b.paused, b.readyState >= 2]; }")
         self.assertEqual(seen, [[], False, True])
 
+    def test_an_autoplay_replacement_left_when_the_drain_runs_out_is_reported(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><video id=c src='v.mp4' muted autoplay></video><script>"
+                                     "const a = document.getElementById('v'), c = document.getElementById('c');"
+                                     "a.addEventListener('seeked', () => { if (!window.__go) return;"
+                                     " c.src = 'c.mp4'; a.currentTime = a.currentTime + 0.01; });"
+                                     "window.__recordFrame = t => { if (t > 0) { window.__go = true; a.currentTime = 0.5; } };</script>")
+        self.clip("c.mp4")
+        page.wait_for_function("document.getElementById('c').readyState >= 2")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [0])
+        stalls = page.evaluate(self.STEP, [100])["stalls"]
+        self.assertIn(("c.mp4", "chain"), [(s["src"].rsplit("/", 1)[-1], s["why"]) for s in stalls], stalls)
+
     def test_a_replacement_that_loads_slowly_is_waited_for(self) -> None:
         wc, page = self.browser_page("<video id=v src='v.mp4' muted autoplay></video><script>window.__recordFrame = t => {"
                                      " if (Math.abs(t - 0.2) > 1e-9) return; const v = document.getElementById('v'); let slow = true;"
