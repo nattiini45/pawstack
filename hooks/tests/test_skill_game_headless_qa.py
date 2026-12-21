@@ -1308,6 +1308,97 @@ class TestUnrealHeadlessGate(unittest.TestCase):
         self.assertFalse(mod.opens_project("UnrealEditor Other Games/Game.uproject", spaced_proj,
                                            argv=["UnrealEditor", "Other Games/Game.uproject"], cwd=str(self.tmp)))
 
+    def test_changed_cwd_build_tools_zero_tests_allow_before_dedup_and_log_identity(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("unreal_gate_f18_test", self.GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # F12: relative path whose cwd changed after launch so cwd/tok no longer exists -> conservatively busy.
+        proj = Path(self.project())
+        unrelated_cwd = self.tmp / "MovedCwd"
+        unrelated_cwd.mkdir()
+        self.assertTrue(mod.opens_project("UnrealEditor Projects/Game.uproject", proj,
+                                          argv=["UnrealEditor", "Projects/Game.uproject"], cwd=str(unrelated_cwd)))
+
+        # F18: relative build tools resolved against cwd, and sibling engine roots not conflated by substring.
+        eng_root = Path(self.engine())
+        sib_root = self.tmp / "UE_copy"
+        (sib_root / "Engine" / "Build" / "BatchFiles").mkdir(parents=True, exist_ok=True)
+        (eng_root / "Engine" / "Binaries" / "DotNET" / "UnrealBuildTool").mkdir(parents=True, exist_ok=True)
+        ubt_rel = "Engine/Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll"
+        (eng_root / ubt_rel).write_text("", encoding="utf-8")
+        sib_uat = sib_root / "Engine" / "Build" / "BatchFiles" / "RunUAT.sh"
+        sib_uat.write_text("", encoding="utf-8")
+
+        p_rel_ubt = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", "dotnet", ubt_rel],
+            cwd=str(eng_root),
+        )
+        p_sib_uat = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", str(sib_uat), "BuildCookRun"],
+        )
+        try:
+            time.sleep(0.3)
+            code, v = self.gate("busy", "--project", str(proj), "--engine", str(eng_root))
+            self.assertEqual(code, 1, v)
+            build_pids = [b["pid"] for b in v["builds"]]
+            self.assertIn(p_rel_ubt.pid, build_pids, v)
+            self.assertNotIn(p_sib_uat.pid, build_pids, "sibling engine UE_copy must not match UE by substring")
+        finally:
+            for p in (p_rel_ubt, p_sib_uat):
+                p.kill()
+                p.wait()
+
+        # F19: explicit zero-test results fail even when --min-tests is omitted and --marker passes.
+        zero_with_marker = "SCRATCH_JOB_OK\n" + self.EMPTY_TESTS_LOG
+        code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--", *self.ue(zero_with_marker, 0))
+        self.assertEqual(code, 1, v)
+        self.assertEqual(v["tests_performed"], 0, v)
+        self.assertTrue(any("0 automation test(s) ran" in f for f in v["fails"]), v)
+        # Non-automation marker-only run (ran is None) still passes.
+        code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--", *self.ue("SCRATCH_JOB_OK\n", 0))
+        self.assertEqual((code, v["tests_performed"]), (0, None), v)
+
+        # F20: allow-list must be evaluated before deduplication so a startup allow does not mask a later failure.
+        dup_err_log = (
+            "[2026.12.21-07.00.01:000][  0]LogFoo: Error: Something failed\n"
+            "[2026.12.21-07.05.00:000][500]LogFoo: Error: Something failed\n"
+            "SCRATCH_JOB_OK\n"
+        )
+        code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK",
+                            "--allow-error", r"\[  0\]LogFoo", "--", *self.ue(dup_err_log, 0))
+        self.assertEqual(code, 1, v)
+        self.assertEqual(len(v["allowed"]), 1, v)
+        self.assertEqual(len(v["errors"]), 1, v)
+
+        # F21: --read-log and --result-file must not alias each other (pre- or post-launch).
+        same_ev = self.tmp / "ev.log"
+        same_ev.write_text("old\n", encoding="utf-8")
+        r_alias = _run_py(self.GATE, ["run", "--timeout", "5", "--read-log", str(same_ev), "--result-file", str(same_ev), "--",
+                                      *self.ue("LogInit: ok\n", 0)], cwd=str(self.tmp))
+        self.assertEqual(r_alias.returncode, 2, r_alias.stdout + r_alias.stderr)
+        self.assertIn("aliases", r_alias.stderr)
+
+        # F22: new-inode log replacement whose prefix matches the old log must be scanned in full.
+        if os.name == "posix":
+            rep_log = self.tmp / "Replace.log"
+            prefix = "LogInit: banner\nSCRATCH_JOB_OK\n"
+            rep_log.write_text(prefix, encoding="utf-8")
+            replacer = self.tmp / "replace_inode.py"
+            replacer.write_text(
+                "import os, pathlib, sys\n"
+                "target = pathlib.Path(sys.argv[1])\n"
+                "tmp = target.with_name(target.name + '.new')\n"
+                "tmp.write_text('LogInit: banner\\nSCRATCH_JOB_OK\\nLogInit: fresh tail\\n', encoding='utf-8')\n"
+                "os.replace(tmp, target)\n",
+                encoding="utf-8",
+            )
+            code, v = self.gate("run", "--timeout", "10", "--marker", "SCRATCH_JOB_OK", "--read-log", str(rep_log), "--",
+                                sys.executable, "-B", str(replacer), str(rep_log))
+            self.assertEqual(code, 0, v)
+
     def test_malformed_allow_error_pattern_is_bad_input(self) -> None:
         for pattern in ("[", "a{999999999999999999}", "", "   "):
             r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "SCRATCH_JOB_OK", "--allow-error", pattern, "--",

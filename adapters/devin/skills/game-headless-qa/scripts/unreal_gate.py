@@ -230,7 +230,8 @@ def opens_project(args: str, proj: Path, argv: list[str] | None = None, cwd: str
                     return True
                 if os.path.exists(joined):
                     continue
-                if tok.lower() == name:
+                base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                if base == name:
                     return True
             else:
                 base = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -239,19 +240,88 @@ def opens_project(args: str, proj: Path, argv: list[str] | None = None, cwd: str
     return False
 
 
+def _path_is_within(candidate: str, root: str) -> bool:
+    cand = os.path.normcase(os.path.realpath(candidate))
+    base = os.path.normcase(os.path.realpath(root))
+    if cand == base:
+        return True
+    prefix = base.rstrip("\\/") + os.sep
+    return cand.startswith(prefix)
+
+
+def _contains_engine_root(args: str, root_str: str) -> bool:
+    if not root_str:
+        return False
+    hay = os.path.normcase(args)
+    needle = os.path.normcase(root_str.rstrip("\\/"))
+    if not needle:
+        return False
+    start = 0
+    while True:
+        idx = hay.find(needle, start)
+        if idx < 0:
+            return False
+        before_ok = (idx == 0 or hay[idx - 1] in ' \t="\'')
+        end = idx + len(needle)
+        after_ok = (end == len(hay) or hay[end] in ' \t"\'\\/')
+        if before_ok and after_ok:
+            return True
+        start = idx + 1
+
+
+def uses_engine(args: str, engine: Path, argv: list[str] | None = None, cwd: str | None = None) -> bool:
+    """True when a build-tool process runs from this engine root (by path components, resolving relative paths)."""
+    raw_eng = str(engine)
+    real_eng = os.path.realpath(engine)
+    if argv is None:
+        if _contains_engine_root(args, raw_eng) or _contains_engine_root(args, real_eng):
+            return True
+        tokens = _split_cmdline_tokens(args)
+    else:
+        tokens = argv
+    for raw in tokens:
+        if raw.startswith("-") and "=" in raw:
+            candidates = [raw.split("=", 1)[1].strip("\"'")]
+        else:
+            candidates = [raw]
+            if "=" in raw:
+                candidates.append(raw.split("=", 1)[1].strip("\"'"))
+        for tok in candidates:
+            if not tok:
+                continue
+            if os.path.isabs(tok) or WIN_DRIVE_ABS.match(tok):
+                if WIN_DRIVE_ABS.match(tok) and not WINDOWS:
+                    t_norm = tok.replace("\\", "/").lower()
+                    e_norm = raw_eng.replace("\\", "/").rstrip("/").lower()
+                    if t_norm == e_norm or t_norm.startswith(e_norm + "/"):
+                        return True
+                elif _path_is_within(tok, real_eng):
+                    return True
+            elif BUILD.search(tok) or "/" in tok or "\\" in tok:
+                if cwd is not None:
+                    joined = os.path.join(cwd, tok)
+                    if _path_is_within(joined, real_eng):
+                        return True
+                    if BUILD.search(tok) and not os.path.exists(joined):
+                        return True
+                elif BUILD.search(tok):
+                    return True
+    return False
+
+
 def cmd_busy(a) -> dict:
     proj = Path(a.project)
     if proj.suffix.lower() != ".uproject":
         raise BadInput("--project takes the .uproject file")
+    eng = Path(a.engine) if a.engine else None
     me = {os.getpid(), os.getppid(), *a.mine}
     editors, builds = [], []
     for pid, args, argv, cwd in processes():
         if pid in me or gate_wrapper(args):
             continue
-        low = args.lower()
         if EDITOR.search(args) and opens_project(args, proj, argv=argv, cwd=cwd):
             editors.append({"pid": pid, "args": args[:300]})
-        elif a.engine and BUILD.search(args) and str(Path(a.engine).resolve()).lower() in low:
+        elif eng is not None and BUILD.search(args) and uses_engine(args, eng, argv=argv, cwd=cwd):
             builds.append({"pid": pid, "args": args[:300]})
     fails = []
     if editors:
@@ -455,6 +525,8 @@ def cmd_run(a) -> dict:
     for label, evidence in (("--read-log", a.read_log), ("--result-file", a.result_file)):
         if a.log and evidence and same_path(a.log, evidence):
             raise BadInput(f"--log {a.log} aliases {label} {evidence}: the captured stdout would overwrite the evidence; write the log elsewhere")
+    if a.read_log and a.result_file and same_path(a.read_log, a.result_file):
+        raise BadInput(f"--read-log {a.read_log} aliases --result-file {a.result_file}: the project log and result file must be distinct")
     log_path = Path(a.read_log) if a.read_log else None
     result_path = Path(a.result_file) if a.result_file else None
     log_before = None
@@ -480,6 +552,8 @@ def cmd_run(a) -> dict:
         result_before = st
     started = time.time_ns()
     code, out, complete = run_bounded(a.cmd, a.timeout)
+    if a.read_log and a.result_file and same_path(a.read_log, a.result_file):
+        raise BadInput(f"--read-log {a.read_log} aliases --result-file {a.result_file}: the project log and result file must be distinct")
     if a.log:
         for label, evidence in (("--read-log", a.read_log), ("--result-file", a.result_file)):
             if evidence and same_path(a.log, evidence):
@@ -507,22 +581,35 @@ def cmd_run(a) -> dict:
                 raw = None
             if raw is not None:
                 if (log_before is not None and log_before_sha is not None
+                        and (after[0], after[1]) == (log_before[0], log_before[1])
                         and len(raw) >= log_before_len
                         and hashlib.sha256(raw[:log_before_len]).hexdigest() == log_before_sha):
                     raw = raw[log_before_len:]
                 out += "\n" + raw.decode("utf-8", errors="replace")
     lines = out.splitlines()
-    errors, allowed, materials, seen = [], [], [], set()
+    errors, allowed, materials = [], [], []
+    seen_materials: set[str] = set()
+    seen_errors: set[str] = set()
+    seen_allowed: set[str] = set()
     for ln in lines:
         key = LINE_PREFIX.sub("", ln).strip()
-        if key in seen:
-            continue
+        is_allowed = any(r.search(ln) for r in allow)
         if MATERIAL_FAIL.search(ln):
-            seen.add(key)
-            (allowed if any(r.search(ln) for r in allow) else materials).append(key[:300])
+            if is_allowed:
+                if key not in seen_allowed:
+                    seen_allowed.add(key)
+                    allowed.append(key[:300])
+            elif key not in seen_materials:
+                seen_materials.add(key)
+                materials.append(key[:300])
         elif LOG_ERROR.search(ln):
-            seen.add(key)
-            (allowed if any(r.search(ln) for r in allow) else errors).append(key[:300])
+            if is_allowed:
+                if key not in seen_allowed:
+                    seen_allowed.add(key)
+                    allowed.append(key[:300])
+            elif key not in seen_errors:
+                seen_errors.add(key)
+                errors.append(key[:300])
     uat = [int(m.group(1)) for m in UAT_EXIT.finditer(out)]
     uat_nonzero = sorted({v for v in uat if v != 0})
     if code is None:
@@ -588,6 +675,8 @@ def cmd_run(a) -> dict:
                          f"{a.min_tests} test(s) asked for checks nothing")
         elif ran < a.min_tests:
             fails.append(f"{ran} automation test(s) ran, expected at least {a.min_tests}: a filter that matches nothing passes empty")
+    elif ran == 0:
+        fails.append("0 automation test(s) ran: a filter that matches nothing passes empty")
     if failed_tests:
         fails.append(f"{failed_tests} automation test(s) failed")
     return {"mode": "run", "ok": not fails, "fails": fails, "exit": code, "uat_exit": uat[-1] if uat else None,
