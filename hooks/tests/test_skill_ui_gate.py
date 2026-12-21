@@ -54,7 +54,8 @@ GATE_FILES = {
     "gate/fixtures/urlbar.html", "gate/fixtures/tworoots.html", "gate/fixtures/fieldset.html",
     "gate/fixtures/contents.html", "gate/fixtures/urlbadge.html", "gate/fixtures/shared.html", "gate/fixtures/delayed.html",
     "gate/fixtures/footer.html", "gate/fixtures/nested.html", "gate/fixtures/nofilled.html",
-    "gate/fixtures/twoviews.html", "gate/fixtures/urlplain.html",
+    "gate/fixtures/twoviews.html", "gate/fixtures/navtab.html", "gate/fixtures/tabselected.html",
+    "gate/fixtures/twoviewstate.html", "gate/fixtures/twoviewerror.html", "gate/fixtures/urlplain.html",
     "gate/fixtures/responsive.html", "gate/fixtures/twotext.html", "gate/fixtures/urlretry.html",
     "gate/fixtures/urlheading.html", "gate/fixtures/sharedhead.html", "gate/fixtures/urlcount.html",
     "gate/fixtures/alonetext.html", "gate/fixtures/iconretry.html", "gate/fixtures/imgretry.html",
@@ -62,7 +63,7 @@ GATE_FILES = {
     "gate/fixtures/nestedref.html", "gate/fixtures/visref.html", "gate/fixtures/urlaside.html",
     "gate/fixtures/veiled.html", "gate/fixtures/collapsed.html",
 }
-SELF_TEST_CHECKS = 100
+SELF_TEST_CHECKS = 105
 
 
 def run_tool(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:

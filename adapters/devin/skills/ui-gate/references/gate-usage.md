@@ -6,9 +6,13 @@ Run from `<scratch>/gate` after `npm ci`. Exit 0 is `RESULT: PASS` (no errors), 
 ```
 node run.mjs <page.html|url> [--type landing|app|report] [--dark] [--audit|--tokens] [--states a,b]
              [--no-interact] [--no-break] [--out dir] [--design DESIGN.md] [--allow-http-error]
+node run.mjs http://127.0.0.1:5173/ --type app --dark --design /abs/to/project/DESIGN.md   # preview URL
+node compare.mjs a.html b.html c.html [--type landing|app|report] [--out dir] [--states a,b] [--design DESIGN.md]
 ```
 
 - **Target:** a built HTML file or a URL. For a framework app, start its dev or preview server and pass the URL; the gate checks what the browser gets, not the source. A URL that answers HTTP 400 or above fails the run before any check (`--allow-http-error` checks an error page on purpose).
+- **Preview URLs and `--design`:** the gate reads the nearest `DESIGN.md` above the page or URL, which for a preview URL is not the project. Pass `--design` with the absolute path of the project's `DESIGN.md` when the project has one (otherwise its bans and ignores are never evaluated), or run `<scratch>/gate/run.mjs` by absolute path from the project root so the lookup walks the project tree. `--design` on a file that does not exist exits 2.
+- **Variants:** `compare.mjs` runs each page with the same `--type`, `--states` and `--design` as the comparison and writes their results side by side; two URL-state variants can be compared with `--states filled,error --design <project DESIGN.md>`.
 - **Options:** `--type=app` equals `--type app` (also `--out`, `--design`, `--states`); a bare flag given a value (`--no-interact=false`, or `--no-interact false`, which reads as a second page), an option the gate does not know, a valued option given twice or without a value (`--out` last, `--states --no-break`), or more than one page exits 2.
 - **`--type`:** `landing` (default), `app` (requires view states) or `report` (always adds dark); anything else exits 2.
 - **`--dark`:** repeats every width with `prefers-color-scheme: dark`.

@@ -1,4 +1,4 @@
-<!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails/gate/fixtures/tokens.css, fixtures/base.css, fixtures/clean.html, fixtures/app.html, fixtures/bad.html, fixtures/plain.html, fixtures/DESIGN.md, plus pawstack's own fixtures/shift.html, fixtures/remove.html, fixtures/twins.html, fixtures/inline.html, fixtures/imported.html, fixtures/xorigin.html, fixtures/ignore.html, fixtures/scope.html, fixtures/split.html, fixtures/pinned.html, fixtures/loadfirst.html, fixtures/retry.html, fixtures/escape.html, fixtures/motion.html, fixtures/reduced.css, fixtures/login.html, fixtures/retitle.html, fixtures/proto.html, fixtures/toolbar.html, fixtures/urlbar.html, fixtures/tworoots.html, fixtures/fieldset.html, fixtures/contents.html, fixtures/urlbadge.html, fixtures/shared.html, fixtures/delayed.html, fixtures/footer.html, fixtures/nested.html, fixtures/nofilled.html, fixtures/twoviews.html, fixtures/urlplain.html, fixtures/responsive.html, fixtures/twotext.html, fixtures/urlretry.html, fixtures/urlheading.html, fixtures/sharedhead.html, fixtures/urlcount.html, fixtures/alonetext.html, fixtures/iconretry.html, fixtures/imgretry.html, fixtures/explain.html, fixtures/labelimg.html, fixtures/hiddenalt.html, fixtures/nestedref.html, fixtures/visref.html, fixtures/urlaside.html, fixtures/veiled.html, fixtures/collapsed.html, fixtures/wide.html. Changes: clean.html, app.html and bad.html link fixture-local tokens.css and base.css (pawstack's own CSS, written fresh) instead of the upstream themes and primitives.css; Google Fonts links removed so the self-test runs offline on system fonts; app.html drops data-tip; bad.html's sample person name is replaced with a made-up one; plain.html's title is reworded for the audit default; DESIGN.md unchanged. tokens.css, base.css, shift.html (a header link hidden in one state), remove.html (a header link removed in one state), twins.html (two same-named header links, the first hidden in one state), ignore.html (a link styled as a button beside a real button), scope.html (a title that moves outside .exception in one state and sits inside it in another), imported.html (tokens through @import), split.html (one off-token colour in two ignored places), pinned.html (a data-stable title), loadfirst.html (opens in loading), retry.html (retry hidden on phones), escape.html (a state named with ../), motion.html with reduced.css (reduced motion in an import), login.html (password, text, editable, wrapped-editor, CSS-forced draft, preselected select and GET-form fields for the walk), urlbar.html (a ?state= error beside a Settings toolbar), tworoots.html (an error view beside another view's button), fieldset.html (a retry in a disabled fieldset), contents.html (a display: contents error block with a retry), urlbadge.html (a ?state= error whose toolbar label changes), shared.html (a toolbar block shared by filled and error), delayed.html (a button that appears above Save after a second), footer.html (a retry in the error block's own footer), nested.html (a nested view inside the error block), nofilled.html (no filled state, a toolbar block shared by loading and error), twoviews.html (two views in error, one with a retry), urlplain.html (a ?state= page with a Settings button in a plain div), responsive.html (a desktop and a phone view, one hidden at each width), twotext.html (two views in error, only one saying what failed, the other keeping its heading), urlretry.html (a ?state= page whose error adds a retry), urlheading.html (a ?state= error with a retry alone under a heading shown on every view), sharedhead.html (no filled view; a heading in a block shared by loading and error), urlcount.html (a ?state= page whose Inbox button outside the chrome loses its count), alonetext.html (no filled view; an explanation nested in a loading/error wrapper, and a view with only a loading block), iconretry.html (a ?state= page whose icon-only Settings becomes an icon-only Retry), imgretry.html (the same with image-only buttons told apart by alt text), explain.html (a heading in a loading/error block beside a filled view, a nested explanation, a retry labelled by a sibling span, a switch labelled by a span, a listbox labelled by a span, one with a fallback role list, a splitter labelled by a span, one taking focus only by script, a focusable native rule), labelimg.html (an empty button labelled by an image whose alt turns from Settings to Retry), hiddenalt.html (an Open button whose hidden image's alt changes), nestedref.html (an empty button whose hidden label holds a nested hidden image), visref.html (a Settings label made visible inside a hidden wrapper gains a hidden Retry image), urlaside.html (a ?state= error adding links only in a roled aside and footer), veiled.html (a label's visible text under an invisible wrapper turns from Settings to Retry), collapsed.html (a visibility: collapse label turns from Settings to Retry), retitle.html (a title retitled without data-stable), proto.html (a state named __proto__), toolbar.html (an error state beside a toolbar), wide.html (wide rows in and outside an ignored block), inline.html (tokens only inline on <html>) and xorigin.html (token CSS from another origin) are pawstack's own files. Licence notice: NOTICE.md in this skill's folder. -->
+<!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails/gate/fixtures/tokens.css, fixtures/base.css, fixtures/clean.html, fixtures/app.html, fixtures/bad.html, fixtures/plain.html, fixtures/DESIGN.md, plus pawstack's own fixtures/shift.html, fixtures/remove.html, fixtures/twins.html, fixtures/inline.html, fixtures/imported.html, fixtures/xorigin.html, fixtures/ignore.html, fixtures/scope.html, fixtures/split.html, fixtures/pinned.html, fixtures/loadfirst.html, fixtures/retry.html, fixtures/escape.html, fixtures/motion.html, fixtures/reduced.css, fixtures/login.html, fixtures/retitle.html, fixtures/proto.html, fixtures/toolbar.html, fixtures/urlbar.html, fixtures/tworoots.html, fixtures/fieldset.html, fixtures/contents.html, fixtures/urlbadge.html, fixtures/shared.html, fixtures/delayed.html, fixtures/footer.html, fixtures/nested.html, fixtures/nofilled.html, fixtures/twoviews.html, fixtures/urlplain.html, fixtures/responsive.html, fixtures/twotext.html, fixtures/urlretry.html, fixtures/urlheading.html, fixtures/sharedhead.html, fixtures/urlcount.html, fixtures/alonetext.html, fixtures/iconretry.html, fixtures/imgretry.html, fixtures/explain.html, fixtures/labelimg.html, fixtures/hiddenalt.html, fixtures/nestedref.html, fixtures/visref.html, fixtures/urlaside.html, fixtures/veiled.html, fixtures/collapsed.html, fixtures/wide.html. Changes: clean.html, app.html and bad.html link fixture-local tokens.css and base.css (pawstack's own CSS, written fresh) instead of the upstream themes and primitives.css; Google Fonts links removed so the self-test runs offline on system fonts; app.html drops data-tip; bad.html's sample person name is replaced with a made-up one; plain.html's title is reworded for the audit default; DESIGN.md unchanged. tokens.css, base.css, shift.html (a header link hidden in one state), remove.html (a header link removed in one state), twins.html (two same-named header links, the first hidden in one state), ignore.html (a link styled as a button beside a real button), scope.html (a title that moves outside .exception in one state and sits inside it in another), imported.html (tokens through @import), split.html (one off-token colour in two ignored places), pinned.html (a data-stable title), loadfirst.html (opens in loading), retry.html (retry hidden on phones), escape.html (a state named with ../), motion.html with reduced.css (reduced motion in an import), login.html (password, text, editable, wrapped-editor, CSS-forced draft, preselected select and GET-form fields for the walk), urlbar.html (a ?state= error beside a Settings toolbar), tworoots.html (an error view beside another view's button), fieldset.html (a retry in a disabled fieldset), contents.html (a display: contents error block with a retry), urlbadge.html (a ?state= error whose toolbar label changes), shared.html (a toolbar block shared by filled and error), delayed.html (a button that appears above Save after a second), footer.html (a retry in the error block's own footer), nested.html (a nested view inside the error block), nofilled.html (no filled state, a toolbar block shared by loading and error), twoviews.html (two views in error, one with a retry), urlplain.html (a ?state= page with a Settings button in a plain div), responsive.html (a desktop and a phone view, one hidden at each width), twotext.html (two views in error, only one saying what failed, the other keeping its heading), urlretry.html (a ?state= page whose error adds a retry), urlheading.html (a ?state= error with a retry alone under a heading shown on every view), sharedhead.html (no filled view; a heading in a block shared by loading and error), urlcount.html (a ?state= page whose Inbox button outside the chrome loses its count), alonetext.html (no filled view; an explanation nested in a loading/error wrapper, and a view with only a loading block), iconretry.html (a ?state= page whose icon-only Settings becomes an icon-only Retry), imgretry.html (the same with image-only buttons told apart by alt text), explain.html (a heading in a loading/error block beside a filled view, a nested explanation, a retry labelled by a sibling span, a switch labelled by a span, a listbox labelled by a span, one with a fallback role list, a splitter labelled by a span, one taking focus only by script, a focusable native rule), labelimg.html (an empty button labelled by an image whose alt turns from Settings to Retry), hiddenalt.html (an Open button whose hidden image's alt changes), nestedref.html (an empty button whose hidden label holds a nested hidden image), visref.html (a Settings label made visible inside a hidden wrapper gains a hidden Retry image), urlaside.html (a ?state= error adding links only in a roled aside and footer), veiled.html (a label's visible text under an invisible wrapper turns from Settings to Retry), collapsed.html (a visibility: collapse label turns from Settings to Retry), retitle.html (a title retitled without data-stable), proto.html (a state named __proto__), toolbar.html (an error state beside a toolbar), wide.html (wide rows in and outside an ignored block), inline.html (tokens only inline on <html>) and xorigin.html (token CSS from another origin) are pawstack's own files. Also pawstack's own: navtab.html (a link-backed tab that navigates), tabselected.html (the selected tab does nothing while an inactive tab ignores clicks), twoviewstate.html (two views, only one declaring error), twoviewerror.html (two error views, one marked .readonly). Licence notice: NOTICE.md in this skill's folder. -->
 # Gate fixtures
 
 Pages the self-test runs: `clean.html` (landing) and `app.html` (app with six view states, a popover menu and a dialog) must pass with zero errors; `bad.html` must trip every rule id in `test.mjs`; `plain.html` has no token file and is read in audit mode. `tokens.css` and `base.css` exist only for these pages; they are not a theme to ship.
@@ -2028,6 +2028,116 @@ verb: delete
       document.getElementById('tool-name').textContent = 'Retry';
     }
   </script>
+</body>
+</html>
+```
+
+
+## gate/fixtures/navtab.html
+
+<!-- embedded-file: gate/fixtures/navtab.html sha256=297afaab93dadf6f16717e1d6f26f4b335c655c970877a900c506e498b58a95c -->
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings: a tab backed by a link navigates to another document</title>
+  <style>body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #111; background: #fff; }</style>
+</head>
+<body>
+  <main>
+    <h1>Settings</h1>
+    <div role="tablist"><a role="tab" aria-selected="true" id="keep" href="#">General</a><a role="tab" aria-selected="false" id="goto" href="plain.html">Plain</a></div>
+    <p>The second tab opens another page instead of switching panels.</p>
+  </main>
+</body>
+</html>
+```
+
+## gate/fixtures/tabselected.html
+
+<!-- embedded-file: gate/fixtures/tabselected.html sha256=b5d721028a0fbb538bd959c6fc2ca3924f34c51d73bc397fa671c12a94f7cff3 -->
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Builds: the selected tab is already showing its panel; the inactive one ignores clicks</title>
+  <style>body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #111; background: #fff; }
+    [role="tab"][aria-selected="true"] { font-weight: 600; }</style>
+</head>
+<body>
+  <main>
+    <h1>Builds</h1>
+    <div role="tablist">
+      <button type="button" role="tab" aria-selected="true" id="tab-on">Active</button>
+      <button type="button" role="tab" aria-selected="false" id="tab-off">Inactive</button>
+    </div>
+    <div role="tabpanel">Twelve builds ran today.</div>
+  </main>
+</body>
+</html>
+```
+
+## gate/fixtures/twoviewstate.html
+
+<!-- embedded-file: gate/fixtures/twoviewstate.html sha256=fb520dfc098cf471baa0d6a169ff0b21fbba5fe4f743cedcfc989c1c09820067 -->
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Builds: two views, only the first declares every required state</title>
+  <style>body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #111; background: #fff; }</style>
+</head>
+<body>
+  <main>
+    <section id="first" data-states="filled loading empty error">
+      <h1>Builds</h1>
+      <div data-when="filled">Twelve builds ran today.</div>
+      <div data-when="loading" class="spinner">Loading…</div>
+      <div data-when="empty">No builds yet. <button type="button">Start a build</button></div>
+      <div data-when="error">The build service did not answer. <button type="button">Try again</button></div>
+    </section>
+    <section id="second" data-states="filled loading empty">
+      <h2>History</h2>
+      <div data-when="filled">No older builds.</div>
+      <div data-when="loading" class="spinner">Loading…</div>
+      <div data-when="empty">Nothing to show. <button type="button">Run one</button></div>
+    </section>
+  </main>
+</body>
+</html>
+```
+
+## gate/fixtures/twoviewerror.html
+
+<!-- embedded-file: gate/fixtures/twoviewerror.html sha256=3783dddfe4f567da81ce28f8f233a5bdd1ead78a8b1eb58ad14cfd60d1153039 -->
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Builds: two views in error, one of them marked .readonly</title>
+  <style>body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; color: #111; background: #fff; }</style>
+</head>
+<body>
+  <main>
+    <section id="one" class="readonly" data-states="filled error" data-state="error">
+      <h1>Builds</h1>
+      <div data-when="filled">Twelve builds ran today.</div>
+      <div data-when="error">The build service did not answer in time.</div>
+    </section>
+    <section id="two" data-states="filled error" data-state="error">
+      <h2>History</h2>
+      <div data-when="filled">No older builds.</div>
+      <div data-when="error">The history service did not answer in time.</div>
+    </section>
+  </main>
 </body>
 </html>
 ```

@@ -1,4 +1,4 @@
-<!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails/gate/interact.mjs, states.mjs, test.mjs. Changes: states.mjs: the S01 message points at references/gate-usage.md (upstream: archetypes/app.md); S03 matches stable elements by the identity key from probe.mjs (data-stable, else id, else tag, classes and text; element path when the text changes), and a stable element shown in filled but missing in another state is an S03 warning (upstream: silently skipped); every state, filled included, is audited, and S03-S05 run per width against that width's own filled view (upstream: filled never audited, states compared at 1440 only); S05 checks each view on screen on its own, its error text included (upstream: one page-wide text count); state screenshots are named state-<position>-<filename-safe name> (upstream: the page-provided name, which could point outside the output folder); a scoped ignore drops each element it covers before S03 and B13 count them. interact.mjs: findings record ignore-scope membership. test.mjs: reports go to out/selftest-* beside test.mjs (upstream: the OS temp dir); checks guard the page-matched ignore selector (ignore.html), its state (scope.html) and per-element ignores in a group (split.html), data-stable identity (pinned.html), the audited filled state (loadfirst.html), phone-only states (retry.html), page-named screenshot paths (escape.html), a CRLF DESIGN.md, imported reduced-motion rules (motion.html), no password echo in the walk (login.html), a neighbour removed in one state (remove.html), same-named twins (twins.html), imported tokens (imported.html), per-path and per-URL output folders and a compare run with a failed variant; a run that writes no report counts as FAIL instead of crashing; the clean pages must also report tokens mode; plain.html is checked in audit mode by default and must stop at R00 with --tokens (upstream: --audit, and R00 with no flag); runs are asynchronous so a local fixture server can answer, and four checks were added: --type appl exits 2, shift.html's moving title is caught, inline.html's inline tokens are checked, xorigin.html's unreadable token sheet is reported. states.mjs: state names are kept in a prototype-free map (a state named __proto__ is compared), and scoped ignores drop overflowing elements before three K01 examples are kept. interact.mjs: B01-B06, B12 and M07 carry the ignore membership read during the hover, press or click (upstream: no ignores). test.mjs also checks --type=app, unknown options and values on bare flags, S05 beside a toolbar in ?state= mode (urlbar.html), in another view (tworoots.html), behind a disabled fieldset (fieldset.html), in a display: contents block (contents.html), behind a toolbar whose label changes (urlbadge.html) or in a block shared with filled (shared.html), a control appearing above a numbered one (delayed.html), a stranger on a dead walk's port, a chosen select option, a start that times out, a retry in an error block's footer (footer.html), a nested view (nested.html), no filled view (nofilled.html), two views in error (twoviews.html), ?state= without filled (urlplain.html), a view hidden at one width (responsive.html), one view's error text (twotext.html), a direct ?state= link (urlretry.html), a stalled or refusing live walk, a reused walk pid, a walk pid no tool can identify, a heading kept in an error view, with ?state= (urlheading.html), a cut ps line, a start record whose pid was reused or that came from another machine or reading, a heading in a block shared with another state (sharedhead.html), a button whose count changes (urlcount.html), an explanation nested in a shared wrapper and a view with only a loading block (alonetext.html), icon-only buttons (iconretry.html), image-only buttons (imgretry.html), a shared-block heading beside a filled view and a retry labelled by a sibling span and a switch's or listbox's label (explain.html), a hidden label's nested image (nestedref.html), a fallback role list and a splitter's label, tabindex -1 or a focusable hr too (explain.html), a collapsed referenced label (collapsed.html), roled asides and footers (urlaside.html), visible text under an invisible label wrapper (veiled.html), a label made visible inside a hidden wrapper (visref.html), a button labelled by an image (labelimg.html), a hidden image's alt (hiddenalt.html), ps start times under another time zone, a silent port, an orphaned walk, and walk tests that run a private copy of walk.mjs so a walk already open in the folder gets nothing, a second page argument, missing or repeated option values, editor text forced visible by CSS, a dead walk's state, editable areas, an editor wrapper's label, GET-form addresses and second or overlapping starts in the walk, HTTP error previews, retitle.html, proto.html, toolbar.html, wide.html, hover-only ignores, R09 kept at both widths and no text-field echo in the walk. Licence notice: NOTICE.md in this skill's folder. -->
+<!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails/gate/interact.mjs, states.mjs, test.mjs. Changes: states.mjs: the S01 message points at references/gate-usage.md (upstream: archetypes/app.md); S03 matches stable elements by the identity key from probe.mjs (data-stable, else id, else tag, classes and text; element path when the text changes), and a stable element shown in filled but missing in another state is an S03 warning (upstream: silently skipped); every state, filled included, is audited, and S03-S05 run per width against that width's own filled view (upstream: filled never audited, states compared at 1440 only); S05 checks each view on screen on its own, its error text included (upstream: one page-wide text count); state screenshots are named state-<position>-<filename-safe name> (upstream: the page-provided name, which could point outside the output folder); a scoped ignore drops each element it covers before S03 and B13 count them. interact.mjs: findings record ignore-scope membership. test.mjs: reports go to out/selftest-* beside test.mjs (upstream: the OS temp dir); checks guard the page-matched ignore selector (ignore.html), its state (scope.html) and per-element ignores in a group (split.html), data-stable identity (pinned.html), the audited filled state (loadfirst.html), phone-only states (retry.html), page-named screenshot paths (escape.html), a CRLF DESIGN.md, imported reduced-motion rules (motion.html), no password echo in the walk (login.html), a neighbour removed in one state (remove.html), same-named twins (twins.html), imported tokens (imported.html), per-path and per-URL output folders and a compare run with a failed variant; a run that writes no report counts as FAIL instead of crashing; the clean pages must also report tokens mode; plain.html is checked in audit mode by default and must stop at R00 with --tokens (upstream: --audit, and R00 with no flag); runs are asynchronous so a local fixture server can answer, and four checks were added: --type appl exits 2, shift.html's moving title is caught, inline.html's inline tokens are checked, xorigin.html's unreadable token sheet is reported. states.mjs: state names are kept in a prototype-free map (a state named __proto__ is compared), and scoped ignores drop overflowing elements before three K01 examples are kept. interact.mjs: B01-B06, B12 and M07 carry the ignore membership read during the hover, press or click (upstream: no ignores). test.mjs also checks --type=app, unknown options and values on bare flags, S05 beside a toolbar in ?state= mode (urlbar.html), in another view (tworoots.html), behind a disabled fieldset (fieldset.html), in a display: contents block (contents.html), behind a toolbar whose label changes (urlbadge.html) or in a block shared with filled (shared.html), a control appearing above a numbered one (delayed.html), a stranger on a dead walk's port, a chosen select option, a start that times out, a retry in an error block's footer (footer.html), a nested view (nested.html), no filled view (nofilled.html), two views in error (twoviews.html), ?state= without filled (urlplain.html), a view hidden at one width (responsive.html), one view's error text (twotext.html), a direct ?state= link (urlretry.html), a stalled or refusing live walk, a reused walk pid, a walk pid no tool can identify, a heading kept in an error view, with ?state= (urlheading.html), a cut ps line, a start record whose pid was reused or that came from another machine or reading, a heading in a block shared with another state (sharedhead.html), a button whose count changes (urlcount.html), an explanation nested in a shared wrapper and a view with only a loading block (alonetext.html), icon-only buttons (iconretry.html), image-only buttons (imgretry.html), a shared-block heading beside a filled view and a retry labelled by a sibling span and a switch's or listbox's label (explain.html), a hidden label's nested image (nestedref.html), a fallback role list and a splitter's label, tabindex -1 or a focusable hr too (explain.html), a collapsed referenced label (collapsed.html), roled asides and footers (urlaside.html), visible text under an invisible label wrapper (veiled.html), a label made visible inside a hidden wrapper (visref.html), a button labelled by an image (labelimg.html), a hidden image's alt (hiddenalt.html), ps start times under another time zone, a silent port, an orphaned walk, and walk tests that run a private copy of walk.mjs so a walk already open in the folder gets nothing, a second page argument, missing or repeated option values, editor text forced visible by CSS, a dead walk's state, editable areas, an editor wrapper's label, GET-form addresses and second or overlapping starts in the walk, HTTP error previews, retitle.html, proto.html, toolbar.html, wide.html, hover-only ignores, R09 kept at both widths and no text-field echo in the walk. states.mjs: S01/S02 are checked per markup view and S05 carries each view's ignore membership; interact.mjs treats a navigating trigger as a response and exempts an already-selected tab from B05; test.mjs covers twoviewstate.html, navtab.html, tabselected.html, twoviewerror.html, and compare forwarding --states and --design to URL-state variants. Licence notice: NOTICE.md in this skill's folder. -->
 # Gate checks
 
 `interact.mjs` uses the page (hover, press, click triggers, Escape, Tab, wheel) and films six-frame motion strips; `states.mjs` flips view states, runs the break pass and the no-copy shot; `test.mjs` is the self-test: in `node test.mjs` every check must print `ok` and the run must exit 0.
@@ -12,7 +12,7 @@ python3 scripts/embedded_files.py extract references/gate-*.md --out <scratch>
 
 ## gate/interact.mjs
 
-<!-- embedded-file: gate/interact.mjs sha256=1f7d8344fb99751d8ceb09efea5884c0fa9da85232d83378d8d8c53358ba3b77 -->
+<!-- embedded-file: gate/interact.mjs sha256=d11887923d6180070c577a07ffc92b458cf4a434ea4eef5601a59012320cca5d -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); no behaviour change.
 // Uses the page instead of looking at it: hover, press, click, Tab, wheel.
@@ -21,6 +21,8 @@ import { join } from 'node:path';
 
 const frame = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'trigger';
+// A navigation commit destroys the old document's context: a destroyed context is only tolerated when the document changed.
+const destroyed = (e) => /Execution context was destroyed|Cannot find context|Frame was detached|Target page, context or browser has been closed/i.test(String(e && e.message || e));
 
 // Six frames of whatever is paused right now, from start to end.
 async function film(page, end) {
@@ -77,34 +79,56 @@ export async function interact(page, { load, outDir, ignores = [] }) {
     await load();
     const pt = await page.evaluate((k) => window.__gate.arm(k), i);
     if (!pt) continue;
-    await page.mouse.click(pt.x, pt.y);
-    await frame(page);
-    let st = await page.evaluate(() => window.__gate.hold());
-    if (!st.responded) {
-      await page.evaluate(() => window.__gate.release());
-      await page.waitForTimeout(100);
-      st = await page.evaluate(() => window.__gate.hold());
-      if (!st.responded) { add('B05', 'error', triggers[i].sel, 'nothing changes within 100ms of the click. Show the result (or a pressed/loading state) at once.', st.in); continue; }
-    }
-    if (st.moved) add('B06', 'error', triggers[i].sel, 'the trigger itself moves when toggled. A state change must not shift what was just clicked.', st.in);
-    const rows = [];
-    if (st.end > 0) rows.push(['open', await film(page, st.end)]);
-    await page.evaluate(() => window.__gate.release());
-    await frame(page);
-    if (st.opened) {
-      await page.keyboard.press('Escape');
+    let navigated = false;
+    const onNav = (f) => { if (f === page.mainFrame()) navigated = true; };
+    page.on('framenavigated', onNav);
+    try {
+      await page.mouse.click(pt.x, pt.y);
       await frame(page);
-      const back = await page.evaluate(() => { const g = window.__gate, s = g.hold(); return { ...s, stillOpen: g.open().length > g.openBefore }; });
-      if (back.stillOpen) add('B12', 'error', triggers[i].sel, 'Escape does not close what it opened', back.in);
-      else {
-        if (back.end > 0) rows.push(['close', await film(page, back.end)]);
-        if (st.end > 0 && back.end > st.end) add('M07', 'warn', triggers[i].sel, `closes in ${back.end}ms but opens in ${st.end}ms. Exits should be the shorter of the two.`, back.in);
+      if (navigated) continue; // a committed document change is a response; the old document's probes do not apply
+      let st = await page.evaluate(() => window.__gate.hold());
+      if (!st.responded) {
+        await page.evaluate(() => window.__gate.release());
+        await page.waitForTimeout(100);
+        if (navigated) continue;
+        st = await page.evaluate(() => window.__gate.hold());
+        if (!st.responded) {
+          await page.evaluate(() => window.__gate.release());
+          if (st.selected) continue; // an already-selected tab keeps its panel; that is correct, not unresponsive
+          add('B05', 'error', triggers[i].sel, 'nothing changes within 100ms of the click. Show the result (or a pressed/loading state) at once.', st.in);
+          continue;
+        }
       }
-    }
-    if (rows.length) {
-      const file = join(outDir, `motion-${i + 1}-${slug(triggers[i].sel)}.png`);
-      await strip(page.context(), rows, file);
-      shots.push(file);
+      if (navigated) continue;
+      if (st.moved) add('B06', 'error', triggers[i].sel, 'the trigger itself moves when toggled. A state change must not shift what was just clicked.', st.in);
+      const rows = [];
+      if (st.end > 0) rows.push(['open', await film(page, st.end)]);
+      await page.evaluate(() => window.__gate.release());
+      await frame(page);
+      if (st.opened) {
+        await page.keyboard.press('Escape');
+        await frame(page);
+        const back = await page.evaluate(() => { const g = window.__gate, s = g.hold(); return { ...s, stillOpen: g.open().length > g.openBefore }; });
+        if (back.stillOpen) add('B12', 'error', triggers[i].sel, 'Escape does not close what it opened', back.in);
+        else {
+          if (back.end > 0) rows.push(['close', await film(page, back.end)]);
+          if (st.end > 0 && back.end > st.end) add('M07', 'warn', triggers[i].sel, `closes in ${back.end}ms but opens in ${st.end}ms. Exits should be the shorter of the two.`, back.in);
+        }
+      }
+      if (rows.length) {
+        const file = join(outDir, `motion-${i + 1}-${slug(triggers[i].sel)}.png`);
+        await strip(page.context(), rows, file);
+        shots.push(file);
+      }
+    } catch (e) {
+      if (!destroyed(e)) throw e;
+      await page.waitForLoadState('domcontentloaded', { timeout: 2000 }).catch(() => {});
+      let now = null;
+      try { now = await page.evaluate(() => performance.timeOrigin); } catch { /* still navigating */ }
+      if (now !== null && now === pt.doc) throw e; // same document: a real failure, not navigation
+      continue;
+    } finally {
+      page.off('framenavigated', onNav);
     }
   }
 
@@ -138,7 +162,7 @@ export async function interact(page, { load, outDir, ignores = [] }) {
 
 ## gate/states.mjs
 
-<!-- embedded-file: gate/states.mjs sha256=a25ebf919eef228aac3471ad5f8b77299803cc368034e853ad2b8a358f643a32 -->
+<!-- embedded-file: gate/states.mjs sha256=598545f83ce4b5314c10968884fa9849231c467ddd5be4c9fa7bb98bf0d107c8 -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-checks.md.
 // View states (loading / empty / error / …), the break pass and the no-copy screenshot.
@@ -157,16 +181,26 @@ export async function states(page, { load, url, type, urlStates, outDir, auditAt
   // An ignore covers a finding about several elements only when it covers each of them.
   const all = (list) => list.reduce((a, b) => Object.fromEntries(Object.keys(a).map((s) => [s, a[s] && b[s]])));
   await load();
-  const declared = await page.evaluate(() => window.__gate.stateNames());
+  const groups = await page.evaluate(() => window.__gate.stateGroups());
+  const declared = [...new Set(groups.flatMap((g) => g.states))];
   const names = declared.length ? declared : urlStates;
   if (!names.length) {
     if (type === 'app') add('S01', 'error', 'page', 'no view states to check. Put data-states="filled loading empty error" on the view and data-when="…" on each state\'s block (ui-gate references/gate-usage.md), or list "states:" in DESIGN.md if the page reads ?state=.');
     return { found, shots };
   }
   if (type === 'app') {
-    for (const n of NEED) if (!names.includes(n)) add('S01', 'error', 'page', `no "${n}" state. Every view needs filled, loading, empty and error.`);
-    const skipped = NICE.filter((n) => !names.includes(n));
-    if (skipped.length) add('S02', 'warn', 'page', `no ${skipped.join(' / ')} state. Add the ones this view can really hit (no permission, no network, some rows failed).`);
+    if (groups.length) {
+      for (const g of groups) {
+        const missing = NEED.filter((n) => !g.states.includes(n));
+        if (missing.length) add('S01', 'error', g.sel, `no ${missing.map((n) => `"${n}"`).join(', ')} state in this view. Every view needs filled, loading, empty and error.`, g.in);
+        const skipped = NICE.filter((n) => !g.states.includes(n));
+        if (skipped.length) add('S02', 'warn', g.sel, `no ${skipped.join(' / ')} state in this view. Add the ones this view can really hit (no permission, no network, some rows failed).`, g.in);
+      }
+    } else {
+      for (const n of NEED) if (!names.includes(n)) add('S01', 'error', 'page', `no "${n}" state. Every view needs filled, loading, empty and error.`);
+      const skipped = NICE.filter((n) => !names.includes(n));
+      if (skipped.length) add('S02', 'warn', 'page', `no ${skipped.join(' / ')} state. Add the ones this view can really hit (no permission, no network, some rows failed).`);
+    }
   }
 
   const withState = (name) => { const u = new URL(url); if (name) u.searchParams.set('state', name); else u.searchParams.delete('state'); return u.href; };
@@ -226,13 +260,13 @@ export async function states(page, { load, url, type, urlStates, outDir, auditAt
         const known = (a) => was.actions.some((b) => b.id === a.id) || (!a.keyed && free.has(a.place));
         const ways = v.actions.filter((a) => a.own || (was ? !known(a) : a.sole)).length;
         const where = s.views.length > 1 ? v.sel : 'page';
-        if (name === 'empty' && !ways) add('S05', 'warn', where, 'the empty state has no button or link. Tell a new user the first thing to do.', undefined, w);
-        if (name === 'error' && !ways) add('S05', 'error', where, 'the error state offers no way forward. Add retry, and a way to report it.', undefined, w);
+        if (name === 'empty' && !ways) add('S05', 'warn', where, 'the empty state has no button or link. Tell a new user the first thing to do.', v.in, w);
+        if (name === 'error' && !ways) add('S05', 'error', where, 'the error state offers no way forward. Add retry, and a way to report it.', v.in, w);
         // With no baseline, only text in blocks for this state alone counts, so a heading in a block shared with another
         // state never passes for the explanation.
         const seen = new Set(was ? was.shows : []);
         const told = was ? v.said.filter((t) => !seen.has(t)) : v.alone;
-        if (name === 'error' && told.join(' ').length < 20) add('S05', 'warn', where, 'the error state does not say what went wrong', undefined, w);
+        if (name === 'error' && told.join(' ').length < 20) add('S05', 'warn', where, 'the error state does not say what went wrong', v.in, w);
       }
     }
   }
@@ -275,7 +309,7 @@ export async function nocopy(page, { load, outDir }) {
 
 ## gate/test.mjs
 
-<!-- embedded-file: gate/test.mjs sha256=20b43cc42260a570d425919e09369ece71b1e350e99252acf12973acd976c038 -->
+<!-- embedded-file: gate/test.mjs sha256=152e4bd9ed418e549927b2a93bb3bbd61c838755fd08293946d3a3ccce1a4b55 -->
 ````js
 #!/usr/bin/env node
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-checks.md.
@@ -467,6 +501,15 @@ check(!urlheading.crashed && has(urlheading, 'S05', 'warn') && !urlheading.error
 const contents = await gate('contents.html', 'landing', '--no-interact', '--no-break');
 check(!contents.crashed && !contents.errors.some((f) => f.id === 'S05'), 'contents.html: a visible retry inside a display: contents error block counts (no S05)');
 check(urlbar.errors.some((f) => f.id === 'S05'), 'urlbar.html: with ?state=, an error that adds no action fails S05 though Settings shows in every state');
+// Every markup view needs its own required states: one complete view does not cover another.
+const twoviewstate = await gate('twoviewstate.html', 'app', '--no-interact', '--no-break');
+check(twoviewstate.errors.some((f) => f.id === 'S01' && f.sel.includes('second')) && !twoviewstate.errors.some((f) => f.id === 'S01' && f.sel.includes('first')), 'twoviewstate.html: S01 names only the view missing "error"');
+// A link-backed tab that navigates is a response; the run still writes its report.
+const navtab = await gate('navtab.html', 'landing', '--no-break');
+check(!navtab.crashed && !navtab.errors.some((f) => f.id === 'B05' && f.sel.includes('goto')), 'navtab.html: a navigating tab counts as a response and the report is written');
+// An already-selected tab keeps its panel and is exempt from B05; an unresponsive inactive tab still fails.
+const tabs = await gate('tabselected.html', 'landing', '--no-break');
+check(!tabs.crashed && !tabs.errors.some((f) => f.id === 'B05' && f.sel.includes('tab-on')) && tabs.errors.some((f) => f.id === 'B05' && f.sel.includes('tab-off')), 'tabselected.html: the selected tab is exempt from B05, the unresponsive inactive tab still fails');
 // State names come from the page: they must not steer screenshot paths out of the output folder.
 const escaped = await gate('escape.html', 'landing', '--no-interact', '--no-break');
 const outOf = escaped.extra.length ? dirname(escaped.extra[0]) : '';
@@ -520,6 +563,9 @@ check(tapAt('a.button') && !tapAt('button.tiny'), 'ignore: R10 button drops the 
 // The title moves in "loading" outside .exception; only the last state checked wraps it in .exception.
 const scope = await gate('scope.html', 'app', '--no-interact', '--no-break', '--states', 'filled,loading,error', '--design', design('ignore: S03 .exception'));
 check(has(scope, 'S03', 'error', 'h1'), 'ignore: S03 .exception keeps a move made outside .exception in another state');
+// A scoped S05 ignore covers only the error view it matches, not another view in error.
+const twoerr = await gate('twoviewerror.html', 'landing', '--no-interact', '--no-break', '--design', design('ignore: S05 .readonly'));
+check(twoerr.errors.some((f) => f.id === 'S05' && f.sel.includes('two')) && !twoerr.errors.some((f) => f.id === 'S05' && f.sel.includes('one')), 'twoviewerror.html: ignore: S05 .readonly exempts the matching error view only');
 // Two scoped ignores, one per element, cover a finding grouped over both elements.
 const splitAll = await gate('split.html', 'landing', '--no-interact', '--no-break');
 const splitIgnored = await gate('split.html', 'landing', '--no-interact', '--no-break', '--design', design('ignore: R01 .pricing\nignore: R01 .footer'));
@@ -540,6 +586,14 @@ check(made.length === 2, `same-named pages in two folders write two output folde
 const host = `127-0-0-1-${server.address().port}-plain-html`;
 const seenBefore = new Set(readdirSync(outRoot));
 for (const q of ['?state=a', '?state=b']) await node([join(here, 'run.mjs'), `http://127.0.0.1:${server.address().port}/plain.html${q}`, '--type', 'app', '--no-interact', '--no-break']);
+// Comparison forwards --states and --design to every variant, so two URL-state variants are checked the same way.
+const stDesign = design('ban-text: Builds');
+const stOut = mkdtempSync(join(outRoot, 'compare-states-'));
+const stBase = `http://127.0.0.1:${server.address().port}/urlretry.html`;
+const stCmp = await node([join(here, 'compare.mjs'), `${stBase}?state=filled`, `${stBase}?state=error`, '--type', 'landing', '--out', stOut, '--states', 'filled,error', '--design', stDesign]);
+const stRun = readdirSync(stOut)[0] || '';
+const stReports = ['A', 'B'].map((d) => { const f = join(stOut, stRun, d, 'report.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null; });
+check(stCmp.status === 0 && stReports.every((r) => r && r.design === stDesign && r.errors.some((f) => f.id === 'BAN') && [...r.screenshots, ...r.extra].some((p) => p.includes('state-'))), `compare forwards --states and --design to URL-state variants (exit ${stCmp.status})`);
 server.close();
 const urlMade = readdirSync(outRoot).filter((d) => !seenBefore.has(d) && d.startsWith(host));
 check(urlMade.length === 2, `one URL with two queries writes two output folders (${urlMade.length})`);

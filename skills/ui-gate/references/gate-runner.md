@@ -1,4 +1,4 @@
-<!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails/gate/package.json, package-lock.json, run.mjs, probe.mjs, walk.mjs, compare.mjs. Changes: run.mjs: an ignore: selector is a CSS selector, and a finding is dropped only when its element(s) sat inside a match when and where the finding was made (rules, states, break pass and interaction record that per finding); every default output folder name ends in a hash of the full page path or URL, query included; a page with no --bg custom property on :root is checked in audit mode by default (upstream: R00 error unless --audit); new --tokens flag restores the R00 stop; --audit with --tokens exits 2; an unknown or missing --type value exits 2 with the usage line, and playwright loads only after the argument checks (upstream: any --type was accepted, so a typo skipped the app-only S01 state checks and passed); default output is out/<page-slug>/ beside run.mjs (upstream: .gate/ next to the page, inside the project); report.json and the summary line name the mode. walk.mjs: typed text is never echoed (a step reads type <n> (<count> characters)) and no field's or editable area's contents are printed, only (filled, <count> characters); the on-screen text leaves out what fields hold and query values in the address read …; labels and on-screen text are gathered text node by text node, skipping everything inside a field or editable area whatever the page's CSS; a select shows only how many options it has and whether one is chosen, and the select command's option is not echoed; start reserves the folder (an exclusive state file) before Chromium starts, refuses while a walk runs or is opening its page and never takes over a dead walk's state (stop clears it); the walk hands its port to the start command, which alone publishes it (written whole, with a random session), and a start that times out ends the walk before giving the reservation back; commands go only to a walk whose side-effect-free health check answers with that session within 2 s (a silent port is reported; while the walk's recorded process still runs its session, read from procfs or else ps -ww, stop keeps the folder however its port behaves; a start record is matched by when its process began, read the same way on the same machine (ps in UTC and the C locale), so a reused pid is cleared and a record from another machine or reading is kept; a live process neither can identify keeps the folder too, with a note on clearing it by hand and no advice to end it), so no hidden look renumbers the controls, and a command waits at most 60 s; the idle timer is armed before the port is handed out; a walk that ends removes the state file only if it still names its session. run.mjs, compare.mjs: --name=value is read as --name value for valued options, a bare flag given a value, a valued option given twice or without a value, a second page argument and an unknown option exit 2 (upstream: --type=app fell back to landing); a URL answering HTTP 400 or above fails the run before any check unless --allow-http-error (upstream: the error page was graded); report.json keeps every state and width a finding was seen at. run.mjs: a DESIGN.md gate block with CRLF line endings is read. walk.mjs: walk state file is out/walk-state.json beside walk.mjs (upstream: the OS temp dir). compare.mjs: each run writes to a fresh out/compare/run-* folder beside compare.mjs (upstream: .gate/compare next to the first page, reused); a variant whose gate run fails or writes no report for that page and type fails the comparison with exit 1 and no sheet (upstream: an earlier run's report could be shown); an unknown --type exits 2. package.json: named ui-gate, playwright pinned to exactly 1.65.0 (upstream ^1.65.0), engines node >=20; package-lock.json regenerated for it (same playwright and playwright-core 1.65.0 integrity hashes as upstream). probe.mjs: stable elements (title, nav, toolbar) are keyed by id, else tag, classes, text and their place among same-named elements counting hidden ones, with a fallback when the text changes of the same tag and classes at the same place among same-tag siblings, not by their index among the visible ones (upstream: one stable element hiding in a state shifted every later key, so their moves went unchecked). probe.mjs: S05 counts only actions in the state's own data-when blocks or marked data-recovery, only actions the state adds: in blocks whose nearest view is showing that state and in that same view (a display: contents block counts through its actions) or, with ?state=, outside the page chrome, never disabled or inert, and never one the same view's filled snapshot also shows (for ?state= without filled, the page loaded without ?state, dropped from a direct link too; in markup with no filled view, only actions in a block for that state alone), checked per view on screen showing the state (a view hidden at that width is skipped), its error text too (from its own blocks for the state, or the page with ?state=, less what the same view's baseline shows, or with none only blocks for the state alone, nested ones included; never a control's label, text a control or ARIA widget (composite ones and splitters, role=separator or a native hr, with any tabindex included, a role list read by its first ARIA role) names through aria-labelledby, or a heading in a block shared with other states), and an unkeyed action is known by kind and accessible name (aria-labelledby read from the referenced element itself, its whole subtree when that label is itself hidden (visibility: collapse included) or under a removed subtree, aria-label, image alt, then visible content, text made visible again under an invisible wrapper included; landmark roles count as chrome) and matches the baseline by place, kind and name without numbers when unclaimed; data-recovery always counts (upstream: any button in the view, a toolbar included); the hover, press and click steps return ignore membership read at that moment; every overflowing element is returned for K01. Licence notice: NOTICE.md in this skill's folder. -->
+<!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails/gate/package.json, package-lock.json, run.mjs, probe.mjs, walk.mjs, compare.mjs. Changes: run.mjs: an ignore: selector is a CSS selector, and a finding is dropped only when its element(s) sat inside a match when and where the finding was made (rules, states, break pass and interaction record that per finding); every default output folder name ends in a hash of the full page path or URL, query included; a page with no --bg custom property on :root is checked in audit mode by default (upstream: R00 error unless --audit); new --tokens flag restores the R00 stop; --audit with --tokens exits 2; an unknown or missing --type value exits 2 with the usage line, and playwright loads only after the argument checks (upstream: any --type was accepted, so a typo skipped the app-only S01 state checks and passed); default output is out/<page-slug>/ beside run.mjs (upstream: .gate/ next to the page, inside the project); report.json and the summary line name the mode. walk.mjs: typed text is never echoed (a step reads type <n> (<count> characters)) and no field's or editable area's contents are printed, only (filled, <count> characters); the on-screen text leaves out what fields hold and query values in the address read …; labels and on-screen text are gathered text node by text node, skipping everything inside a field or editable area whatever the page's CSS; a select shows only how many options it has and whether one is chosen, and the select command's option is not echoed; start reserves the folder (an exclusive state file) before Chromium starts, refuses while a walk runs or is opening its page and never takes over a dead walk's state (stop clears it); the walk hands its port to the start command, which alone publishes it (written whole, with a random session), and a start that times out ends the walk before giving the reservation back; commands go only to a walk whose side-effect-free health check answers with that session within 2 s (a silent port is reported; while the walk's recorded process still runs its session, read from procfs or else ps -ww, stop keeps the folder however its port behaves; a start record is matched by when its process began, read the same way on the same machine (ps in UTC and the C locale), so a reused pid is cleared and a record from another machine or reading is kept; a live process neither can identify keeps the folder too, with a note on clearing it by hand and no advice to end it), so no hidden look renumbers the controls, and a command waits at most 60 s; the idle timer is armed before the port is handed out; a walk that ends removes the state file only if it still names its session. run.mjs, compare.mjs: --name=value is read as --name value for valued options, a bare flag given a value, a valued option given twice or without a value, a second page argument and an unknown option exit 2 (upstream: --type=app fell back to landing); a URL answering HTTP 400 or above fails the run before any check unless --allow-http-error (upstream: the error page was graded); report.json keeps every state and width a finding was seen at. run.mjs: a DESIGN.md gate block with CRLF line endings is read. walk.mjs: walk state file is out/walk-state.json beside walk.mjs (upstream: the OS temp dir). compare.mjs: each run writes to a fresh out/compare/run-* folder beside compare.mjs (upstream: .gate/compare next to the first page, reused); a variant whose gate run fails or writes no report for that page and type fails the comparison with exit 1 and no sheet (upstream: an earlier run's report could be shown); an unknown --type exits 2. package.json: named ui-gate, playwright pinned to exactly 1.65.0 (upstream ^1.65.0), engines node >=20; package-lock.json regenerated for it (same playwright and playwright-core 1.65.0 integrity hashes as upstream). probe.mjs: stable elements (title, nav, toolbar) are keyed by id, else tag, classes, text and their place among same-named elements counting hidden ones, with a fallback when the text changes of the same tag and classes at the same place among same-tag siblings, not by their index among the visible ones (upstream: one stable element hiding in a state shifted every later key, so their moves went unchecked). probe.mjs: S05 counts only actions in the state's own data-when blocks or marked data-recovery, only actions the state adds: in blocks whose nearest view is showing that state and in that same view (a display: contents block counts through its actions) or, with ?state=, outside the page chrome, never disabled or inert, and never one the same view's filled snapshot also shows (for ?state= without filled, the page loaded without ?state, dropped from a direct link too; in markup with no filled view, only actions in a block for that state alone), checked per view on screen showing the state (a view hidden at that width is skipped), its error text too (from its own blocks for the state, or the page with ?state=, less what the same view's baseline shows, or with none only blocks for the state alone, nested ones included; never a control's label, text a control or ARIA widget (composite ones and splitters, role=separator or a native hr, with any tabindex included, a role list read by its first ARIA role) names through aria-labelledby, or a heading in a block shared with other states), and an unkeyed action is known by kind and accessible name (aria-labelledby read from the referenced element itself, its whole subtree when that label is itself hidden (visibility: collapse included) or under a removed subtree, aria-label, image alt, then visible content, text made visible again under an invisible wrapper included; landmark roles count as chrome) and matches the baseline by place, kind and name without numbers when unclaimed; data-recovery always counts (upstream: any button in the view, a toolbar included); the hover, press and click steps return ignore membership read at that moment; every overflowing element is returned for K01. probe.mjs: stateGroups() reports each markup view's states and ignore scope, stateInfo views carry their ignore membership for S05, arm() records an already-selected tab (aria-selected=true) and the armed document's timeOrigin, hold() reports selected. states.mjs: S01/S02 check required and nice states for every markup view (naming the incomplete view) and only page-wide for ?state= pages; S05 passes each view's ignore membership. interact.mjs: clicking a trigger that navigates treats the committed document change as a response (framenavigated or a destroyed context whose new document differs) and skips the old document's film and Escape probes; an already-selected tab is exempt from B05. compare.mjs: accepts and validates --states and --design, excludes their values from the page list, and forwards both to each child run. Licence notice: NOTICE.md in this skill's folder. -->
 # Gate runner
 
 The entry points: `run.mjs` (the gate), `walk.mjs` (the code-blind browser for `references/walkthrough.md`), `compare.mjs` (the variant sheet), `probe.mjs` (the in-page helper the others inject), plus the pinned `package.json` and its lockfile. Flags and outputs: `references/gate-usage.md`.
@@ -292,7 +292,7 @@ process.exit(errors.length ? 1 : 0);
 
 ## gate/probe.mjs
 
-<!-- embedded-file: gate/probe.mjs sha256=c6d3961e685cdce44b5922c9661e283358efb3b4816fd38c413b53d4c3dc0432 -->
+<!-- embedded-file: gate/probe.mjs sha256=f9fc4355a33e108d648790d62d434518d9acbc2f9f8b2b1b399366c5851157e1 -->
 ```js
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-runner.md.
 // Installed in every page before its own scripts run (context.addInitScript).
@@ -407,10 +407,11 @@ export function probe(scopes = []) {
       G.trig = el;
       G.trigBox = G.box(el);
       G.openBefore = G.open().length;
+      G.trigSelected = el.getAttribute('aria-selected') === 'true';
       G.running = new Set(document.getAnimations());
       G.mutated = false;
       new MutationObserver(() => { G.mutated = true; }).observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
-      return { x, y };
+      return { x, y, doc: performance.timeOrigin };
     },
     // Freeze whatever is animating so it can be stepped through frame by frame.
     hold() {
@@ -426,6 +427,7 @@ export function probe(scopes = []) {
         end: Math.round(end),
         responded: G.mutated || now !== G.openBefore || others > 0,
         opened: now > G.openBefore,
+        selected: G.trigSelected,
         moved: Math.abs(b[0] - G.trigBox[0]) > 1 || Math.abs(b[1] - G.trigBox[1]) > 1,
         in: G.within(G.trig),
       };
@@ -450,8 +452,8 @@ export function probe(scopes = []) {
     },
 
     // ---- view states
-    stateNames() {
-      return [...new Set([...document.querySelectorAll('[data-states]')].flatMap((r) => r.dataset.states.split(/[\s,]+/).filter(Boolean)))];
+    stateGroups() {
+      return [...document.querySelectorAll('[data-states]')].map((r) => ({ sel: G.sel(r), in: G.within(r), states: r.dataset.states.split(/[\s,]+/).filter(Boolean) }));
     },
     setState(name) {
       for (const r of document.querySelectorAll('[data-states]')) if (r.dataset.states.split(/[\s,]+/).includes(name)) r.dataset.state = name;
@@ -532,8 +534,8 @@ export function probe(scopes = []) {
           };
           const usable = (e) => e.matches('button, a[href]') && G.visible(e) && !e.matches(':disabled') && !e.closest('[inert], [aria-disabled="true"]');
           const views = roots.length
-            ? roots.filter((r) => r.dataset.state === name && shown(r)).map((r) => ({ key: String(roots.indexOf(r)), sel: G.sel(r), root: r, found: new Map() }))
-            : [{ key: 'page', sel: 'page', root: null, found: new Map() }];
+            ? roots.filter((r) => r.dataset.state === name && shown(r)).map((r) => ({ key: String(roots.indexOf(r)), sel: G.sel(r), root: r, in: G.within(r), found: new Map() }))
+            : [{ key: 'page', sel: 'page', root: null, in: undefined, found: new Map() }];
           const note = (v, e, how) => { if (v.found.get(e) !== 'marked' && v.found.get(e) !== true) v.found.set(e, how); };
           for (const b of document.querySelectorAll('[data-when]')) {
             const v = views.find((x) => x.root && x.root === b.closest('[data-states]')), when = b.dataset.when.split(/[\s,]+/).filter(Boolean);
@@ -580,7 +582,7 @@ export function probe(scopes = []) {
             const keyed = !!(e.dataset.stable || e.id), kind = `${e.tagName.toLowerCase()}${[...e.classList].map((c) => '.' + c).join('')}`, name = named(e);
             return { id: keyed ? G.ident(e) : `${kind} "${name.slice(0, 60)}"`, keyed, place: `${G.path(e)}|${kind}|${name.replace(/[^\p{L}\s]+/gu, ' ').trim().replace(/\s+/g, ' ')}`, own: how === 'marked', sole: how === true };
           };
-          return views.map((v) => ({ key: v.key, sel: v.sel, ...says(v.root), actions: [...v.found].filter(([e]) => usable(e)).map(([e, how]) => act(e, how)) }));
+          return views.map((v) => ({ key: v.key, sel: v.sel, ...(v.in ? { in: v.in } : {}), ...says(v.root), actions: [...v.found].filter(([e]) => usable(e)).map(([e, how]) => act(e, how)) }));
         })(),
         stable: [...document.querySelectorAll(STABLE)].filter((e) => !e.closest('[data-when]')).map((e, i, all) => {
           const key = G.ident(e), nth = all.slice(0, i).filter((o) => G.ident(o) === key).length;
@@ -901,19 +903,19 @@ if (cmd === 'serve') {
 
 ## gate/compare.mjs
 
-<!-- embedded-file: gate/compare.mjs sha256=0cfe3c83d49cb00f554c258587a4196d25290b9fd89f72d5a08279813c8430b6 -->
+<!-- embedded-file: gate/compare.mjs sha256=0bd461825f967a791d61c7119e819713ffe10685b97c58d5a5111256df19d7c7 -->
 ```js
 #!/usr/bin/env node
 // Adapted from sorrycc/skills frontend-rails gate (MIT); pawstack changes: references/gate-runner.md.
 // Puts variants of one page side by side so the user can pick: gate result plus desktop and phone screenshots for each.
-// Usage: node compare.mjs a.html b.html c.html [--type landing|app|report] [--out dir]
+// Usage: node compare.mjs a.html b.html c.html [--type landing|app|report] [--out dir] [--states a,b] [--design DESIGN.md]
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const USAGE = 'usage: node compare.mjs a.html b.html c.html [--type landing|app|report] [--out dir]';
-const VALUED = ['--type', '--out'];
+const USAGE = 'usage: node compare.mjs a.html b.html c.html [--type landing|app|report] [--out dir] [--states a,b] [--design DESIGN.md]';
+const VALUED = ['--type', '--out', '--states', '--design'];
 const args = process.argv.slice(2).flatMap((a) => (/^--[^=]+=/.test(a) ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a]));
 // Each valued option at most once, with a value that is neither empty nor another option.
 for (const name of VALUED) {
@@ -924,15 +926,26 @@ for (const name of VALUED) {
     process.exit(2);
   }
 }
-const strange = args.filter((a, i) => a.startsWith('--') && !['--type', '--out'].includes(a) && !['--type', '--out'].includes(args[i - 1]));
+const strange = args.filter((a, i) => a.startsWith('--') && !VALUED.includes(a) && !VALUED.includes(args[i - 1]));
 if (strange.length) {
-  console.log(`unknown option ${strange[0]}; usage: node compare.mjs a.html b.html c.html [--type landing|app|report] [--out dir]`);
+  console.log(`unknown option ${strange[0]}\n${USAGE}`);
   process.exit(2);
 }
 const flag = (name, def) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : def; };
-const pages = args.filter((a, i) => !a.startsWith('--') && !['--type', '--out'].includes(args[i - 1]));
+const pages = args.filter((a, i) => !a.startsWith('--') && !VALUED.includes(args[i - 1]));
 if (pages.length < 2) {
-  console.log('usage: node compare.mjs a.html b.html c.html [--type landing|app|report] [--out dir]');
+  console.log(USAGE);
+  process.exit(2);
+}
+const states = flag('--states');
+if (states !== undefined && !states.split(/[\s,]+/).some(Boolean)) {
+  console.log(`--states needs one or more state names\n${USAGE}`);
+  process.exit(2);
+}
+const designArg = flag('--design');
+const design = designArg === undefined ? undefined : resolve(designArg);
+if (design !== undefined && !existsSync(design)) {
+  console.log(`--design ${JSON.stringify(designArg)}: no such file\n${USAGE}`);
   process.exit(2);
 }
 const type = flag('--type', 'landing');
@@ -949,7 +962,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const failed = [];
 const cols = pages.map((page, i) => {
   const name = String.fromCharCode(65 + i), dir = join(outDir, name);
-  const run = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'run.mjs'), page, '--type', type, '--out', dir], { stdio: 'ignore' });
+  const extra = [...(states !== undefined ? ['--states', states] : []), ...(design !== undefined ? ['--design', design] : [])];
+  const run = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'run.mjs'), page, '--type', type, '--out', dir, ...extra], { stdio: 'ignore' });
   // run.mjs exits 0 (pass) or 1 (findings) with a report for this page and type; anything else is a failed run.
   let r = null;
   try { r = existsSync(join(dir, 'report.json')) ? JSON.parse(readFileSync(join(dir, 'report.json'), 'utf8')) : null; } catch { r = null; }
