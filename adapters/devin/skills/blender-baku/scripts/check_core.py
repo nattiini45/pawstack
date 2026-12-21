@@ -78,7 +78,7 @@ def _check_keeps_contract(c):
             and isinstance(c.get("detail"), str) and isinstance(c.get("where"), list)):
         return False
     if c["skipped"]:
-        return (c["pass"] is False and c["severity"] == "error" and c.get("count") is None and c.get("limit") is None
+        return ("count" in c and "limit" in c and c["pass"] is False and c["severity"] == "error" and c.get("count") is None and c.get("limit") is None
                 and c["detail"].startswith("skipped: "))
     count, limit = c.get("count"), c.get("limit")
     if not all(type(v) is int or (type(v) is float and math.isfinite(v)) for v in (count, limit)):
@@ -442,30 +442,38 @@ def _clip_convex(subject, clip):
 
 
 def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
-    """True when two near-parallel triangles share a patch of positive area lying within eps of both planes: both
-    are projected on the dominant plane of n, clipped against each other, and the patch is lifted back onto
-    triangle a's plane to measure its distance from triangle b's plane. Touching along an edge or a corner has no
-    area and does not count."""
+    """True when two near-parallel triangles share a patch of positive area lying within eps of both planes. Both
+    are taken relative to a's first corner, b is projected along n onto a's plane, both are flattened on the
+    dominant plane of n and clipped against each other, and the patch is lifted back onto a's plane to measure its
+    distance from b's plane. The patch must be wider than rounding noise (1e-9 of the larger face's size); touching
+    along an edge or a corner has no area and does not count."""
+    origin = tri_a[0]
+    rel_a = [_sub(p, origin) for p in tri_a]
+    rel_b = [_sub(p, origin) for p in tri_b]
+    on_a = [_sub(p, tuple(x * _dot(n, p) for x in n)) for p in rel_b]
     k = max(range(3), key=lambda i: abs(n[i]))
     u, v = (k + 1) % 3, (k + 2) % 3
-    flat_a = [(p[u], p[v]) for p in tri_a]
-    flat_b = [(p[u], p[v]) for p in tri_b]
+    flat_a = [(p[u], p[v]) for p in rel_a]
+    flat_b = [(p[u], p[v]) for p in on_a]
     area_a, area_b = _polygon_area2(flat_a), _polygon_area2(flat_b)
-    if abs(area_a) < 1e-15 or abs(area_b) < 1e-15:
+    if abs(area_a) < 1e-30 or abs(area_b) < 1e-30:
         return False
     if area_a < 0:
         flat_a = flat_a[::-1]
     if area_b < 0:
         flat_b = flat_b[::-1]
     patch = _clip_convex(flat_a, flat_b)
-    if len(patch) < 3 or abs(_polygon_area2(patch)) <= 1e-6 * min(abs(area_a), abs(area_b)):
+    if len(patch) < 3:
         return False
-    origin = tri_a[0]
+    edges = [_length(_sub(t[i], t[(i + 1) % 3])) for t in (rel_a, rel_b) for i in range(3)]
+    small = min(max(edges[:3]), max(edges[3:]))
+    if abs(_polygon_area2(patch)) <= 1e-9 * small * max(edges) * abs(n[k]):
+        return False
     for x, y in patch:
         p = [0.0, 0.0, 0.0]
         p[u], p[v] = x, y
-        p[k] = origin[k] - (n[u] * (x - origin[u]) + n[v] * (y - origin[v])) / n[k]
-        if abs(_dot(n_b, _sub(p, tri_b[0]))) > eps:
+        p[k] = -(n[u] * x + n[v] * y) / n[k]
+        if abs(_dot(n_b, _sub(p, rel_b[0]))) > eps:
             return False
     return True
 

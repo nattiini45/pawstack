@@ -5408,6 +5408,37 @@ class TestBlenderAssetChecks(unittest.TestCase):
         self.assertEqual(core.exit_code(roundtrip), 2)
         self.assertEqual(core.exit_code(core.build_report("roundtrip", [core.item("positions", 0)])), 0)
 
+    # review round 9 regressions ------------------------------------------------------
+    def test_z_fighting_keeps_small_overlaps_on_large_faces(self) -> None:
+        verts = [[0.0, 0.0, 0.0], [2048.0, 0.0, 0.0], [0.0, 2048.0, 0.0], [2047.0, 0.0, 0.0], [4095.0, 0.0, 0.0],
+                 [2047.0, 2048.0, 0.0]]
+        ob = {"name": "Slab", "verts": verts, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+
+    def test_z_fighting_projects_along_the_normal_on_inclined_faces(self) -> None:
+        n, t1, t2 = (0.6, 0.0, 0.8), (0.8, 0.0, -0.6), (0.0, 1.0, 0.0)
+        w, off = 0.0005, 0.0009
+        a = [[0.0, 0.0, 0.0], [w * t1[0], 0.0, w * t1[2]], list(t2)]
+        b = [[p[i] + off * n[i] for i in range(3)] for p in a]
+        ob = {"name": "Strip", "verts": a + b, "faces": [[0, 1, 2], [3, 4, 5]],
+              "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
+              "scale": [1.0, 1.0, 1.0], "skinned": False}
+        check = self.by_id(self.mesh_report([ob]))["z_fighting"]
+        self.assertFalse(check["pass"], check)
+        self.assertEqual(check["count"], 1)
+
+    def test_skipped_checks_must_carry_count_and_limit(self) -> None:
+        core = self.core()
+        good = core.build_report("mesh", [core.item("uv_missing", 0), core.skipped("z_fighting", "too big")])
+        self.assertEqual(core.exit_code(good), 1)
+        a, b = good["checks"]
+        for key in ("count", "limit"):
+            broken = {**good, "checks": [a, {k: v for k, v in b.items() if k != key}]}
+            self.assertEqual(core.exit_code(broken), 2, key)
+
     # launcher ----------------------------------------------------------------------
     FAKE = (
         "import json, os, sys\n"

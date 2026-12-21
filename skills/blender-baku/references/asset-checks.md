@@ -45,7 +45,7 @@ Reads the evaluated meshes in world space with every armature in its rest pose. 
 | `uv_overlap` | gate over `--max-uv-overlap` (5%) | used UV area covered twice, 128x128 cells per tile over every UDIM tile; faces filled as polygons, so concave faces keep their notches, and shared edges count once; a UV face whose bounding box covers more than 65,536 sample cells (four tiles' worth) makes the check skipped (fail); 100 turns it off for mirrored, stacked or tiling UVs |
 | `unweighted_verts` | gate | skinned vertices without a deform-bone weight above 1e-4 |
 | `negative_scale` | gate | mirrored objects (flip normals on export) |
-| `z_fighting` | gate | coplanar triangles facing the same way whose overlap has positive area within `--eps` (0.001), found by clipping each candidate pair, including duplicate faces and faces that share a vertex or edge; neighbours that only touch along an edge or at a corner do not count |
+| `z_fighting` | gate | coplanar triangles facing the same way whose overlap has positive area within `--eps` (0.001), found by projecting each candidate pair along the normal and clipping (patches wider than 1e-9 of the face size count), including duplicate faces and faces that share a vertex or edge; neighbours that only touch along an edge or at a corner do not count |
 | `floating_parts` | gate | parts not touching anything connected to the largest part (a vertex near a face or an edge near an edge within `--contact-tol`, 0.002, or an edge piercing a face), unless a closed part they do not touch encloses them |
 | `open_boundary` | contextual: `--watertight` | edges with one face |
 | `weight_influences` | warning | more than `--max-influences` (4) bones on a vertex |
