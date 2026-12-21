@@ -7694,6 +7694,98 @@ class TestMediaQaWebCapture(unittest.TestCase):
         label = 24
         self.assertEqual(json.loads(r.stdout)["size"], [160, (90 + label) + (round(160 * 160 / 90 / 2) * 2 + label)])
 
+    def test_a_video_ends_on_the_frame_whose_fractional_steps_reach_its_duration(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video>", frames=30)
+        page.evaluate("() => document.getElementById('v').play()")
+        page.evaluate("() => window.__arm()")
+        duration = page.evaluate("() => document.getElementById('v').duration")
+        steps = round(duration * 60)
+        self.assertAlmostEqual(steps / 60, duration, delta=1e-9)
+        for n in range(steps - 1):
+            page.evaluate(self.STEP, [1000 / 60])
+        self.assertFalse(page.evaluate("() => document.getElementById('v').ended"))
+        page.evaluate(self.STEP, [1000 / 60])
+        self.assertTrue(page.evaluate("() => document.getElementById('v').ended"))
+
+    def test_nested_microtasks_from_one_animation_frame_run_before_the_next(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted></video><script>"
+                                     "window.__ran = []; window.__recordFrame = t => { if (t !== 0) return;"
+                                     " let b = 0, c = 0;"
+                                     " requestAnimationFrame(() => { window.__ran.push('a');"
+                                     "  Promise.resolve().then(() => Promise.resolve()).then(() => queueMicrotask(() => cancelAnimationFrame(b))); });"
+                                     " b = requestAnimationFrame(async () => { window.__ran.push('b'); });"
+                                     " requestAnimationFrame(async () => { window.__ran.push('c'); await null; await null; cancelAnimationFrame(c); });"
+                                     " c = requestAnimationFrame(() => window.__ran.push('d')); };</script>")
+        page.evaluate("() => window.__arm()")
+        for n in range(2):
+            page.evaluate(self.STEP, [wc.step_ms(n, 10)])
+        self.assertEqual(page.evaluate("window.__ran"), ["a", "c"])
+
+    def test_compare_stages_in_a_fresh_file_and_leaves_a_same_named_file_alone(self) -> None:
+        self.need_ffmpeg(drawtext=True)
+        before = self.clip("before.mp4", "testsrc", frames=6)
+        after = self.clip("after.mp4", "testsrc2", frames=6)
+        out = self.tmp / "ab.mp4"
+        neighbour = out.with_name(f"{out.stem}.partial-{os.getpid()}{out.suffix}")
+        neighbour.write_bytes(b"someone else's clip")
+        wc = self.load()
+        summary, failures = wc.compare(before, after, out, ["Before", "After"], "stack", 160, "")
+        self.assertEqual(failures, [])
+        self.assertEqual(neighbour.read_bytes(), b"someone else's clip")
+        mask = os.umask(0)
+        os.umask(mask)
+        self.assertEqual(out.stat().st_mode & 0o777, 0o666 & ~mask)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), sorted(["ab.mp4", "after.mp4", "before.mp4", neighbour.name]))
+
+    def test_compare_keeps_a_metadata_only_aspect_correction(self) -> None:
+        self.need_ffmpeg(drawtext=True)
+        before = self.clip("before.mp4", "testsrc", frames=6)
+        wide = self.tmp / "wide.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(before), "-c", "copy", "-aspect", "32:9", str(wide)],
+                       check=True, capture_output=True, timeout=60)
+        wc = self.load()
+        self.assertEqual(wc.display_size(wc.probe(wide)), (320, 90))
+        r = self.run_tool("compare", str(before), str(wide), str(self.tmp / "ab.mp4"), "--width", "160")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        twin = self.tmp / "twin.mp4"
+        shutil.copy(wide, twin)
+        r = self.run_tool("compare", str(wide), str(twin), str(self.tmp / "same.mp4"), "--width", "160")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("identical", r.stdout)
+
+    def test_a_tiny_ready_timeout_still_times_out_a_page_that_never_loads(self) -> None:
+        import importlib.util
+        import socket
+        import threading
+
+        if importlib.util.find_spec("playwright") is None or not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("needs playwright and ffmpeg")
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(8)
+        held: list[socket.socket] = []
+        stop = threading.Event()
+
+        def accept() -> None:
+            server.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    held.append(server.accept()[0])
+                except OSError:
+                    continue
+
+        thread = threading.Thread(target=accept, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (stop.set(), thread.join(), [c.close() for c in held], server.close()))
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/"
+        try:
+            r = subprocess.run([sys.executable, "-B", str(self.SCRIPT), "record", url, str(self.tmp / "o.mp4"), "--ready-timeout", "0.0001"],
+                               capture_output=True, text=True, timeout=45, env=_clean_env(None))
+        except subprocess.TimeoutExpired:
+            self.fail("a positive --ready-timeout turned into no navigation timeout")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("browser step failed", r.stderr)
+
     def test_clock_script_virtualises_every_page_clock(self) -> None:
         clock = self.load().CLOCK
         self.assertIn("window.top !== window", clock.split("window.__captureClock = true")[0])

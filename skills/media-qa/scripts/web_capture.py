@@ -186,9 +186,12 @@ CLOCK = r"""
   };
   const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
   const endedProp = Object.getOwnPropertyDescriptor(proto, 'ended');
-  Object.defineProperty(proto, 'ended', { configurable: true, get() { return this.__ended ? true : endedProp.get.call(this); } });
-  const reachedEnd = v => v.__playing && !v.loop && v.duration > 0 && v.duration !== Infinity && v.__rate > 0
-    && v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate >= v.duration;
+  Object.defineProperty(proto, 'ended', { configurable: true, get() { return !!this.__ended || (!vids.has(this) && endedProp.get.call(this)); } });
+  const reachedEnd = v => {
+    if (!v.__playing || v.loop || !(v.duration > 0) || v.duration === Infinity || !(v.__rate > 0)) return false;
+    const t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
+    return v.duration - t <= 1e-9 + Math.abs(t) * 1e-12;
+  };
   const endPlayback = v => {
     const last = Math.max(0, v.duration - 0.001);
     v.__playing = false;
@@ -373,6 +376,7 @@ CLOCK = r"""
     return settle(v, deadline, chained);
   };
   const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const checkpoint = () => new Promise(resolve => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); resolve(); }; c.port2.postMessage(0); });
   const sync = async (cap = Infinity) => {
     for (const v of vids) if (v.__playing) touched.add(v);
     const out = [];
@@ -483,12 +487,13 @@ CLOCK = r"""
     adopt();
     stalls.push(...await sync());
     const deadline = realNow() + 5000;
-    for (const id of [...queue.keys()]) {
+    const ids = [...queue.keys()];
+    for (const [i, id] of ids.entries()) {
       const cb = queue.get(id);
       if (!cb) continue;
       queue.delete(id);
       try { cb(vt); } catch (e) { console.error(e); }
-      await null;
+      if (i < ids.length - 1) await checkpoint();
     }
     stepAnimations();
     const unconfirmed = [];
@@ -724,6 +729,12 @@ def probe(path: Path) -> dict:
     }
 
 
+def display_aspect(p: dict) -> Fraction:
+    w, h = p["size"]
+    aspect = Fraction(max(1, w)) * p.get("sar", 1) / max(1, h)
+    return 1 / aspect if p.get("rotation", 0) % 180 else aspect
+
+
 def display_size(p: dict) -> tuple[int, int]:
     """Width and height as a player shows the clip: sample aspect ratio applied, then the display rotation."""
     w, h = p["size"]
@@ -803,14 +814,19 @@ def compare(a: Path, b: Path, out: Path, labels: list[str], layout: str, width: 
     uneven = [f"{p['path']}: {why}" for p in (pa, pb) if (why := spacing_failure(p, ra))]
     if uneven:
         return {}, uneven
-    if frame_hashes(a) == frame_hashes(b):
+    if display_aspect(pa) == display_aspect(pb) and frame_hashes(a) == frame_hashes(b):
         return {}, ["before and after are identical frame for frame: fix the cause, the change did not reach the build"]
     pw = max(2, width // 2 * 2)
     ph = [max(2, round(pw * dh / dw / 2) * 2) for dw, dh in (display_size(p) for p in (pa, pb))]
     lh = max(24, round(pw * 0.09 / 2) * 2)
     n = max(pa["frames"], pb["frames"])
     fontfile = find_font(font)
-    staged = partial_path(out)
+    fd, staged_name = tempfile.mkstemp(prefix=f"{out.stem}.partial-", suffix=out.suffix, dir=out.parent)
+    os.close(fd)
+    staged = Path(staged_name)
+    mask = os.umask(0)
+    os.umask(mask)
+    os.chmod(staged, 0o666 & ~mask)
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
         draw_font = ""
@@ -976,7 +992,7 @@ def record(args: argparse.Namespace) -> int:
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 page.on("console", lambda m: m.type == "error" and counts_as_page_error(m.text, m.location.get("url", "")) and errors.append(m.text))
                 page.add_init_script(CLOCK)
-                page.goto(args.url, wait_until="load", timeout=int(args.ready_timeout * 1000))
+                page.goto(args.url, wait_until="load", timeout=max(1, math.ceil(args.ready_timeout * 1000)))
                 waited = time.monotonic()
                 while not page.evaluate(f"() => !!({args.ready})"):
                     if time.monotonic() - waited > args.ready_timeout:
