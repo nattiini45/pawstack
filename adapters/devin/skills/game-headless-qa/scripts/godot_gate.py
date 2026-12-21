@@ -4,7 +4,7 @@
   godot_gate.py run --timeout S --marker TEXT [--allow-error RE]... [--log F]
                     [--leaks BASE.json | --write-leaks OUT.json] -- godot ...
   godot_gate.py tscn SCENE.tscn [--expect-nodes N] [--require PATH]... [--max-bytes B]
-  godot_gate.py canary [--timeout S] -- linter-or-runner planted_bad_file
+  godot_gate.py canary [--timeout S] (--expect-exit N | --expect-diag TEXT) -- linter-or-runner planted_bad_file
 
 Exit 0 pass, 1 fail, 2 bad input. Each mode prints one JSON verdict.
 pawstack's own code; the traps it checks are described in references/godot.md.
@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import signal
@@ -41,6 +42,7 @@ CANARY_REFUSALS = {
     127: "exit 127: the check could not run (command not found)",
 }
 DRAIN_TIMEOUT = 5.0
+WINDOWS = os.name == "nt"
 
 
 def emit(verdict: dict) -> int:
@@ -48,18 +50,31 @@ def emit(verdict: dict) -> int:
     return 0 if verdict["ok"] else 1
 
 
-def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str]:
+def _kill_tree(proc: subprocess.Popen) -> None:
+    if not WINDOWS:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False, timeout=DRAIN_TIMEOUT)
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
+def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
     """Run cmd, kill its process tree at the timeout, and never wait longer than DRAIN_TIMEOUT for output.
 
-    A child that left a detached process holding the pipe stays readable only until the drain deadline; the
-    output read so far is kept so the timeout verdict still shows what the check printed.
+    Returns (exit code or None on timeout, output read, complete). complete is True only when the output
+    reached EOF within the drain deadline; a child that left a detached process holding the pipe makes the
+    log partial, so a verdict built on it may be missing errors. The output read so far is kept either way.
     """
-    kw = {"start_new_session": True} if os.name == "posix" else {}
+    kw = {} if WINDOWS else {"start_new_session": True}
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
     except OSError as exc:
         raise SystemExit(f"godot_gate: cannot start {cmd[0]!r}: {exc}") from None
     chunks: list[bytes] = []
+    eof = [False]
     fd = proc.stdout.fileno()
 
     def reader() -> None:
@@ -67,6 +82,7 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str]:
             while True:
                 block = os.read(fd, 65536)
                 if not block:
+                    eof[0] = True
                     return
                 chunks.append(block)
 
@@ -75,18 +91,24 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str]:
     try:
         code: int | None = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        if os.name == "posix":
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
-            with contextlib.suppress(OSError):
-                proc.kill()
+        _kill_tree(proc)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=DRAIN_TIMEOUT)
         code = None
     pump.join(DRAIN_TIMEOUT)
-    return code, b"".join(list(chunks)).decode("utf-8", errors="replace")
+    complete = eof[0] and not pump.is_alive()
+    return code, b"".join(list(chunks)).decode("utf-8", errors="replace"), complete
+
+
+def same_path(one: str, other: str) -> bool:
+    first, second = Path(one), Path(other)
+    with contextlib.suppress(OSError):
+        if first.resolve() == second.resolve():
+            return True
+    with contextlib.suppress(OSError):
+        if first.exists() and second.exists() and os.path.samefile(first, second):
+            return True
+    return False
 
 
 def leak_counts(lines: list[str]) -> tuple[dict, list[str]]:
@@ -131,7 +153,10 @@ def cmd_run(a: argparse.Namespace) -> int:
         allow = [re.compile(p) for p in a.allow_error]
     except re.error as exc:
         raise SystemExit(f"godot_gate run: bad --allow-error pattern: {exc}") from None
-    code, out = run_bounded(a.cmd, a.timeout)
+    for baseline in (a.leaks, a.write_leaks):
+        if a.log and baseline and same_path(a.log, baseline):
+            raise SystemExit(f"godot_gate run: --log {a.log} aliases the leak baseline {baseline}; the log would overwrite it")
+    code, out, complete = run_bounded(a.cmd, a.timeout)
     if a.log:
         Path(a.log).write_text(out, encoding="utf-8")
     lines = [ANSI.sub("", ln) for ln in out.splitlines()]
@@ -151,6 +176,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         fails.append(f"timeout: no exit within {a.timeout:g} s; process group killed")
     elif code != 0:
         fails.append(HINTS.get(code, f"exit {code}"))
+    if not complete:
+        fails.append("the log ended before the process closed its output; the log is partial and errors may be missing")
     if script_errors:
         fails.append(f"{len(script_errors)} SCRIPT ERROR line(s); Godot keeps exit 0 for these")
     if errors:
@@ -224,7 +251,9 @@ def cmd_tscn(a: argparse.Namespace) -> int:
 def cmd_canary(a: argparse.Namespace) -> int:
     if not a.cmd:
         raise SystemExit("godot_gate canary: give the command after --")
-    code, out = run_bounded(a.cmd, a.timeout)
+    if a.expect_exit is None and not a.expect_diag:
+        raise SystemExit("godot_gate canary: give --expect-exit N or --expect-diag TEXT: a non-zero exit alone can be a usage error")
+    code, out, complete = run_bounded(a.cmd, a.timeout)
     fails = []
     if code is None:
         fails.append(f"timeout after {a.timeout:g} s: the check neither passed nor failed")
@@ -236,6 +265,13 @@ def cmd_canary(a: argparse.Namespace) -> int:
         fails.append(CANARY_REFUSALS[code])
     elif code < 0:
         fails.append(f"the check was killed by signal {-code}: it reported no verdict on the planted fault")
+    else:
+        if a.expect_exit is not None and code != a.expect_exit:
+            fails.append(f"exit {code}, expected {a.expect_exit}: the check may have failed for another reason")
+        if a.expect_diag and a.expect_diag not in out:
+            fails.append(f"the output never names {a.expect_diag!r}: the planted fault was not reported")
+    if not complete:
+        fails.append("the log ended before the check closed its output; the verdict may be partial")
     return emit({"mode": "canary", "ok": not fails, "fails": fails, "exit": code,
                  "tail": [ANSI.sub("", ln) for ln in out.splitlines()[-5:]]})
 
@@ -262,13 +298,16 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--max-bytes", type=int)
     c = sub.add_parser("canary")
     c.add_argument("--timeout", type=float, default=300.0)
+    c.add_argument("--expect-exit", type=int)
+    c.add_argument("--expect-diag")
     try:
         a = ap.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
     a.cmd = cmd
-    if getattr(a, "timeout", 1) <= 0:
-        print("godot_gate: --timeout must be above 0", file=sys.stderr)
+    timeout = getattr(a, "timeout", 1)
+    if not math.isfinite(timeout) or timeout <= 0:
+        print("godot_gate: --timeout must be above 0 and finite", file=sys.stderr)
         return 2
     try:
         return {"run": cmd_run, "tscn": cmd_tscn, "canary": cmd_canary}[a.mode](a)
