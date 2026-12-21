@@ -5494,7 +5494,7 @@ class TestBlenderAssetChecks(unittest.TestCase):
               "uvs": [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]],
               "scale": [1.0, 1.0, 1.0], "skinned": False}
         checks = self.by_id(self.mesh_report([ob]))
-        self.assertEqual(checks["z_fighting"]["count"] + checks["back_to_back_faces"]["count"], 1, checks["z_fighting"])
+        self.assertEqual((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]), (1, 0), checks["z_fighting"])
 
     def test_z_fighting_verdict_survives_a_rigid_rotation(self) -> None:
         tilted = [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.2e-9, 0.0]]
@@ -5505,7 +5505,23 @@ class TestBlenderAssetChecks(unittest.TestCase):
             ob = {"name": "Twin", "verts": tri + [list(p) for p in tri], "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
                   "scale": [1.0, 1.0, 1.0], "skinned": False}
             counts.append(self.by_id(self.mesh_report([ob]))["z_fighting"]["count"])
-        self.assertEqual(counts[0], counts[1])
+        self.assertEqual(counts, [0, 0])
+
+    # review round 12 regressions -----------------------------------------------------
+    def test_coincident_inclined_faces_z_fight_at_zero_eps(self) -> None:
+        tri = [[1.82, 1.79, -1.77], [-1.66, 1.34, 0.94], [0.68, -0.77, 0.42]]
+        uvs = [[[0.0, 0.0], [0.4, 0.0], [0.0, 0.4]], [[0.5, 0.5], [0.9, 0.5], [0.5, 0.9]]]
+        e1, e2 = [tri[1][i] - tri[0][i] for i in range(3)], [tri[2][i] - tri[0][i] for i in range(3)]
+        n = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
+        length = sum(x * x for x in n) ** 0.5
+        apart = [[p[i] + 1e-6 * n[i] / length for i in range(3)] for p in tri]
+        counts = []
+        for second in ([list(p) for p in tri], apart):
+            ob = {"name": "Twin", "verts": tri + second, "faces": [[0, 1, 2], [3, 4, 5]], "uvs": uvs,
+                  "scale": [1.0, 1.0, 1.0], "skinned": False}
+            checks = self.by_id(self.mesh_report([ob], eps=0.0))
+            counts.append((checks["z_fighting"]["count"], checks["back_to_back_faces"]["count"]))
+        self.assertEqual(counts, [(1, 0), (0, 0)])
 
     # launcher ----------------------------------------------------------------------
     FAKE = (

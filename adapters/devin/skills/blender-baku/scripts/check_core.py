@@ -446,8 +446,8 @@ def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
     are taken relative to a's first corner, b is projected along n onto a's plane, both are flattened on the
     dominant plane of n and clipped against each other, and the patch is lifted back onto a's plane to measure its
     distance from b's plane. Both the patch's longest chord and its width (twice its area over that chord), measured
-    in a's plane, must exceed rounding noise, 1e-9 of the faces' size; touching along an edge or a corner does not
-    count."""
+    in a's plane, must exceed rounding noise, 1e-9 of the faces' size; the plane distance allows eps plus 1e-12 of that
+    size for rounding; touching along an edge or a corner does not count."""
     origin = tri_a[0]
     rel_a = [_sub(p, origin) for p in tri_a]
     rel_b = [_sub(p, origin) for p in tri_b]
@@ -479,7 +479,8 @@ def _coplanar_overlap(n, tri_a, n_b, tri_b, eps):
     floor = 1e-9 * size
     if across <= floor or area2 / across <= floor:
         return False
-    return all(abs(_dot(n_b, _sub(p, rel_b[0]))) <= eps for p in lifted)
+    allowed = eps + 1e-12 * size
+    return all(abs(_dot(n_b, _sub(p, rel_b[0]))) <= allowed for p in lifted)
 
 
 def _polygon_area2(pts):
