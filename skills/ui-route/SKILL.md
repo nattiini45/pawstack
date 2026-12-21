@@ -15,7 +15,7 @@ One owner per concern. Find each guide in this order and say which you used: in 
 
 **Web task order.** Platform guide first, then the ui-sdk component, then the look from impeccable through ui-sdk's `data-*` states and CSS variables. When a guide suggests a native element ui-sdk ships, use the ui-sdk component. No second primitive library for a widget ui-sdk ships; existing components stay until rewritten anyway.
 
-**Design-only critique:** impeccable alone. **Native apps** (iOS, Android, React Native, game engines): ui-sdk and modern-web-guidance are DOM only; use platform guidance and impeccable's native references. **Backend, infra, scripts, data:** load none of this. **Visual approval stays:** any visible change goes through `look-change`.
+**Design-only critique:** impeccable alone. **Native apps** (iOS, Android, React Native, game engines): ui-sdk and modern-web-guidance are DOM only; use platform guidance and impeccable's native references. **Backend, infra, scripts, data:** load none of this. **Visual approval stays:** any visible change goes through `look-change`; on a web page run `ui-gate` first where Node and Chromium exist.
 
 **Boundaries a checkout does not lift.** Say so in one line; never claim the tool ran.
 - modern-web-guidance `search`/`retrieve` need its npm CLI and network: browse `guides/` with `list` instead.
