@@ -34,7 +34,8 @@ LEAKS = {
     "resources_in_use": re.compile(r"(\d+) resources? still in use at exit", re.I),
 }
 LEAKED_INSTANCE = re.compile(r"^\s*Leaked instance:", re.I)
-SHUTDOWN_LEAK = re.compile(r"leak(?:ed|s|ing)?\b|still in use at exit|ObjectDB|RID allocations?", re.I)
+SHUTDOWN_LEAK = re.compile(r"leaked at (?:exit|shutdown)|leak(?:ed|s|ing)?\b[^\n]*\bat (?:exit|shutdown)"
+                           r"|\bat exit\b[^\n]*\bleak|still in use at exit|Leaked instance:", re.I)
 MIN_MARKER = 8
 HINTS = {
     103: "exit 103: gdUnit4 v6 refuses headless mode; pass --ignoreHeadlessMode or use v7. No test ran.",
@@ -99,6 +100,10 @@ def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str, bool]:
         code = None
     pump.join(DRAIN_TIMEOUT)
     complete = eof[0] and not pump.is_alive()
+    if not complete and code is not None and not WINDOWS:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        pump.join(DRAIN_TIMEOUT)
     return code, b"".join(list(chunks)).decode("utf-8", errors="replace"), complete
 
 
@@ -177,7 +182,10 @@ def cmd_run(a: argparse.Namespace) -> int:
             raise SystemExit(f"godot_gate run: --log {a.log} aliases the leak baseline {baseline}; the log would overwrite it")
     code, out, complete = run_bounded(a.cmd, a.timeout)
     if a.log:
-        Path(a.log).write_text(out, encoding="utf-8")
+        try:
+            Path(a.log).write_text(out, encoding="utf-8")
+        except OSError as exc:
+            raise SystemExit(f"godot_gate run: cannot write log {a.log}: {exc}") from None
     lines = [ANSI.sub("", ln) for ln in out.splitlines()]
     leaks, unquantified = leak_counts(lines)
     script_errors, errors, allowed = [], [], []

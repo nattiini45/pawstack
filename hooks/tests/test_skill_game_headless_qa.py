@@ -57,7 +57,7 @@ class TestGodotHeadlessGate(unittest.TestCase):
         "LEAK_DONE\n"
         "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
         "   at: cleanup (core/object/object.cpp:2609)\n"
-        "ERROR: ObjectDB cleanup failed at exit: a leaked node still held a reference.\n"
+        "ERROR: ObjectDB cleanup found a leaked reference at exit.\n"
         "   at: cleanup (core/object/object.cpp:2610)\n"
         "Leaked instance: Node:27078428144 - Node path: \n"
         "Leaked instance: Node3D:27095205361 - Node path: \n"
@@ -302,6 +302,51 @@ class TestGodotHeadlessGate(unittest.TestCase):
                     else:
                         subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
 
+    def test_a_non_detached_child_is_terminated_when_the_drain_stalls(self) -> None:
+        if os.name != "posix":
+            self.skipTest("process groups are POSIX only")
+        import time
+
+        pids = self.tmp / "drain-pids"
+        pids.mkdir()
+        script = self.tmp / "group_child.py"
+        script.write_text(
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-c', 'import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)', sys.argv[1]],\n"
+            "                 stdout=sys.stdout, stderr=subprocess.STDOUT)\n"
+            "print('PROBE_RUN_OK', flush=True)\n",
+            encoding="utf-8",
+        )
+        try:
+            r = _run_py(self.GATE, ["run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--log", str(self.tmp / "stall.log"), "--",
+                                    sys.executable, "-B", str(script), str(pids / "child.pid")])
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            v = json.loads(r.stdout)
+            self.assertTrue(any("log ended before" in f for f in v["fails"]), v)
+            pid = int((pids / "child.pid").read_text(encoding="utf-8") or 0)
+            self.assertTrue(pid, "the child wrote its pid")
+            alive = True
+            for _ in range(60):
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    alive = False
+                    break
+                time.sleep(0.05)
+            self.assertFalse(alive, "the gate left the runner's child holding stdout alive after the drain stalled")
+        finally:
+            for pidfile in sorted(pids.glob("*.pid")):
+                pid = int(pidfile.read_text(encoding="utf-8") or 0)
+                if pid:
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, 9)
+
+    def test_an_unwritable_log_destination_is_bad_input(self) -> None:
+        r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--log", str(self.tmp / "missing" / "run.log"), "--",
+                                *self.godot("PROBE_RUN_OK\n", 0)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cannot write log", r.stderr)
+
     def test_log_path_that_aliases_a_baseline_is_refused_before_launch(self) -> None:
         base = self.tmp / "base.json"
         base.write_text("{}", encoding="utf-8")
@@ -345,8 +390,9 @@ class TestGodotHeadlessGate(unittest.TestCase):
         with mock.patch.object(mod, "WINDOWS", True):
             with mock.patch.object(mod.subprocess, "run", side_effect=subprocess.TimeoutExpired(["taskkill"], 5)):
                 mod._kill_tree(FakeProc())
-            with mock.patch.object(mod.subprocess, "run", side_effect=OSError("no taskkill")):
+            with mock.patch.object(mod.subprocess, "run", side_effect=OSError("no taskkill")) as raced:
                 mod._kill_tree(FakeProc())
+            self.assertEqual(raced.call_args.kwargs.get("timeout"), mod.DRAIN_TIMEOUT, "taskkill runs under the cleanup deadline")
             with mock.patch.object(mod.subprocess, "run", return_value=subprocess.CompletedProcess(["taskkill"], 0)):
                 mod._kill_tree(FakeProc())
         self.assertEqual(len(killed), 3, "the direct kill fallback always runs on the Windows path")
@@ -418,32 +464,28 @@ class TestGodotHeadlessGate(unittest.TestCase):
             self.assertIn("allow-error", r.stderr)
 
     def test_an_unrelated_error_after_a_leak_summary_is_an_ordinary_error(self) -> None:
-        shutdown = self.godot(
-            "LEAK_DONE\n"
-            "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
-            "   at: cleanup (core/object/object.cpp:2609)\n"
-            "ERROR: ObjectDB cleanup failed at exit: a leaked node still held a reference.\n"
-            "ERROR: 3 RID allocations of type 'X' were leaked at exit.\n", 0)
+        head = ("LEAK_DONE\n"
+                "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
+                "   at: cleanup (core/object/object.cpp:2609)\n")
+        tail = "ERROR: 3 RID allocations of type 'X' were leaked at exit.\n"
+        shutdown = self.godot(head + "ERROR: ObjectDB cleanup found a leaked reference at exit.\n" + tail, 0)
         base = self.tmp / "base.json"
         code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(base), "--", *shutdown)
         self.assertEqual(code, 0, v)
         self.assertEqual((v["leaks"]["shutdown_errors"], v["errors"]), (1, []), v)
         self.assertEqual(json.loads(base.read_text(encoding="utf-8"))["shutdown_errors"], 1)
-        unrelated = self.godot(
-            "LEAK_DONE\n"
-            "WARNING: 2 ObjectDB instances were leaked at exit (run with `--verbose` for details).\n"
-            "   at: cleanup (core/object/object.cpp:2609)\n"
-            "ERROR: Cannot get path of node as it is not in a scene tree.\n"
-            "   at: get_path (scene/main/node.cpp:2463)\n"
-            "ERROR: 3 RID allocations of type 'X' were leaked at exit.\n", 0)
-        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(base), "--", *unrelated)
-        self.assertEqual(code, 1, v)
-        self.assertEqual(v["leaks"]["shutdown_errors"], 0, "the unrelated error is not a shutdown leak diagnostic")
-        self.assertEqual(len(v["errors"]), 1, v)
-        fresh = self.tmp / "fresh.json"
-        code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(fresh), "--", *unrelated)
-        self.assertEqual(code, 1, v)
-        self.assertFalse(fresh.exists(), "an unrelated error prevents baseline creation")
+        for error in ("ERROR: Cannot get path of node as it is not in a scene tree.\n",
+                      "ERROR: Resource leak detected in shader cache.\n",
+                      "ERROR: RID allocation failed for texture 'res://x'.\n"):
+            unrelated = self.godot(head + error + tail, 0)
+            code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--leaks", str(base), "--", *unrelated)
+            self.assertEqual(code, 1, (error, v))
+            self.assertEqual(v["leaks"]["shutdown_errors"], 0, (error, v))
+            self.assertEqual(len(v["errors"]), 1, (error, v))
+            fresh = self.tmp / "fresh.json"
+            code, v = self.gate("run", "--timeout", "10", "--marker", "LEAK_DONE", "--write-leaks", str(fresh), "--", *unrelated)
+            self.assertEqual(code, 1, (error, v))
+            self.assertFalse(fresh.exists(), "an unrelated error prevents baseline creation")
 
     def test_a_failed_baseline_write_reports_and_keeps_the_previous_file(self) -> None:
         import importlib.util
