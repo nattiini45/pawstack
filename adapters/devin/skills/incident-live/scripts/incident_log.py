@@ -218,9 +218,16 @@ def cmd_show(entries: list[dict], head: str) -> int:
     return 0
 
 
+class _QuietParser(argparse.ArgumentParser):
+    """Refuse malformed arguments with a fixed message so secret-looking input is never echoed."""
+
+    def error(self, message: str) -> None:
+        self.exit(2, "incident_log: invalid arguments; run with --help for usage\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Append-only timeline for one open incident.")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = _QuietParser(description="Append-only timeline for one open incident.")
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=_QuietParser)
 
     def p(name: str, by: bool = True) -> argparse.ArgumentParser:
         sp = sub.add_parser(name)

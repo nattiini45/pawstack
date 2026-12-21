@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "skills" / "incident-live"
@@ -438,24 +439,42 @@ class TestIncidentLiveSkill(unittest.TestCase):
         for argv in (
             ("add", "observation", "--text", "note", "--corrects", secret, "--by", "agent"),
             ("add", "observation", "--text", "token:", "supersecretvalue123", "--by", "agent", "--unknown-flag"),
+            ("add", "observation", "--text", "token", ":", "exampleValue123", "--by", "agent"),
+            ("add", "observation", "--text", "note", "opaqueRawSecret987654", "--by", "agent"),
+            (secret,),
         ):
             r = self.run_log(*argv)
             self.assertEqual(r.returncode, 2, argv)
-            self.assertIn("refused", r.stderr)
             self.assertNotIn(secret, r.stdout + r.stderr)
             self.assertNotIn("supersecretvalue123", r.stdout + r.stderr)
+            self.assertNotIn("exampleValue123", r.stdout + r.stderr)
+            self.assertNotIn("opaqueRawSecret987654", r.stdout + r.stderr)
 
     def test_oversized_int_in_stored_record_is_broken_chain_not_traceback(self) -> None:
         self.opened()
         raw = self.log.read_text(encoding="utf-8")
         huge = "9" * 5000
         self.log.write_text(raw + f'{{"seq": {huge}}}\n', encoding="utf-8")
+        env = dict(os.environ)
+        env["PYTHONINTMAXSTRDIGITS"] = "4300"
         for argv in (("verify",), ("add", "observation", "--text", "after", "--by", "agent")):
-            r = self.run_log(*argv)
+            r = subprocess.run(
+                [sys.executable, "-B", str(self.SKILL / "scripts" / "incident_log.py"), *argv, "--log", str(self.log)],
+                cwd=str(self.tmp), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(r.returncode, 1, argv)
             self.assertIn("chain broken", r.stderr)
-            self.assertIn("line 2", r.stderr)
+            if hasattr(sys, "set_int_max_str_digits"):
+                self.assertIn("line 2 is not JSON", r.stderr)
+            else:
+                self.assertIn("line 2", r.stderr)
             self.assertNotIn("Traceback", r.stderr)
+        spec = importlib.util.spec_from_file_location("incident_log_read_chain_test", self.SKILL / "scripts" / "incident_log.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with mock.patch.object(mod.json, "loads", side_effect=ValueError("Exceeds the limit (4300 digits)")):
+            with self.assertRaises(mod.Broken) as ctx:
+                mod.read_chain(self.log)
+        self.assertIn("line 1 is not JSON", str(ctx.exception))
 
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
