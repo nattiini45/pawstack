@@ -770,11 +770,25 @@ class TestEvalBlind(unittest.TestCase):
         self.assertNotEqual(held, dev1, "the same numeric seed orders held-out differently from dev")
         self.assertEqual(run("--set", "heldout", "--seed", "7").returncode, 0)
         self.assertEqual((d / "out" / "heldout" / "pairs-key.txt").read_text(encoding="utf-8"), held)
-        keys = set()
-        for _ in range(3):
-            self.assertEqual(run().returncode, 0)
-            keys.add((d / "out" / "tasks" / "pairs-key.txt").read_text(encoding="utf-8"))
-        self.assertGreater(len(keys), 1, "without --seed each export shuffles afresh")
+        oversized = run("--seed", "9" * 5000)
+        self.assertEqual(oversized.returncode, 2, oversized.stderr)
+        self.assertIn("--seed", oversized.stderr)
+        self.assertNotIn("Traceback", oversized.stderr)
+        import contextlib, importlib.util, io
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("eval_score_seed", self.SKILLS / "eval-blind" / "scripts" / "eval_score.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        calls = []
+        real = mod.random.Random
+        def spy(*a):
+            calls.append(a)
+            return real(0 if not a else a[0])
+        with mock.patch.object(mod.random, "Random", spy), contextlib.redirect_stdout(io.StringIO()):
+            mod.main([str(d), "--pairs", "control", "change"])
+            mod.main([str(d), "--set", "heldout", "--pairs", "control", "change"])
+        self.assertEqual(calls, [(), ()], "each unseeded export constructs its own RNG with no seed")
 
     def test_eval_score_pairs_sheet_marks_blank_replies_as_no_output(self) -> None:
         d = self._suite("pair-blank")
