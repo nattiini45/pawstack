@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from sorrycc-skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/eval-skill/scripts/score.py. Modified by pawstack: explicit UTF-8 on every read, write and stdout; exit 2 when the eval dir, rubric.md (or its criteria), the task file (or its tasks), judges.txt or a control arm is missing; judges.txt must name at least two model families and has no default; judge file names allow any model id and judge ids that would collide are refused; k is read from PLAN.md, so a missing planned trial counts as failed even when it is the last one; an empty reply is a failed trial; arms come from variants/, so an arm with no outputs is reported as failed trials; files outside the plan, outputs for unknown arms and a non-integer --seed exit 2; no win while any planned judgment in any arm is missing; the noise floor is unknown while an aa trial never ran and no win while a control trial never ran; unknown arguments, a flag given where a value belongs and a --set that is not a plain name exit 2; token counts must be ASCII digits; arm names with dots or other separators exit 2 and cells are matched to arms exactly; rubric keys may contain '-', any line declaring (wN) or (gate) that is not '- key (...)', a repeated key or a key named note exits 2, and ratings are kept apart from the computed score and gate result; judge ids may not start or end with '_' and a judge file must name exactly one judge and a planned cell; trial indices have no leading zeros; each judge's mean counts a failed trial as 0 and ignores stale judgments for it; a judge reply must be one JSON object (one fence around it allowed), not a fragment found inside a broken one; criterion lines need '- key (marker): description' with one marker; variants/aa.md must be a byte copy of control.md; eval dirs with glob characters are read literally and dot-prefixed files are listed too; stdout escapes characters UTF-8 cannot encode and --notes prints each note as one JSON string; a folder named like an input file exits 2; judge and criterion columns stay distinct and disagreements are found per trial and name full judge ids; a loss with missing judgments in its arm or control is incomplete; --seed must be an integer and only goes with --pairs; a repeated option or --notes with --pairs exits 2; disagreements count only trials with two or more judgments; tokens show n/a unless every reply of the arm has an integer .tok; judge disagreement keeps each mean with its judge; a judge score outside 1-5 or a gate other than pass/fail counts as a missing judgment and a reply is decoded whole as one JSON object, with NaN and Infinity refused; the noise floor is the larger end of the aa arm's 95% CI, not its mean; no win while a planned judgment is missing; the t value stays at the df 30 entry past 30 degrees of freedom; --pairs uses a seed so the sheet can be rebuilt; a judge reply that repeats a field is malformed; a CI above zero with no floor is never a tie; .tok sidecars are checked before reading; (code) criteria come from out/<set>/code/<cell>.json and gate the trial, and pass^k; a cell awaiting its code result is left out of every score and the noise floor; token counts past 12 digits show n/a; a failed code check scores 0 before any judge replies; the floor waits for every aa and control trial, judgment and code result; nesting too deep to parse is malformed; arm names may not start with '-'; every table column is space-separated. Licence notice: NOTICE.md in this skill's folder.
+# Adapted from sorrycc-skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/eval-skill/scripts/score.py. Modified by pawstack: explicit UTF-8 on every read, write and stdout; exit 2 when the eval dir, rubric.md (or its criteria), the task file (or its tasks), judges.txt or a control arm is missing; judges.txt must name at least two model families and has no default; judge file names allow any model id and judge ids that would collide are refused; k is read from PLAN.md, so a missing planned trial counts as failed even when it is the last one; an empty reply is a failed trial; arms come from variants/, so an arm with no outputs is reported as failed trials; files outside the plan, outputs for unknown arms and a non-integer --seed exit 2; no win while any planned judgment in any arm is missing; the noise floor is unknown while an aa trial never ran and no win while a control trial never ran; unknown arguments, a flag given where a value belongs and a --set that is not a plain name exit 2; token counts must be ASCII digits; arm names with dots or other separators exit 2 and cells are matched to arms exactly; rubric keys may contain '-', any line declaring (wN) or (gate) that is not '- key (...)', a repeated key or a key named note exits 2, and ratings are kept apart from the computed score and gate result; judge ids may not start or end with '_' and a judge file must name exactly one judge and a planned cell; trial indices have no leading zeros; each judge's mean counts a failed trial as 0 and ignores stale judgments for it; a judge reply must be one JSON object (one fence around it allowed), not a fragment found inside a broken one; criterion lines need '- key (marker): description' with one marker; variants/aa.md must be a byte copy of control.md; eval dirs with glob characters are read literally and dot-prefixed files are listed too; stdout escapes characters UTF-8 cannot encode and --notes prints each note as one JSON string; a folder named like an input file exits 2; judge and criterion columns stay distinct and disagreements are found per trial and name full judge ids; a loss with missing judgments in its arm or control is incomplete; --seed must be an integer and only goes with --pairs; a repeated option or --notes with --pairs exits 2; disagreements count only trials with two or more judgments; tokens show n/a unless every reply of the arm has an integer .tok; judge disagreement keeps each mean with its judge; a judge score outside 1-5 or a gate other than pass/fail counts as a missing judgment and a reply is decoded whole as one JSON object, with NaN and Infinity refused; the noise floor is the larger end of the aa arm's 95% CI, not its mean; no win while a planned judgment is missing; the t value stays at the df 30 entry past 30 degrees of freedom; --pairs uses a seed so the sheet can be rebuilt; a judge reply that repeats a field is malformed; a CI above zero with no floor is never a tie; .tok sidecars are checked before reading; (code) criteria come from out/<set>/code/<cell>.json and gate the trial, and pass^k; a cell awaiting its code result is left out of every score and the noise floor; token counts past 12 digits show n/a; a failed code check scores 0 before any judge replies; the floor waits for every aa and control trial, judgment and code result; nesting too deep to parse is malformed; arm names may not start with '-'; every table column is space-separated; a non-empty placebo exits 2; t critical values round upward; pairs-key goes under out/<set>/; a reply that is not UTF-8 exits 2 asking for regeneration. Licence notice: NOTICE.md in this skill's folder.
 """eval_score.py - score a blinded eval of a rule or skill change.
 
   python3 scripts/eval_score.py <eval-dir> [--set heldout] [--notes ARM | --pairs CONTROL ARM [--seed N]]
@@ -15,7 +15,7 @@ with no floor is "incomplete" (aa or control gaps) or "no floor", never a tie. (
 criteria come from out/<set>/code/<cell>.json, and a failed one fails the trial; a cell
 awaiting its result is left out of every score and the noise floor until it lands.
 --notes prints every judge note for an arm. --pairs writes pairs.md (blind A/B per task, rep 1)
-and pairs-key.txt for the owner's read.
+and out/<set>/pairs-key.txt for the owner's read.
 
 Exit 0 after a report, 2 on bad arguments or a missing or empty input. Stdlib only.
 """
@@ -28,7 +28,9 @@ import re
 import statistics as st
 import sys
 
-T95 = {1: 12.71, 2: 4.30, 3: 3.18, 4: 2.78, 5: 2.57, 6: 2.45, 7: 2.36, 8: 2.31, 9: 2.26, 10: 2.23, 15: 2.13, 20: 2.09, 30: 2.04}
+# 95% two-sided t critical values, each rounded UP past the true value so a borderline gap never counts as a win.
+T95 = {1: 12.706205, 2: 4.302653, 3: 3.182447, 4: 2.776446, 5: 2.570582, 6: 2.446912, 7: 2.364625, 8: 2.306005,
+       9: 2.262158, 10: 2.228139, 15: 2.131450, 20: 2.085964, 30: 2.042273}
 
 
 def fail(msg: str) -> None:
@@ -171,13 +173,27 @@ def main(argv: list[str]) -> None:
     unknown = sorted({CELL.match(b)[1] for b in files} - set(arms))
     if unknown:
         fail(f"outputs for arms with no variants/<arm>.md: {' '.join(unknown)}")
+
+    def body(v: str) -> str:
+        p = os.path.join(D, "variants", f"{v}.md")
+        return re.sub(r"(?s)\A---\n.*?\n---\n", "", text(p)).strip() if os.path.isfile(p) else ""
+
+    if "placebo" in arms and body("placebo"):
+        fail("variants/placebo.md must be empty (no skill): a placebo that carries instructions compares the skill with itself; "
+             "clear the file and regenerate that arm")
     if "aa" in arms and "control" in arms:
         with open(os.path.join(D, "variants", "aa.md"), "rb") as fa, open(os.path.join(D, "variants", "control.md"), "rb") as fc:
             if fa.read() != fc.read():
                 fail("variants/aa.md must be a byte copy of variants/control.md: the A/A arm measures noise, not another change")
     if "control" not in arms or not any(CELL.match(b)[1] == "control" for b in files):
         fail("no control arm outputs; the paired difference needs control")
-    gen = {b for b in files if text(os.path.join(O, "gen", f"{b}.txt")).strip()}
+    gen = set()
+    for b in sorted(files):
+        try:
+            if text(os.path.join(O, "gen", f"{b}.txt")).strip():
+                gen.add(b)
+        except UnicodeDecodeError:
+            fail(f"not UTF-8: out/{SET}/gen/{b}.txt; regenerate that reply (replies are UTF-8 text)")
     cells = [f"{v}.t{t}.r{r}" for v in arms for t in range(1, len(tasks) + 1) for r in range(1, reps + 1)]
 
     def read(b: str, ext: str) -> str:
@@ -268,9 +284,9 @@ def main(argv: list[str]) -> None:
             out += [f"### {l}\n\n{read(f'{v}.t{i}.r1', 'txt') or '(no output)'}\n" for l, v in zip("AB", pair)]
         with open(os.path.join(D, "pairs.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(out))
-        with open(os.path.join(D, "pairs-key.txt"), "w", encoding="utf-8", newline="\n") as fh:
+        with open(os.path.join(O, "pairs-key.txt"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(key) + "\n")
-        print(f"wrote {os.path.join(D, 'pairs.md')} (key in pairs-key.txt)")
+        print(f"wrote {os.path.join(D, 'pairs.md')} (key in out/{SET}/pairs-key.txt)")
         return
 
     def trial(b):  # mean score over judges and gate pass; a missing output is a failed trial
@@ -379,10 +395,6 @@ def main(argv: list[str]) -> None:
         print("  unavailable: no trial has two or more valid judgments")
     elif not flag:
         print("  none")
-
-    def body(v: str) -> str:
-        p = os.path.join(D, "variants", f"{v}.md")
-        return re.sub(r"(?s)\A---\n.*?\n---\n", "", text(p)).strip() if os.path.isfile(p) else "?"
 
     placebo = {v for v in arms if not body(v)}
     pts = [(len(read(b, "txt").split()), d["s"]) for (j, b), d in J.items() if d["ok"] and b not in code_missing and b.rsplit(".", 2)[0] not in placebo]

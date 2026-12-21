@@ -673,6 +673,59 @@ class TestEvalBlind(unittest.TestCase):
         self.assertRegex(next(l for l in r.stdout.splitlines() if l.startswith("change")), r"100% +100000 ")
         self.assertRegex(r.stdout, r"pass\^k +words ")
 
+    def test_eval_score_refuses_a_placebo_that_carries_the_skill(self) -> None:
+        d = self._suite("placebo-body")
+        (d / "variants" / "placebo.md").write_text("Old rule.\n", encoding="utf-8")
+        r = self._score(d)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("placebo", r.stderr)
+        self.assertIn("empty", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_eval_score_t95_critical_values_round_up_and_a_borderline_gap_is_no_win(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("eval_score_t95", self.SKILLS / "eval-blind" / "scripts" / "eval_score.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.T95[2], 4.302653, "a rounded-down 4.30 would turn a borderline interval into a win")
+        d = self._suite("t95", tasks=["task one", "task two", "task three"])
+        (d / "rubric.md").write_text("- quality (w217): 5 = right fix; 1 = wrong\n- clear (w283): 5 = clear; 1 = muddled\n", encoding="utf-8")
+        for arm in ("control", "aa", "placebo", "change"):
+            for t in (1, 2, 3):
+                for r in (1, 2):
+                    cell = f"{arm}.t{t}.r{r}"
+                    q, c = (5, 5) if arm == "change" and t < 3 else ((5, 1) if arm == "change" else (1, 1))
+                    for judge in ("fam-a_judge-1", "fam-b_judge_2"):
+                        (d / "out" / "tasks" / "judge" / f"{judge}__{cell}.json").write_text(
+                            json.dumps({"quality": q, "clear": c, "note": "naïve"}), encoding="utf-8")
+        r = self._score(d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        change = next(l for l in r.stdout.splitlines() if l.startswith("change"))
+        self.assertNotIn("win", change, "with df=2 the upward t value makes the lower bound cross zero")
+        self.assertIn("tie", change)
+
+    def test_eval_score_pairs_key_never_overwrites_the_selected_task_file(self) -> None:
+        d = self._suite("pairs-key")
+        (d / "tasks.txt").rename(d / "pairs-key.txt")
+        (d / "out" / "tasks").rename(d / "out" / "pairs-key")
+        before = (d / "pairs-key.txt").read_bytes()
+        r = self._score(d, "--set", "pairs-key", "--pairs", "control", "change")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((d / "pairs-key.txt").read_bytes(), before, "the task file is frozen; the key goes under out/<set>/")
+        key = (d / "out" / "pairs-key" / "pairs-key.txt").read_text(encoding="utf-8")
+        self.assertIn("task 1:", key)
+
+    def test_eval_score_reports_an_undecodable_reply_without_a_traceback(self) -> None:
+        d = self._suite("undecodable")
+        (d / "out" / "tasks" / "gen" / "change.t1.r1.txt").write_bytes(b"\xff\xfe broken\n")
+        for args in ((), ("--pairs", "control", "change")):
+            r = self._score(d, *args)
+            self.assertEqual(r.returncode, 2, r.stdout)
+            self.assertIn("change.t1.r1", r.stderr)
+            self.assertIn("regenerate", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+
     def test_eval_blind_freezes_before_held_out_and_rejudges_after_rubric_edits(self) -> None:
         skill = (self.SKILLS / "eval-blind" / "SKILL.md").read_text(encoding="utf-8")
         spec = (self.SKILLS / "eval-blind" / "references" / "runner-spec.md").read_text(encoding="utf-8")
