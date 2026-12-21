@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
 
 TOL = 0.01
+EPS = 1e-9
 MIX_WORDS = re.compile(r"\b(loud(?:er)?|quiet(?:er)?|punchy|epic|exciting|awesome|cinematic|dramatic|powerful|intense|"
                        r"amazing|cool|nice|satisfying|impactful|mixed|boosted|volume)\b", re.I)
 TWO_EVENTS = re.compile(r"\b(and then|then|followed by|after that|afterwards)\b", re.I)
@@ -31,9 +33,15 @@ class BadInput(Exception):
 
 def num(obj: dict, key: str, where: str) -> float:
     v = obj.get(key)
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise BadInput(f"{where}: '{key}' must be a number >= 0")
-    return float(v)
+    try:
+        f = float(v)
+    except OverflowError:
+        raise BadInput(f"{where}: '{key}' is too large to be a finite time") from None
+    if not math.isfinite(f) or f < 0:
+        raise BadInput(f"{where}: '{key}' must be a finite number >= 0")
+    return f
 
 
 def check(data: dict, cuts: list[float], fps: float) -> dict:
@@ -65,6 +73,8 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
             fails.append(f"{where} ends at {end:g} s, past the {duration:g} s picture")
         prev_end = end
         if s.get("silent") is True:
+            if s.get("hero") is True or s.get("sound") not in (None, ""):
+                fails.append(f"{where}: marked silent but also names a sound or a hero beat; pick one")
             continue
         sound = s.get("sound")
         if not isinstance(sound, str) or not sound.strip():
@@ -83,8 +93,11 @@ def check(data: dict, cuts: list[float], fps: float) -> dict:
         fails.append(f"{heroes} hero beats: pick the one or two the audio must land")
     elif heroes == 0:
         warns.append("no hero beat marked: name the one or two moments the audio must land")
-    bounds = {round(float(s.get("start", 0)), 3) for s in segs} | {round(float(s.get("end", 0)), 3) for s in segs}
-    slack = max(TOL, 1.0 / fps)
+    bounds = set()
+    for s in segs:
+        if isinstance(s, dict):
+            bounds.update((num(s, "start", "segment"), num(s, "end", "segment")))
+    slack = max(TOL, 1.0 / fps) + EPS
     for c in cuts:
         if not 0 < c < duration:
             raise BadInput(f"cut {c:g} s lies outside the picture (0-{duration:g} s)")
@@ -107,8 +120,8 @@ def main(argv=None) -> int:
     except SystemExit as exc:
         return 2 if exc.code else 0
     try:
-        if a.fps <= 0:
-            raise BadInput("--fps must be above 0")
+        if not math.isfinite(a.fps) or a.fps <= 0:
+            raise BadInput("--fps must be a finite number above 0")
         try:
             cuts = [float(c) for c in a.cuts.split(",") if c.strip()]
         except ValueError:

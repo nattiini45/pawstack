@@ -138,3 +138,45 @@ class TestGameSfxPointer(unittest.TestCase):
         third = (self.ROOT / "third_party" / "sonilo-skills.md").read_text(encoding="utf-8")
         self.assertIn("LuminaBench/lumina-sfx", third)
         self.assertIn("sonilo-ai/skills", third)
+
+    def test_frame_derived_cuts_one_frame_apart_pass_whichever_frame_rounds_up(self) -> None:
+        for boundary_frame in (58, 59, 60, 61):
+            boundary = boundary_frame / 30
+            data = json.loads(json.dumps(self.GOOD))
+            data["segments"] = [
+                {"start": 0, "end": boundary, "sound": "leather boots on wet flagstone"},
+                {"start": boundary, "end": 6.0, "sound": "shield dropped onto wet stone, rattling to rest"},
+            ]
+            code, v = self.run_map(data, "--cuts", f"{boundary + 1 / 30:.9f}", "--fps", "30")
+            self.assertEqual(code, 0, (boundary, v))
+            code, v = self.run_map(data, "--cuts", f"{boundary + 2 / 30:.9f}", "--fps", "30")
+            self.assertEqual(code, 1, (boundary, v))
+            self.assertIn("falls inside a segment", v["fails"][0])
+
+    def test_non_finite_duration_times_or_fps_are_bad_input(self) -> None:
+        p = self.tmp / "infinite.json"
+        p.write_text('{"duration": 1e400, "bed": "stone courtyard", "segments": [{"start": 0, "end": 1, "sound": "boots on flagstone"}]}', encoding="utf-8")
+        r = _run_py(self.TOOL, [str(p)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("duration", r.stderr)
+        huge = self.tmp / "huge.json"
+        huge.write_text('{"duration": 10, "bed": "stone courtyard", "segments": [{"start": ' + "9" * 400 + ', "end": 10, "sound": "boots on flagstone"}]}', encoding="utf-8")
+        r = _run_py(self.TOOL, [str(huge)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("start", r.stderr)
+        r = _run_py(self.TOOL, [self.tmp / "map.json", "--fps", "inf"])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--fps", r.stderr)
+
+    def test_a_silent_beat_that_also_names_a_sound_or_a_hero_fails(self) -> None:
+        code, v = self.run_map(self.edited(2, sound="door slams shut", hero=True))
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("silent" in f and "pick one" in f for f in v["fails"]), v)
+        code, v = self.run_map(self.edited(2, hero=True))
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("silent" in f for f in v["fails"]), v)
+        code, v = self.run_map(self.edited(2, sound="door slams shut"))
+        self.assertEqual(code, 1, v)
+        self.assertTrue(any("silent" in f for f in v["fails"]), v)
+        code, v = self.run_map(self.edited(2, silent=True))
+        self.assertEqual(code, 0, v)
