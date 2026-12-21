@@ -32,9 +32,7 @@ import sys
 from pathlib import Path
 
 CONFIG_NAMES = {".mcp.json", "mcp.json", "mcp_config.json", ".mcp.json.example", "mcp.json.example"}
-TOML_PATHS = (".codex/config.toml",)
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox"}
-MAX_DEPTH = 5
 SERVER_KEYS = ("mcpServers", "servers", "mcp_servers", "context_servers")
 SHELLS = {"sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"}
 NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "--workspace", "--node-options"}
@@ -42,9 +40,13 @@ NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
                   "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file",
-                  "--upgrade-package", "-P", "--config-file", "--exclude-newer", "--color"}
+                  "--upgrade-package", "-P", "--config-file", "--exclude-newer", "--color",
+                  "--refresh-package", "--reinstall-package"}
 UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
-SEMVER = re.compile(r"^[=v]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+_NUM = r"(?:0|[1-9]\d*)"
+_PRE = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+_BLD = r"[0-9A-Za-z-]+"
+SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BLD}(?:\.{_BLD})*)?$")
 PEP440 = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[0-9A-Za-z.]+)?$")
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
@@ -59,9 +61,10 @@ DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "-
                      "--ulimit", "--secret", "--config", "--cidfile", "--dns", "--gpus", "--pid", "--ipc", "--uts",
                      "--shm-size", "--stop-signal", "--stop-timeout", "--tmpfs", "--volumes-from", "--link",
                      "--expose", "--health-cmd", "--health-interval", "--health-timeout", "--health-retries",
-                     "--health-start-period", "--runtime", "--security-opt", "--sysctl", "--memory-swap",
-                     "--memory-reservation", "--cpu-shares", "--cpuset-cpus", "--blkio-weight", "--group-add",
-                     "--pull", "--user", "--log-opt", "--label-file", "--dns-search", "--attach", "--annotation"}
+                     "--health-start-period", "--health-start-interval", "--runtime", "--security-opt", "--sysctl",
+                     "--memory-swap", "--memory-reservation", "--cpu-shares", "--cpuset-cpus", "--blkio-weight",
+                     "--group-add", "--pull", "--user", "--log-opt", "--label-file", "--dns-search", "--attach",
+                     "--annotation"}
 DOCKER_BOOL_SHORT = set("itdPq")
 DOCKER_VALUE_SHORT = set("evpuhwlma")
 
@@ -90,7 +93,7 @@ def classify_npm(spec: str) -> dict:
         return finding("HIGH", spec, "no version: a later run can start different code")
     if SEMVER.match(version):
         return finding("SAFE", spec, "exact version (direct selector only)")
-    if re.search(r"[\^~<>=*| ,]", version) or re.fullmatch(r"[xX]|\d+(?:\.(?:\d+|[xX])){0,2}", version):
+    if re.search(r"[\^~<>=*| ,]", version) or re.fullmatch(rf"[xX]|{_NUM}(?:\.(?:{_NUM}|[xX])){{0,2}}", version):
         return finding("MEDIUM", spec, "version range: resolution can move inside it")
     return finding("HIGH", spec, f"dist-tag '{version}' can be moved to other code")
 
@@ -336,6 +339,8 @@ def strip_jsonc(text: str) -> str:
             end = text.find("*/", i + 2)
             if end < 0:
                 raise json.JSONDecodeError("unterminated block comment", text, i)
+            nl = text.count("\n", i + 2, end)
+            out.append("\n" * nl if nl else " ")
             i = end + 2
             continue
         else:
@@ -419,25 +424,24 @@ def servers_of(data) -> tuple[list[tuple[str, str, object]], list[str]]:
 
 
 def discover(root: Path) -> list[Path]:
-    hits = []
-    for rel in TOML_PATHS:
-        if (root / rel).is_file():
-            hits.append(root / rel)
-
-    def walk(d: Path, depth: int) -> None:
+    hits: list[Path] = []
+    stack: list[Path] = [root]
+    while stack:
+        d = stack.pop()
         try:
             entries = sorted(d.iterdir())
-        except OSError:
-            return
+        except OSError as exc:
+            raise UsageError(f"{d}: cannot scan directory ({exc})") from exc
+        subdirs: list[Path] = []
         for p in entries:
             if p.is_symlink():
                 continue
-            if p.is_dir() and depth < MAX_DEPTH and p.name not in SKIP_DIRS:
-                walk(p, depth + 1)
-            elif p.is_file() and p.name in CONFIG_NAMES:
+            if p.is_dir():
+                if p.name not in SKIP_DIRS:
+                    subdirs.append(p)
+            elif p.is_file() and (p.name in CONFIG_NAMES or (p.name == "config.toml" and d.name == ".codex")):
                 hits.append(p)
-
-    walk(root, 0)
+        stack.extend(reversed(subdirs))
     return hits
 
 

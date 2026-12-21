@@ -183,22 +183,28 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
             en_sep=["uvx", "--exclude-newer", "2026-01-01", "mcp-server-git"],
             en_eq=["uvx", "--exclude-newer=2026-01-01", "mcp-server-git"],
             col_sep=["uvx", "--color", "never", "tool@1.2.3"],
-            col_eq=["uvx", "--color=never", "tool@1.2.3"]))
+            col_eq=["uvx", "--color=never", "tool@1.2.3"],
+            ref_uvx=["uvx", "--refresh-package", "cache-target", "tool@1.2.3"],
+            reinst_uv=["uv", "tool", "run", "--reinstall-package", "reinstall-target", "tool@1.2.3"]))
         code, rows = self.rows()
         self.assertEqual(code, 1)
         for server in ("en_sep", "en_eq"):
             self.assertEqual(rows[(server, "mcp-server-git")], "HIGH", server)
             self.assertNotIn((server, "2026-01-01"), rows)
-        for server in ("col_sep", "col_eq"):
+        for server in ("col_sep", "col_eq", "ref_uvx", "reinst_uv"):
             self.assertEqual(rows[(server, "tool@1.2.3")], "SAFE", server)
-            self.assertNotIn((server, "never"), rows)
+        self.assertNotIn(("col_sep", "never"), rows)
+        self.assertNotIn(("ref_uvx", "cache-target"), rows)
+        self.assertNotIn(("reinst_uv", "reinstall-target"), rows)
         self.write("safe/.mcp.json", self.servers(
             col_sep=["uvx", "--color", "never", "tool@1.2.3"],
-            en_eq=["uvx", "--exclude-newer=2026-01-01", "tool@1.2.3"]))
+            en_eq=["uvx", "--exclude-newer=2026-01-01", "tool@1.2.3"],
+            ref_uvx=["uvx", "--refresh-package", "cache-target", "tool@1.2.3"],
+            reinst_uv=["uv", "tool", "run", "--reinstall-package", "reinstall-target", "tool@1.2.3"]))
         safe_code, safe_rows = self.rows(str(self.tmp / "safe" / ".mcp.json"))
         self.assertEqual(safe_code, 0)
-        self.assertEqual(safe_rows[("col_sep", "tool@1.2.3")], "SAFE")
-        self.assertEqual(safe_rows[("en_eq", "tool@1.2.3")], "SAFE")
+        for server in ("col_sep", "en_eq", "ref_uvx", "reinst_uv"):
+            self.assertEqual(safe_rows[(server, "tool@1.2.3")], "SAFE", server)
 
     def test_docker_attach_and_annotation_operands_keep_a_pinned_image(self) -> None:
         digest = "c" * 64
@@ -207,6 +213,7 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
                                                       "note=value", f"org/server:1.4.0@sha256:{digest}"]},
             "health": {"command": "docker", "args": ["run", "--health-interval", "30s", "--health-timeout", "5s",
                                                      "--health-retries", "3", "--health-start-period", "10s",
+                                                     "--health-start-interval", "2s",
                                                      f"org/server:1.4.0@sha256:{digest}"]},
         }})
         code, rows = self.rows()
@@ -215,7 +222,7 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertEqual(rows[("health", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
         for operand in ("stdin", "stdout", "note=value"):
             self.assertNotIn(("attach", operand), rows)
-        for operand in ("30s", "5s", "3", "10s"):
+        for operand in ("30s", "5s", "3", "10s", "2s"):
             self.assertNotIn(("health", operand), rows)
 
     def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
@@ -252,6 +259,71 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         r = self.check(str(unterminated))
         self.assertEqual(r.returncode, 2)
         self.assertIn("unterminated block comment", r.stderr)
+        split_lit = self.write("split_lit/.vscode/mcp.json",
+                               '{"servers": {"a": {"command": "npx", "args": ["x@1.0.0"], "ok": tr/*c*/ue}}}')
+        self.assertEqual(self.check(str(split_lit)).returncode, 2)
+        split_num = self.write("split_num/.vscode/mcp.json",
+                               '{"servers": {"a": {"command": "npx", "args": ["x@1.0.0"], "port": 1/*c*/2}}}')
+        self.assertEqual(self.check(str(split_num)).returncode, 2)
+
+    def test_semver_rejects_empty_and_leading_zero_identifiers(self) -> None:
+        self.write(".mcp.json", self.servers(
+            empty_pre=["npx", "tool@1.2.3-alpha..beta"],
+            lead_zero_pre=["npx", "tool@1.2.3-01"],
+            lead_zero_core=["npx", "tool@01.2.3"],
+            empty_build=["npx", "tool@1.2.3+build..1"],
+            valid_pre=["npx", "tool@1.2.3-alpha.1"],
+            valid_build=["npx", "tool@1.2.3+001"]))
+        code, rows = self.rows()
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[("empty_pre", "tool@1.2.3-alpha..beta")], "HIGH")
+        self.assertEqual(rows[("lead_zero_pre", "tool@1.2.3-01")], "HIGH")
+        self.assertEqual(rows[("lead_zero_core", "tool@01.2.3")], "HIGH")
+        self.assertEqual(rows[("empty_build", "tool@1.2.3+build..1")], "HIGH")
+        self.assertEqual(rows[("valid_pre", "tool@1.2.3-alpha.1")], "SAFE")
+        self.assertEqual(rows[("valid_build", "tool@1.2.3+001")], "SAFE")
+
+    def test_nested_codex_and_deep_configs_are_discovered(self) -> None:
+        if sys.version_info < (3, 11):
+            self.skipTest("TOML requires Python 3.11+")
+        self.write(".codex/config.toml", '[mcp_servers.root]\ncommand = "npx"\nargs = ["root@1.0.0"]\n')
+        self.write("services/sub/.codex/config.toml", '[mcp_servers.nested]\ncommand = "npx"\nargs = ["nested@latest"]\n')
+        self.write("a/b/c/d/e/f/g/.mcp.json", self.servers(deep=["npx", "deep@latest"]))
+        r = self.check("--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        data = json.loads(r.stdout)
+        configs = set(data["configs"])
+        self.assertTrue(any(c.endswith(".codex/config.toml") and "services" not in c for c in configs), configs)
+        self.assertTrue(any(c.endswith("services/sub/.codex/config.toml") for c in configs), configs)
+        self.assertTrue(any(c.endswith("a/b/c/d/e/f/g/.mcp.json") for c in configs), configs)
+        rows = {(f["server"], f["reference"]): f["result"] for f in data["findings"]}
+        self.assertEqual(rows[("root", "root@1.0.0")], "SAFE")
+        self.assertEqual(rows[("nested", "nested@latest")], "HIGH")
+        self.assertEqual(rows[("deep", "deep@latest")], "HIGH")
+
+    def test_unreadable_directory_returns_exit_2_even_with_pinned_config(self) -> None:
+        import importlib.util
+        import io
+        from unittest import mock
+
+        self.write(".mcp.json", self.servers(ok=["npx", "pinned@1.0.0"]))
+        blocked = self.tmp / "restricted"
+        blocked.mkdir()
+        spec = importlib.util.spec_from_file_location("mcp_pin_check_under_test", self.SKILL / "scripts" / "mcp_pin_check.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        real_iterdir = Path.iterdir
+
+        def guarded_iterdir(path_self: Path):
+            if path_self.resolve() == blocked.resolve():
+                raise PermissionError("access denied")
+            return real_iterdir(path_self)
+
+        err = io.StringIO()
+        with mock.patch.object(Path, "iterdir", guarded_iterdir), mock.patch.object(sys, "stderr", err):
+            code = mod.main([str(self.tmp)])
+        self.assertEqual(code, 2)
+        self.assertIn("restricted", err.getvalue())
 
     def test_python_equality_needs_a_literal_version(self) -> None:
         self.write(".mcp.json", self.servers(
