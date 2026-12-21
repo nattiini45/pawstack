@@ -1,9 +1,10 @@
 # Licence notice
 
-Two references in this skill adapt third-party work. Each file names its source on its first line.
+Three parts of this skill adapt third-party work. Each file names its source in its header.
 
 - `references/motion-film.md` is adapted from HyperFrames, github.com/heygen-com/hyperframes at commit 690fe87d7ec3e0944914eba558af1d8394d5d2d4, files `.agents/skills/motion-doctrine/SKILL.md` and `skills/hyperframes/references/motion.md`, used under the Apache License 2.0 below. The upstream repository ships no NOTICE file. pawstack changed the work: it rewrote the motion principles in its own words as defaults the owner can override, merged the two files, dropped the CLI, scripts, ledger, house direction and "supersede" rule, and added frame checks on the delivered file.
 - `references/cut-review.md` and `templates/cut-review.md` are adapted from MengTo/Skills, github.com/MengTo/Skills at commit b94a46da91b50358f961db38ad27c37ac10beb69, files `agent-skills/video-editing/review-video-scenes/SKILL.md` and `agent-skills/video-editing/review-video-scenes/references/what-to-flag.md`, used under the MIT License below. pawstack rewrote the review protocol in its own words and left out the author's own production rules (presenter, avatar, voice, tools) and the `scene_audit.py` helper.
+- `scripts/web_capture.py` and `references/virtual-clock-capture.md` (each marked "Adapted from open-3d-skills") are adapted from open-3d-skills, github.com/Moh4696/open-3d-skills at commit abb53d2322de84e18c644c4fb43bbddd2cb6ca7e, folder skills/frame-capture, and are used under the MIT License below. The script merges `record.py` and `compare.py` into one CLI; its header lists what pawstack changed.
 
 ### HyperFrames
 
@@ -206,6 +207,32 @@ Two references in this skill adapt third-party work. Each file names its source 
 MIT License
 
 Copyright (c) 2026 Meng To
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### open-3d-skills
+
+```
+MIT License
+
+Copyright (c) 2026 exploraX
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
