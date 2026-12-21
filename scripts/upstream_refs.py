@@ -60,6 +60,13 @@ PINS: dict[str, dict[str, str]] = {
         "tree": "8eee1de185fd67ec6611ba5a04ac99a869e0a5d7",
         "licence": "Apache-2.0",
     },
+    "security-audit": {
+        "url": "https://github.com/cloudflare/security-audit-skill",
+        "rev": "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+        "root": "skills/security-audit",
+        "tree": "bf3bd9717224b862e74f370be9d34b163c6e3d67",
+        "licence": "MIT",
+    },
     "godot-skill": {
         "url": "https://github.com/haxqer/godot-skill",
         "rev": "037c03e9858ae748bf66c010aeb9942dbe9b93d6",

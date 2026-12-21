@@ -98,7 +98,7 @@ Hook hosts keep the line out of their rules file, so no host gets it twice. File
 
 ### Upstream guidance (opt-in)
 
-`engineering-flow` and `web-ui` route to four upstream skill sets pinned in `THIRD_PARTY.md`. A host that already has them installed uses its own copies. Elsewhere, fetch the pinned guidance once as data (optional; needs `git` and network):
+`engineering-flow`, `web-ui` and `verify-and-qa` route to five upstream skill sets pinned in `scripts/upstream_refs.py` and credited in `THIRD_PARTY.md` and `third_party/`. A host that already has them installed uses its own copies. Elsewhere, fetch the pinned guidance once as data (optional; needs `git` and network):
 
 ```sh
 python -B scripts/upstream_refs.py fetch all      # pinned commit, family folder only, hooks/submodules/LFS off
