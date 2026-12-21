@@ -2032,6 +2032,28 @@ class TestUpstreamRefsResolver(unittest.TestCase):
             self.assertIn("lx: UNAVAILABLE", out.getvalue())
             self.assertNotIn("not fetched", out.getvalue())
 
+    def test_a_symlinked_family_directory_is_refused_by_every_command(self) -> None:
+        self.refs.fetch("fx", self.base)
+        with self._with_link():
+            self.refs.fetch("lx", self.base)
+            real = Path(self.tmp) / "elsewhere"
+            real.mkdir()
+            (self.base / "lx" / self.pin["rev"]).rename(real / self.pin["rev"])
+            (self.base / "lx").rmdir()
+            os.symlink(real, self.base / "lx")
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertEqual(self.refs.main(["--dir", str(self.base), "status"]), 1)
+            self.assertIn("lx: UNAVAILABLE", out.getvalue())
+            self.assertIn("symlink", out.getvalue())
+            with self.assertRaisesRegex(self.refs.Unavailable, "symlink"):
+                self.refs.guidance_path("lx", "SKILL.md", self.base)
+            with self.assertRaisesRegex(self.refs.Unavailable, "symlink"):
+                self.refs.list_guidance("lx", "", self.base)
+            with self.assertRaisesRegex(self.refs.Unavailable, "symlink"):
+                self.refs.fetch("lx", self.base)
+            self.assertTrue((real / self.pin["rev"]).is_dir(), "a refused symlink is left untouched")
+
     def test_status_lists_an_unfetched_link_without_failing_and_flags_a_tampered_one(self) -> None:
         self.refs.fetch("fx", self.base)
         with self._with_link():
@@ -8931,7 +8953,7 @@ class TestUpstreamLinks(unittest.TestCase):
             for cmd in ("list", "path", "fetch"):
                 quoted = r"""(?:["']?)""" + re.escape(fam) + r"""(?:["']?)\b"""
                 script = r"upstream_refs\.py[^\n]*\b" + re.escape(cmd) + r"\s+" + quoted
-                token = r"\{\{UPSTREAM_REFS\}\}\s+" + re.escape(cmd) + r"\s+" + quoted
+                token = r"\{\{UPSTREAM_REFS\}\}[^\n]*\b" + re.escape(cmd) + r"\s+" + quoted
                 if re.search(script, text) or re.search(token, text):
                     hits.append({"kind": "command", "family": fam})
         return hits
@@ -8944,6 +8966,8 @@ class TestUpstreamLinks(unittest.TestCase):
         self.assertEqual(self._routing_hits("python3 scripts/upstream_refs.py --dir ~/.cache list 'godot-skill'"),
                          [{"kind": "command", "family": "godot-skill"}])
         self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} fetch \"godot-skill\""), [{"kind": "command", "family": "godot-skill"}])
+        self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} --dir ~/.cache list 'godot-skill'"),
+                         [{"kind": "command", "family": "godot-skill"}])
         self.assertEqual(self._routing_hits("{{UPSTREAM_REFS}} path ui-sdk SKILL.md"), [])
         for f in sorted((self.ROOT / "skills").rglob("*.md")):
             hits = self._routing_hits(f.read_text(encoding="utf-8"))

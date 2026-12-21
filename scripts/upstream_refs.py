@@ -233,6 +233,14 @@ class Unavailable(Exception):
     """The family cannot be served; callers fall back and label it."""
 
 
+def _family_dir_symlink(base: Path, family: str) -> str | None:
+    """A symlinked family directory is refused by every command, not only by status."""
+    family_dir = base / family
+    if family_dir.is_symlink():
+        return f"{family}: family directory {family_dir} is a symlink; refused"
+    return None
+
+
 def _link_slot_state(family_dir: Path, rev: str) -> str:
     """For status: "unfetched" when the slot simply does not exist, "present" when an entry is there to verify, else why not."""
     for path in (family_dir, family_dir / rev):
@@ -290,6 +298,9 @@ def _pin(family: str) -> dict[str, str]:
 
 def verified_root(family: str, base: Path) -> Path:
     pin = _pin(family)
+    refused = _family_dir_symlink(base, family)
+    if refused:
+        raise Unavailable(refused)
     checkout = base / family / pin["rev"]
     hint = f"run: upstream_refs.py fetch {family}"
     repair = f"rerun: upstream_refs.py fetch {family}"
@@ -342,6 +353,9 @@ def list_guidance(family: str, sub: str, base: Path) -> list[str]:
 
 def fetch(family: str, base: Path) -> Path:
     pin = _pin(family)
+    refused = _family_dir_symlink(base, family)
+    if refused:
+        raise Unavailable(refused)
     dest = base / family / pin["rev"]
     stale = None
     if dest.exists() or dest.is_symlink():
