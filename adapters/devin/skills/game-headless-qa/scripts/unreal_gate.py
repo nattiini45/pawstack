@@ -249,6 +249,26 @@ def _path_is_within(candidate: str, root: str) -> bool:
     return cand.startswith(prefix)
 
 
+_BUILD_TOOL_NAME = re.compile(
+    r"^(?:UnrealBuildTool|AutomationTool|RunUAT)(?:\.(?:exe|dll|sh|bat|cmd))?$",
+    re.I,
+)
+_BUILD_TOOL_TAIL = re.compile(
+    r'^[\\/](?:[^"\'=\r\n]*?[\\/])?(?:UnrealBuildTool|AutomationTool|RunUAT)(?:\.(?:exe|dll|sh|bat|cmd))?(?=$|[\s"\'])',
+    re.I,
+)
+
+
+def _preceded_by_flag(args: str, idx: int) -> bool:
+    prefix = args[:idx].rstrip()
+    if prefix and prefix[-1] in '"\'':
+        prefix = prefix[:-1].rstrip()
+    if not prefix:
+        return False
+    prev = prefix.rsplit(None, 1)[-1]
+    return prev.startswith("-") and "=" not in prev
+
+
 def _contains_engine_tool(args: str, root_str: str) -> bool:
     """True when root_str appears as the directory prefix of a build executable/script/DLL path."""
     if not root_str:
@@ -262,14 +282,13 @@ def _contains_engine_tool(args: str, root_str: str) -> bool:
         idx = hay.find(needle, start)
         if idx < 0:
             return False
-        before_ok = (idx == 0 or hay[idx - 1] in ' \t"\'')
+        before_ok = (idx == 0 or hay[idx - 1] in ' \t"\'') and not _preceded_by_flag(args, idx)
         end = idx + len(needle)
         if before_ok and end < len(hay) and hay[end] in "\\/":
             tail = args[end:]
-            seg_end = re.search(r'["\']|\s-(?=[A-Za-z])|\s+(?=\S*\.uproject\b)', tail)
+            seg_end = re.search(r'["\']|\s-(?=[A-Za-z])|\s+(?:[\\/]|[A-Za-z]:[\\/])|\s+\S*\.uproject\b', tail)
             seg = tail[:seg_end.start()] if seg_end else tail
-            m = BUILD.search(seg)
-            if m and ".uproject" not in seg[:m.end()].lower():
+            if _BUILD_TOOL_TAIL.match(seg):
                 return True
         start = idx + 1
 
@@ -284,11 +303,20 @@ def uses_engine(args: str, engine: Path, argv: list[str] | None = None, cwd: str
         tokens = _split_cmdline_tokens(args)
     else:
         tokens = argv
+    prev_flag = False
     for raw in tokens:
-        if not raw or raw.startswith("-"):
+        if not raw:
+            prev_flag = False
+            continue
+        if raw.startswith("-"):
+            prev_flag = "=" not in raw
+            continue
+        if prev_flag:
+            prev_flag = False
             continue
         tok = raw.strip("\"'")
-        if not tok or tok.lower().endswith(".uproject") or not BUILD.search(tok):
+        base = tok.replace("\\", "/").rsplit("/", 1)[-1]
+        if not tok or tok.lower().endswith(".uproject") or not _BUILD_TOOL_NAME.fullmatch(base):
             continue
         if os.path.isabs(tok) or WIN_DRIVE_ABS.match(tok):
             if WIN_DRIVE_ABS.match(tok) and not WINDOWS:
@@ -554,6 +582,19 @@ def cmd_run(a) -> dict:
     code, out, complete = run_bounded(a.cmd, a.timeout)
     if a.read_log and a.result_file and same_path(a.read_log, a.result_file):
         raise BadInput(f"--read-log {a.read_log} aliases --result-file {a.result_file}: the project log and result file must be distinct")
+    log_after_kind, log_after = ("missing", None)
+    log_raw: bytes | None = None
+    log_read_err: OSError | None = None
+    if log_path is not None:
+        log_after_kind, log_after = inspect_regular(log_path)
+        if log_after_kind == "regular" and log_after is not None:
+            try:
+                log_raw = log_path.read_bytes()
+            except OSError as exc:
+                log_read_err = exc
+    res_after_kind, res_after = ("missing", None)
+    if result_path is not None:
+        res_after_kind, res_after = inspect_regular(result_path)
     if a.log:
         for label, evidence in (("--read-log", a.read_log), ("--result-file", a.result_file)):
             if evidence and same_path(a.log, evidence):
@@ -562,30 +603,29 @@ def cmd_run(a) -> dict:
             write_log_atomic(a.log, out)
         except OSError as exc:
             raise BadInput(f"cannot write --log {a.log}: {exc}") from None
+        for label, evidence in (("--read-log", a.read_log), ("--result-file", a.result_file)):
+            if evidence and same_path(a.log, evidence):
+                raise BadInput(f"--log {a.log} aliases {label} {evidence}: the captured stdout would overwrite the evidence; write the log elsewhere")
     fails = []
     if log_path is not None:
-        kind, after = inspect_regular(log_path)
-        if kind == "nonregular":
+        if log_after_kind == "nonregular":
             fails.append(f"log {log_path} is not a regular file")
-        elif after is None:
+        elif log_after is None:
             fails.append(f"log {log_path} was not written by this run: read the project's own log after the run, not an old one")
-        elif after[3] < started - 1_000_000_000:
+        elif log_after[3] < started - 1_000_000_000:
             fails.append(f"log {log_path} was not written by this run: read the project's own log after the run, not an old one")
-        elif log_before is not None and after == log_before:
+        elif log_before is not None and log_after == log_before:
             fails.append(f"log {log_path} was not written by this run: it is unchanged since before the launch")
-        else:
-            try:
-                raw = log_path.read_bytes()
-            except OSError as exc:
-                fails.append(f"log {log_path} could not be read: {exc}")
-                raw = None
-            if raw is not None:
-                if (log_before is not None and log_before_sha is not None
-                        and (after[0], after[1]) == (log_before[0], log_before[1])
-                        and len(raw) >= log_before_len
-                        and hashlib.sha256(raw[:log_before_len]).hexdigest() == log_before_sha):
-                    raw = raw[log_before_len:]
-                out += "\n" + raw.decode("utf-8", errors="replace")
+        elif log_read_err is not None:
+            fails.append(f"log {log_path} could not be read: {log_read_err}")
+        elif log_raw is not None:
+            raw = log_raw
+            if (log_before is not None and log_before_sha is not None
+                    and (log_after[0], log_after[1]) == (log_before[0], log_before[1])
+                    and len(raw) >= log_before_len
+                    and hashlib.sha256(raw[:log_before_len]).hexdigest() == log_before_sha):
+                raw = raw[log_before_len:]
+            out += "\n" + raw.decode("utf-8", errors="replace")
     lines = out.splitlines()
     errors, allowed, materials = [], [], []
     seen_materials: set[str] = set()
@@ -639,17 +679,16 @@ def cmd_run(a) -> dict:
         fails.append("marker not printed: " + ", ".join(repr(m) for m in missing))
     result = None
     if result_path is not None:
-        kind, after = inspect_regular(result_path)
-        if kind == "nonregular":
+        if res_after_kind == "nonregular":
             fails.append(f"result file {result_path} is not a regular file")
-        elif after is None or after[2] == 0:
+        elif res_after is None or res_after[2] == 0:
             fails.append(f"result file {result_path} missing or empty: the script did not finish (print() does not reach a redirected commandlet log)")
-        elif after[3] < started - 1_000_000_000:
+        elif res_after[3] < started - 1_000_000_000:
             fails.append(f"result file {result_path} is older than this run: a stale result is not a read")
-        elif result_before is not None and after == result_before:
+        elif result_before is not None and res_after == result_before:
             fails.append(f"result file {result_path} was not written by this run: a previous result is not a read")
         else:
-            result = after[2]
+            result = res_after[2]
     performed = [int(m.group(1)) for m in TESTS_DONE.finditer(out)]
     found = [int(m.group(1)) for m in TESTS_FOUND.finditer(out)]
     test_complete = [int(m.group(1)) for m in TESTS_COMPLETE.finditer(out)]

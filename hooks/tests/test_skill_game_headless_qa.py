@@ -1356,6 +1356,12 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             f"{sib_uat} BuildCookRun -project={eng_root / 'Samples' / 'Game.uproject'}", eng_root))
         self.assertFalse(mod.uses_engine(
             f"{sib_uat} BuildCookRun {eng_root / 'Samples' / 'Game.uproject'}", eng_root))
+        self.assertFalse(mod.uses_engine(
+            f"{sib_uat} BuildCookRun -archivedirectory {eng_root / 'RunUAT'}", eng_root))
+        self.assertFalse(mod.uses_engine(
+            f"{eng_root / 'Samples' / 'Game'} {sib_uat} BuildCookRun", eng_root))
+        self.assertTrue(mod.uses_engine(
+            f"{eng_root / 'Engine' / 'Build' / 'BatchFiles' / 'RunUAT.sh'} BuildCookRun", eng_root))
 
         # F19: explicit zero-test results fail even when --min-tests is omitted, a later queue is positive, or Found 0 has no footer.
         zero_with_marker = "SCRATCH_JOB_OK\n" + self.EMPTY_TESTS_LOG
@@ -1425,6 +1431,25 @@ class TestUnrealHeadlessGate(unittest.TestCase):
             self.assertTrue(post_log.is_file(), "child must have run before post-launch alias check")
             self.assertEqual(r_post.returncode, 2, r_post.stdout + r_post.stderr)
             self.assertIn("aliases", r_post.stderr)
+
+            # F25: on a case-insensitive volume, saving --log Out.log must not create a missing --result-file out.log.
+            ci_upper = self.tmp / "CaseOut.log"
+            ci_lower = self.tmp / "caseout.log"
+            real_write_log = mod.write_log_atomic
+
+            def ci_write_log(path: str, content: str) -> None:
+                real_write_log(path, content)
+                if Path(path) == ci_upper and not ci_lower.exists():
+                    os.link(ci_upper, ci_lower)
+
+            import io
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with (mock.patch.object(mod, "write_log_atomic", side_effect=ci_write_log),
+                  contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf)):
+                rc_ci = mod.main(["run", "--timeout", "10", "--log", str(ci_upper), "--result-file", str(ci_lower), "--",
+                                  *self.ue("LogInit: done\n", 0)])
+            self.assertEqual(rc_ci, 2, out_buf.getvalue() + err_buf.getvalue())
+            self.assertIn("aliases", err_buf.getvalue())
 
         # F22: new-inode log replacement whose prefix matches the old log must be scanned in full.
         if os.name == "posix":
