@@ -511,6 +511,64 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertTrue(any(srv == "(config)" and res == "REVIEW" for (srv, _), res in c_rows.items()), c_rows)
         self.assertEqual(self.check(str(codex_scan), "--strict").returncode, 1)
 
+    def test_runner_prefix_options_extras_json_constants_and_nested_cmd(self) -> None:
+        # F65: global runner options before subcommands must still classify mutable selectors as HIGH (exit 1).
+        for name, argv, expected_ref in (
+            ("npm_pre", ["npm", "--loglevel", "error", "exec", "server@latest"], "server@latest"),
+            ("npm_pkg_pre", ["npm", "--yes", "--package", "server@latest", "exec", "exe"], "server@latest"),
+            ("pnpm_dir", ["pnpm", "--dir", "/app", "dlx", "server@latest"], "server@latest"),
+            ("pnpm_pkg", ["pnpm", "--package=server@latest", "dlx", "exe"], "server@latest"),
+            ("pnpm_multi", ["pnpm", "--package", "a@latest", "--package", "b@1.0.0", "dlx", "exe"], "a@latest"),
+            ("yarn_cwd", ["yarn", "--cwd", "/app", "dlx", "server@latest"], "server@latest"),
+            ("bun_cwd", ["bun", "--cwd", "/app", "x", "server@latest"], "server@latest"),
+            ("uv_pre", ["uv", "--offline", "--directory", "/app", "tool", "run", "server@latest"], "server@latest"),
+            ("uv_q", ["uv", "-q", "tool", "run", "--from", "pkg@latest", "cmd"], "pkg@latest"),
+            ("pipx_q", ["pipx", "--quiet", "run", "server@latest"], "server@latest"),
+        ):
+            cfg = self.write(f"pre_{name}/.mcp.json", self.servers(**{name: argv}))
+            code, rows = self.rows(str(cfg))
+            self.assertEqual(code, 1, (name, rows))
+            self.assertEqual(rows[(name, expected_ref)], "HIGH", (name, rows))
+            if name == "pnpm_multi":
+                self.assertEqual(rows[(name, "b@1.0.0")], "SAFE", rows)
+
+        # F66: only strip validated extras immediately after distribution name.
+        ex_cfg = self.write("extras/.mcp.json", self.servers(
+            ok_ex=["uvx", "--from", "pkg[extra1, extra2]==1.2.3", "cmd"],
+            bad_ver=["uvx", "--from", "pkg==1.2.3[bogus]", "cmd"],
+            bad_at=["uvx", "pkg@1.2.3[bogus]"],
+            empty_ex=["uvx", "--from", "pkg[]==1.2.3", "cmd"],
+            double_ex=["uvx", "--from", "pkg[a][b]==1.2.3", "cmd"]))
+        ex_code, ex_rows = self.rows(str(ex_cfg))
+        self.assertEqual(ex_code, 0, ex_rows)
+        self.assertEqual(ex_rows[("ok_ex", "pkg[extra1, extra2]==1.2.3")], "SAFE")
+        self.assertEqual(ex_rows[("bad_ver", "pkg==1.2.3[bogus]")], "REVIEW")
+        self.assertEqual(ex_rows[("bad_at", "pkg@1.2.3[bogus]")], "REVIEW")
+        self.assertEqual(ex_rows[("empty_ex", "pkg[]==1.2.3")], "REVIEW")
+        self.assertEqual(ex_rows[("double_ex", "pkg[a][b]==1.2.3")], "REVIEW")
+        self.assertEqual(self.check(str(ex_cfg), "--strict").returncode, 1)
+
+        # F67: reject NaN / Infinity / -Infinity in both JSON and JSONC paths.
+        for label, body in (
+            ("json_nan", '{"mcpServers": {"a": {"command": "npx", "args": ["x@1.0.0"], "n": NaN}}}'),
+            ("json_inf", '{"mcpServers": {"a": {"command": "npx", "args": ["x@1.0.0"], "n": Infinity}}}'),
+            ("jsonc_ninf", '// comment\n{"mcpServers": {"a": {"command": "npx", "args": ["x@1.0.0"], "n": -Infinity,}}}'),
+        ):
+            bad_c = self.write(f"{label}/.mcp.json", body)
+            r = self.check(str(bad_c))
+            self.assertEqual(r.returncode, 2, (label, r.stdout + r.stderr))
+            self.assertNotIn("Traceback", r.stderr)
+
+        # F68: deeply nested cmd /c wrappers must not hit RecursionError and must not hide sibling servers.
+        deep_cmd = ["cmd", "/c"] * 2000 + ["npx", "server@1.0.0"]
+        deep_cfg = self.write("deepcmd/.mcp.json", self.servers(
+            nested=deep_cmd,
+            sibling=["npx", "bad@latest"]))
+        d_code, d_rows = self.rows(str(deep_cfg))
+        self.assertEqual(d_code, 1, d_rows)
+        self.assertEqual(d_rows[("sibling", "bad@latest")], "HIGH")
+        self.assertTrue(any(srv == "nested" and res == "REVIEW" for (srv, _), res in d_rows.items()), d_rows)
+
     def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
         self.write("ok/.mcp.json", self.servers(
             exec=["npm", "exec", "exe", "--package", "pinned@1.0.0"],

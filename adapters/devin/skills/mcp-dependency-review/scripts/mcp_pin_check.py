@@ -77,7 +77,10 @@ _PRE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _BLD = r"[0-9A-Za-z-]+"
 SEMVER = re.compile(rf"^[=v]?{_NUM}\.{_NUM}\.{_NUM}(?:-{_PRE}(?:\.{_PRE})*)?(?:\+{_BLD}(?:\.{_BLD})*)?$", re.ASCII)
 PEP440 = re.compile(r"^(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$", re.ASCII)
-PY_DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", re.ASCII)
+_PY_IDENT = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+PY_DIST_NAME = re.compile(rf"^{_PY_IDENT}$", re.ASCII)
+PY_LEADING_EXTRAS = re.compile(rf"^({_PY_IDENT})\[(\s*{_PY_IDENT}(?:\s*,\s*{_PY_IDENT})*\s*)\](.*)$", re.ASCII)
+MAX_CMD_UNWRAP = 8
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
 
@@ -152,7 +155,10 @@ def classify_python(spec: str) -> dict:
             "/" in spec or "\\" in spec or re.match(r"^[A-Za-z]:[\\/]", spec) or \
             spec.endswith((".whl", ".tar.gz", ".zip")):
         return finding("REVIEW", spec, "local, URL or VCS source: review the source and its integrity")
-    name = re.sub(r"\[[^\]]*\]", "", spec)
+    m_extra = PY_LEADING_EXTRAS.match(spec)
+    name = (m_extra.group(1) + m_extra.group(3)) if m_extra else spec
+    if "[" in name or "]" in name:
+        return finding("REVIEW", spec, "malformed extras or unexpected brackets in selector")
     if "$" in name or "{" in name:
         return finding("REVIEW", spec, "unresolved substitution in the selector")
     if "@" in name:
@@ -352,27 +358,120 @@ def tool_name(command: str) -> str:
     return re.sub(r"\.(cmd|exe|bat|ps1)$", "", name)
 
 
+def _consume_npm_prefix(args: list[str], tool: str, pkg_flags: set[str], value_flags: set[str],
+                        bool_flags: set[str], call_flags: set[str]) -> tuple[list[str], list[str], list[dict]]:
+    """Consume recognized runner options before a subcommand; preserve package/call flags for npm_like."""
+    preserved: list[str] = []
+    extra: list[dict] = []
+    i = 0
+    while i < len(args) and args[i].startswith("-") and len(args[i]) > 1 and args[i] != "--":
+        a = args[i]
+        key = a.split("=", 1)[0]
+        if key in pkg_flags:
+            preserved.append(a)
+            if "=" not in a and i + 1 < len(args):
+                preserved.append(args[i + 1])
+                i += 2
+            else:
+                i += 1
+        elif key in call_flags:
+            preserved.append(a)
+            if key in ("-c", "--call") and "=" not in a and i + 1 < len(args):
+                preserved.append(args[i + 1])
+                i += 2
+            else:
+                i += 1
+        elif key in value_flags:
+            i += 1 if "=" in a else 2
+        elif key in bool_flags or ("=" in a and a.startswith("-")) or (
+                a.startswith("-") and not a.startswith("--") and set(a[1:]) <= set("yqsdfvghV")):
+            i += 1
+        else:
+            extra.append(finding("REVIEW", f"{tool} {key}",
+                                 "unknown global option before subcommand: review before approving"))
+            return preserved, [], extra
+    return preserved, args[i:], extra
+
+
+def _consume_uv_prefix(args: list[str], tool: str) -> tuple[list[str], list[dict]]:
+    """Consume recognized uv global options before matching subcommands."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and len(args[i]) > 1 and args[i] != "--":
+        a = args[i]
+        key, has_eq = a.split("=", 1)[0], "=" in a
+        if key in UV_VALUE_FLAGS:
+            i += 1 if has_eq else 2
+        elif len(a) > 2 and a[:2] in UV_SHORT_VALUE_FLAGS:
+            i += 1
+        elif key in UV_BOOL_FLAGS or (a.startswith("-") and not a.startswith("--") and set(a[1:]) <= set("qvnhV")):
+            i += 1
+        else:
+            return [], [finding("REVIEW", f"{tool} {key}",
+                                "unknown global option before subcommand: review before approving")]
+    return args[i:], []
+
+
 def classify_command(argv: list[str]) -> list[dict]:
     if not argv or not isinstance(argv[0], str) or not argv[0].strip():
         return [finding("REVIEW", "(none)", "no command")]
     if "://" in argv[0]:
         return [finding("REVIEW", argv[0], "URL command: review the source and its integrity")]
     tool, args = tool_name(argv[0]), [str(a) for a in argv[1:]]
-    if tool == "cmd" and args[:1] and args[0].lower() in ("/c", "/k") and len(args) > 1:
+    unwraps = 0
+    while tool == "cmd" and args[:1] and args[0].lower() in ("/c", "/k") and len(args) > 1:
+        if unwraps >= MAX_CMD_UNWRAP:
+            return [finding("REVIEW", f"{tool} {args[0]}",
+                            "nested shell wrapper depth exceeded: review before approving")]
         rest = args[1:]
-        if (not any(ch in tok for tok in rest for ch in "&|;<>\r\n")
-                and not any(CMD_VAR_RE.search(tok) for tok in rest)
-                and not any(ch.isspace() for ch in rest[0])):
-            return classify_command(rest)
+        if (any(ch in tok for tok in rest for ch in "&|;<>\r\n")
+                or any(CMD_VAR_RE.search(tok) for tok in rest)
+                or any(ch.isspace() for ch in rest[0])):
+            break
+        if not rest[0].strip():
+            return [finding("REVIEW", "(none)", "no command")]
+        if "://" in rest[0]:
+            return [finding("REVIEW", rest[0], "URL command: review the source and its integrity")]
+        tool, args = tool_name(rest[0]), rest[1:]
+        unwraps += 1
     if tool in SHELLS:
         flag = next((a for a in args if a.lower() in ("-c", "-command", "/c", "/k", "-lc")), "")
         return [finding("REVIEW", f"{tool} {flag}".strip(), "shell wrapper: the started code cannot be isolated")]
     if tool == "npx" or tool == "bunx":
         return npm_like(args, tool, exec_first=True)
-    if tool == "npm" and args[:1] in (["exec"], ["x"]):
-        return npm_like(args[1:], f"{tool} {args[0]}", scan_all=True, pkg_flags={"--package"})
-    if (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) or (tool == "bun" and args[:1] == ["x"]):
-        return npm_like(args[1:], f"{tool} {args[0]}", exec_first=True)
+    if tool == "npm":
+        preserved, sub, extra = _consume_npm_prefix(
+            args, tool, {"--package"}, NPM_VALUE_FLAGS, NPM_BOOL_FLAGS, NPM_CALL_FLAGS)
+        if extra:
+            return extra
+        if sub[:1] in (["exec"], ["x"]):
+            return npm_like([*preserved, *sub[1:]], f"{tool} {sub[0]}", scan_all=True, pkg_flags={"--package"})
+    if tool == "pnpm":
+        preserved, sub, extra = _consume_npm_prefix(
+            args, tool, NPM_PKG_FLAGS,
+            NPM_VALUE_FLAGS | {"-C", "-F", "--store-dir", "--allow-build", "--reporter", "--workspace-concurrency"},
+            NPM_BOOL_FLAGS | {"-r", "--recursive", "--workspace-root", "--stream", "--aggregate-output",
+                              "--use-stderr"},
+            NPM_CALL_FLAGS)
+        if extra:
+            return extra
+        if sub[:1] == ["dlx"]:
+            return npm_like([*preserved, *sub[1:]], f"{tool} {sub[0]}", exec_first=True)
+    if tool == "yarn":
+        preserved, sub, extra = _consume_npm_prefix(
+            args, tool, NPM_PKG_FLAGS, NPM_VALUE_FLAGS | {"--mode"}, NPM_BOOL_FLAGS, NPM_CALL_FLAGS)
+        if extra:
+            return extra
+        if sub[:1] == ["dlx"]:
+            return npm_like([*preserved, *sub[1:]], f"{tool} {sub[0]}", exec_first=True)
+    if tool == "bun":
+        preserved, sub, extra = _consume_npm_prefix(
+            args, tool, NPM_PKG_FLAGS,
+            NPM_VALUE_FLAGS | {"--env-file", "--preload", "-r", "-c"},
+            NPM_BOOL_FLAGS, {"--call", "--shell-mode"})
+        if extra:
+            return extra
+        if sub[:1] == ["x"]:
+            return npm_like([*preserved, *sub[1:]], f"{tool} {sub[0]}", exec_first=True)
     if tool in ("docker", "podman", "nerdctl"):
         j = 0
         while j < len(args) and args[j].startswith("-") and len(args[j]) > 1:
@@ -392,10 +491,22 @@ def classify_command(argv: list[str]) -> list[dict]:
         return [finding("REVIEW", f"{tool} {' '.join(sub[:1])}".strip(), "container command other than run")]
     if tool == "uvx":
         return uv_like(args, tool)
-    if tool == "uv" and args[:2] == ["tool", "run"]:
-        return uv_like(args[2:], "uv tool run")
-    if tool == "pipx" and args[:1] == ["run"]:
-        return uv_like(args[1:], "pipx run")
+    if tool == "uv":
+        sub, extra = _consume_uv_prefix(args, tool)
+        if extra:
+            return extra
+        if sub[:1] == ["tool"]:
+            sub2, extra2 = _consume_uv_prefix(sub[1:], "uv tool")
+            if extra2:
+                return extra2
+            if sub2[:1] == ["run"]:
+                return uv_like(sub2[1:], "uv tool run")
+    if tool == "pipx":
+        j = 0
+        while j < len(args) and args[j] in ("-q", "--quiet", "-v", "--verbose", "--global"):
+            j += 1
+        if args[j:j + 1] == ["run"]:
+            return uv_like(args[j + 1:], "pipx run")
     return [finding("REVIEW", tool, "local binary or unknown launcher: no version rule applies")]
 
 
@@ -505,6 +616,10 @@ def strip_jsonc(text: str) -> str:
     return "".join(kept)
 
 
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"invalid JSON constant: {token}")
+
+
 def load(path: Path) -> dict:
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -521,9 +636,9 @@ def load(path: Path) -> dict:
             raise UsageError(f"{path}: invalid TOML ({exc})") from exc
     try:
         try:
-            return json.loads(text)
+            return json.loads(text, parse_constant=_reject_json_constant)
         except json.JSONDecodeError:
-            return json.loads(strip_jsonc(text))
+            return json.loads(strip_jsonc(text), parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
         raise UsageError(f"{path}: invalid JSON ({exc.msg} at line {exc.lineno})") from exc
     except (RecursionError, ValueError) as exc:
