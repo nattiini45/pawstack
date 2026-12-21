@@ -432,6 +432,31 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertNotIn("Traceback", err.getvalue())
         self.assertEqual(self.log.read_bytes(), before)
 
+    def test_secret_in_malformed_cli_args_is_refused_without_echoing(self) -> None:
+        self.opened()
+        secret = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+        for argv in (
+            ("add", "observation", "--text", "note", "--corrects", secret, "--by", "agent"),
+            ("add", "observation", "--text", "token:", "supersecretvalue123", "--by", "agent", "--unknown-flag"),
+        ):
+            r = self.run_log(*argv)
+            self.assertEqual(r.returncode, 2, argv)
+            self.assertIn("refused", r.stderr)
+            self.assertNotIn(secret, r.stdout + r.stderr)
+            self.assertNotIn("supersecretvalue123", r.stdout + r.stderr)
+
+    def test_oversized_int_in_stored_record_is_broken_chain_not_traceback(self) -> None:
+        self.opened()
+        raw = self.log.read_text(encoding="utf-8")
+        huge = "9" * 5000
+        self.log.write_text(raw + f'{{"seq": {huge}}}\n', encoding="utf-8")
+        for argv in (("verify",), ("add", "observation", "--text", "after", "--by", "agent")):
+            r = self.run_log(*argv)
+            self.assertEqual(r.returncode, 1, argv)
+            self.assertIn("chain broken", r.stderr)
+            self.assertIn("line 2", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+
     def test_skill_is_on_demand_within_budget_and_splits_from_ops_change(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
         self.assertIn("incident-live", packs["packs"]["ops-and-platform"]["skills"])

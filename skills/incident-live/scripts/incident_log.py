@@ -120,7 +120,7 @@ def read_chain(log: Path) -> tuple[list[dict], str]:
     for n, line in enumerate(lines, 1):
         try:
             entry = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             raise Broken(f"line {n} is not JSON") from exc
         if not isinstance(entry, dict):
             raise Broken(f"line {n} was edited after it was written")
@@ -257,8 +257,15 @@ def main(argv: list[str] | None = None) -> int:
     p("close")
     p("verify", by=False)
     p("show", by=False)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    for i, arg in enumerate(raw_argv):
+        if SECRET.search(arg) or (i + 1 < len(raw_argv) and not raw_argv[i + 1].startswith("-")
+                                  and SECRET.search(f"{arg} {raw_argv[i + 1]}")):
+            print("incident_log: refused: text looks like a secret; name it without its value (see secret-handling)",
+                  file=sys.stderr)
+            return 2
     try:
-        a = ap.parse_args(argv)
+        a = ap.parse_args(raw_argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
     if hasattr(sys.stdout, "reconfigure"):
