@@ -129,6 +129,35 @@ class TestPacksFromFrontmatter(_TempRepo):
         with self.assertRaisesRegex(ValueError, "manual_only must be true or false"):
             paw_build.load_packs(root)
 
+    def test_an_incomplete_skill_catalog_is_refused(self) -> None:
+        for name, mutate, error in (
+                ("missing", lambda r: shutil.rmtree(r / "skills"), "skills: missing"),
+                ("empty", lambda r: shutil.rmtree(r / "skills") or (r / "skills").mkdir(), "skills: no skill folders"),
+                ("no SKILL.md", lambda r: (r / "skills" / "fixture-empty").mkdir(), "fixture-empty: missing SKILL.md"),
+                ("a file", lambda r: _write(r / "skills" / "stray.md", "# not a skill\n"), "skills/stray.md: not a skill folder")):
+            with self.subTest(name):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                root = self.copy_repo()
+                mutate(root)
+                with self.assertRaisesRegex(ValueError, error):
+                    paw_build.load_packs(root)
+                with self.assertRaisesRegex(ValueError, error):
+                    paw_build.build_host_bundle(root, "codex", "core")
+
+    def test_a_reinstall_from_an_incomplete_checkout_leaves_the_install_alone(self) -> None:
+        root = self.copy_repo()
+        target = self.tmp / "install"
+        first = _run(root / "scripts" / "install.py", "--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        self.assertTrue(any(k.endswith("/SKILL.md") for k in before))
+        shutil.rmtree(root / "skills")
+        again = _run(root / "scripts" / "install.py", "--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target))
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("skills", again.stderr)
+        after = {str(p.relative_to(target)): p.read_bytes() for p in sorted(target.rglob("*")) if p.is_file()}
+        self.assertEqual(after, before)
+
     def test_counts_follow_a_new_skill(self) -> None:
         root = self.copy_repo()
         before = paw_build.load_packs(root)

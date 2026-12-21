@@ -283,9 +283,20 @@ def load_packs(root: Path) -> dict[str, Any]:
             raise ValueError(f"packs.json: pack {name!r} lists skills; each skill names its pack in its SKILL.md frontmatter (`pack: {name}`)")
         packs[name] = {**info, "skills": []}
     manual: list[str] = []
-    for path in sorted((root / "skills").glob("*/SKILL.md"), key=lambda p: p.parent.name):
-        skill = path.parent.name
+    skills_dir = root / "skills"
+    if skills_dir.is_symlink() or not skills_dir.is_dir():
+        raise ValueError("skills: missing or not a directory; the skill catalog is incomplete")
+    folders = sorted(skills_dir.iterdir(), key=lambda p: p.name)
+    if not folders:
+        raise ValueError("skills: no skill folders; the skill catalog is incomplete")
+    for folder in folders:
+        skill = folder.name
         label = f"skills/{skill}/SKILL.md"
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"skills/{skill}: not a skill folder")
+        path = folder / "SKILL.md"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"skills/{skill}: missing SKILL.md; the skill catalog is incomplete")
         fields, _, _ = parse_frontmatter(read_utf8(path), label)
         pack = fields.get("pack")
         if not isinstance(pack, str) or pack not in packs:
