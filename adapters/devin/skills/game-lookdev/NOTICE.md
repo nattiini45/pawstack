@@ -25,3 +25,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Ideas credited, nothing copied
+
+`references/layer-attribution.md`, the motion round in `references/workflow.md` and the `flicker`, `attribute`, `ref` and `sunsky` subcommands of `scripts/lookdev_check.py` are pawstack's own wording and code. Their ideas (per-layer isolation views, a symptom-to-layer table, clay sign-off, sub-pixel flicker sweeps, a camera-move suite, the sun-to-shade ratio, reading a reference before measuring) are credited to github.com/scottstts/Threejs-Awesome-Graphics-Agent-Skills at commit 9384ecd3073733427b21748eb07d10b288142392. No text, table, code, shader, example or asset from it is copied, so no licence from it applies here; the THIRD_PARTY.md file in the pawstack repository says why.

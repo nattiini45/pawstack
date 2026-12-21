@@ -3408,6 +3408,382 @@ def _paw_build():
     return paw_build
 
 
+class TestLookdevLayerAttribution(unittest.TestCase):
+    """game-lookdev's flicker, attribute, ref and sunsky subcommands pass clean fixtures and fail planted faults."""
+
+    SCRIPT = _HOOKS_ROOT.parent / "skills" / "game-lookdev" / "scripts" / "lookdev_check.py"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_tool(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return _run_py(self.SCRIPT, list(args), cwd=str(self.tmp))
+
+    def png(self, name: str, pixel, w: int = 64, h: int = 48) -> str:
+        path = self.tmp / name
+        _write_png(path, w, h, pixel)
+        return str(path)
+
+    @staticmethod
+    def edge(x: int, shift: float) -> int:
+        """Anti-aliased vertical edge at x = 20 + shift: coverage moves smoothly as the camera nudges."""
+        cover = min(1.0, max(0.0, x + 1 - (20 + shift)))
+        return int(round(40 + 160 * cover))
+
+    def sweep(self, prefix: str, shimmer: bool) -> list:
+        frames = []
+        for k in range(5):
+            def px(x, y, k=k):
+                if shimmer and 40 <= x < 48 and 8 <= y < 16:
+                    v = 200 if (x + y + k) % 2 else 40
+                else:
+                    v = self.edge(x, 0.3 * k)
+                return (v, v, v)
+            frames.append(self.png(f"{prefix}{k}.png", px))
+        return frames
+
+    def test_flicker_passes_a_smooth_subpixel_push_and_static_frames(self) -> None:
+        r = self.run_tool("flicker", *self.sweep("push", shimmer=False), "--json-out", str(self.tmp / "push.json"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads((self.tmp / "push.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["frames"], 5)
+        self.assertEqual(data["worst_region"]["flicker_pct"], 0.0)
+        still = self.png("still.png", lambda x, y: (x * 3, y * 4, 90))
+        r = self.run_tool("flicker", still, still, still)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("0.000%", r.stdout)
+
+    def test_flicker_flags_planted_shimmer_and_names_its_region(self) -> None:
+        heat = self.tmp / "heat.png"
+        r = self.run_tool("flicker", *self.sweep("shim", shimmer=True), "--grid", "8x6",
+                          "--heatmap", str(heat), "--json-out", str(self.tmp / "shim.json"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL", r.stderr)
+        worst = json.loads((self.tmp / "shim.json").read_text(encoding="utf-8"))["worst_region"]
+        self.assertEqual(worst["box_px"], [40, 8, 48, 16])
+        self.assertGreater(worst["flicker_pct"], 50.0)
+        self.assertTrue(heat.is_file())
+        r = self.run_tool("flicker", *self.sweep("shim2", shimmer=True), "--max-pct", "100")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_flicker_rejects_too_few_or_mismatched_frames(self) -> None:
+        a = self.png("a.png", lambda x, y: (10, 10, 10))
+        small = self.png("small.png", lambda x, y: (10, 10, 10), w=32)
+        self.assertEqual(self.run_tool("flicker", a, a).returncode, 2)
+        r = self.run_tool("flicker", a, a, small)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("size mismatch", r.stderr)
+        self.assertEqual(self.run_tool("flicker", a, a, a, "--grid", "0x3").returncode, 2)
+
+    def good(self, x: int, y: int) -> tuple:
+        v = 8 + x * 3
+        return (v, int(v * 0.9), int(v * 0.8))
+
+    def fogged(self, x: int, y: int) -> tuple:
+        return tuple(int(c * 0.6 + 80) for c in self.good(x, y))
+
+    def test_attribute_ranks_the_layer_whose_switch_closes_the_gap(self) -> None:
+        ref = self.png("ref.png", self.good)
+        base = self.png("base.png", self.fogged)
+        fog_off = self.png("fog_off.png", self.good)
+        ao_off = self.png("ao_off.png", lambda x, y: tuple(min(255, c + 60) for c in self.fogged(x, y)))
+        out = self.tmp / "attr.json"
+        r = self.run_tool("attribute", "--base", base, "--off", f"ao={ao_off}", "--off", f"fog={fog_off}",
+                          "--ref", ref, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["fog", "ao"])
+        self.assertGreater(data["ranking"][0]["gap_closed_pct"], 90.0)
+        self.assertLess(data["ranking"][1]["gap_closed_pct"], 10.0)
+        self.assertIn("fog", r.stdout.splitlines()[1])
+        r = self.run_tool("attribute", "--base", base, "--off", f"fog={fog_off}", "--off", f"ao={ao_off}", "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["ao", "fog"])  # no --ref: biggest change wins
+        r = self.run_tool("attribute", "--base", base, "--off", f"ao={ao_off}", "--off", f"fog={fog_off}",
+                          "--region", "0,0,0.25,1", "--ref", ref, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(data["region_px"], [0, 0, 16, 48])
+        self.assertEqual(data["ranking"][0]["layer"], "fog")
+        self.assertGreater(data["ranking"][0]["black_floor_added_255"], 40)
+
+    def test_attribute_fails_a_dead_switch_and_rejects_bad_specs(self) -> None:
+        base = self.png("base.png", self.fogged)
+        fog_off = self.png("fog_off.png", self.good)
+        r = self.run_tool("attribute", "--base", base, "--off", f"fog={fog_off}", "--off", f"bloom={base}")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("bloom", r.stderr)
+        self.assertIn("dead switch", r.stderr)
+        self.assertEqual(self.run_tool("attribute", "--base", base, "--off", fog_off).returncode, 2)
+        self.assertEqual(self.run_tool("attribute", "--base", base, "--off", f"fog={fog_off}", "--region", "0.5,0,0.5,1").returncode, 2)
+        self.assertEqual(self.run_tool("attribute", "--base", base, "--off", f"fog={fog_off}", "--off", f"fog={fog_off}").returncode, 2)
+
+    def scene(self, x: int, y: int) -> tuple:
+        r = 30 + (x * 37 + y * 11) % 180
+        return (r, 40 + (x * 13 + y * 29) % 120, 200 - (x * 7 + y * 17) % 150)
+
+    def test_ref_passes_a_match_and_flags_a_lifted_flat_desaturated_cell(self) -> None:
+        ref = self.png("ref.png", self.scene)
+        r = self.run_tool("ref", "--ref", ref, "--render", ref, "--grid", "4x3", "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        def veiled(x, y):
+            if x >= 48 and y < 16:
+                return (150, 150, 155)
+            return self.scene(x, y)
+
+        bad = self.png("bad.png", veiled)
+        out = self.tmp / "ref.json"
+        r = self.run_tool("ref", "--ref", ref, "--render", bad, "--grid", "4x3", "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARN: r0c3", r.stdout)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        flagged = {c["cell"] for c in data["cells"] if c["flags"]}
+        self.assertEqual(flagged, {"r0c3"})
+        cell = next(c for c in data["cells"] if c["cell"] == "r0c3")
+        self.assertTrue(any("black floor" in f for f in cell["flags"]), cell["flags"])
+        self.assertTrue(any("saturation" in f for f in cell["flags"]), cell["flags"])
+        self.assertTrue(any("flat" in f for f in cell["flags"]), cell["flags"])
+        r = self.run_tool("ref", "--ref", ref, "--render", bad, "--grid", "4x3", "--strict")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("r0c3", r.stderr)
+        sky = self.png("sky.png", lambda x, y: (124 + x % 8, 144 + x % 8, 190))
+        flat_sky = self.png("flat-sky.png", lambda x, y: (127, 147, 190))
+        r = self.run_tool("ref", "--ref", sky, "--render", flat_sky, "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # sub-visible ripple in a smooth sky is not "texture lost"
+        wide = self.png("wide.png", self.scene, w=96)
+        r = self.run_tool("ref", "--ref", ref, "--render", wide)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("size mismatch", r.stderr)
+
+    def split(self, lit: int, shade: int, warm: bool = True) -> str:
+        def px(x, y):
+            if x < 32:
+                return (lit, lit, int(lit * 0.92)) if warm else (lit, lit, lit)
+            return (int(shade * 0.9), shade, min(255, int(shade * 1.15)))
+        return self.png(f"split{lit}-{shade}.png", px)
+
+    def test_sunsky_reports_ev_and_fails_flat_or_crushed_ratios(self) -> None:
+        out = self.tmp / "sunsky.json"
+        args = ("--lit", "0,0,0.5,1", "--shade", "0.5,0,1,1")
+        r = self.run_tool("sunsky", self.split(200, 90), *args, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertAlmostEqual(data["lit_over_shade_ev"], 2.5, delta=0.2)
+        self.assertTrue(data["shade_cooler_than_lit"])
+        flat = self.run_tool("sunsky", self.split(200, 175), *args)
+        self.assertEqual(flat.returncode, 1, flat.stdout)
+        self.assertIn("flat", flat.stderr)
+        crushed = self.run_tool("sunsky", self.split(220, 3), *args)
+        self.assertEqual(crushed.returncode, 1, crushed.stdout)
+        self.assertIn("crush", crushed.stderr)
+        ok = self.run_tool("sunsky", self.split(200, 175), *args, "--min-ev", "0.2")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(self.run_tool("sunsky", self.split(200, 90), "--lit", "0,0,0.5,1", "--shade", "1,0,2,1").returncode, 2)
+        self.assertEqual(self.run_tool("sunsky", self.split(200, 90), *args, "--min-ev", "3", "--max-ev", "1").returncode, 2)
+
+    def png16(self, name: str, pixel, w: int, h: int) -> str:
+        """16-bit RGB fixture; pixel(x, y) -> (r, g, b) in 0..65535."""
+        import struct
+        import zlib
+
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+        rows = b"".join(b"\x00" + b"".join(struct.pack(">3H", *pixel(x, y)) for x in range(w)) for y in range(h))
+        path = self.tmp / name
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 16, 2, 0, 0, 0))
+                         + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        return str(path)
+
+    def test_flicker_compares_the_unrounded_rate_and_reports_hits(self) -> None:
+        frames = []
+        for k, v in enumerate((40, 200, 40)):
+            frames.append(self.png(f"one{k}.png", lambda x, y, v=v: (v, v, v) if (x, y) == (300, 300) else (90, 90, 90), w=480, h=480))
+        out = self.tmp / "one.json"
+        r = self.run_tool("flicker", *frames, "--grid", "1x1", "--max-pct", "0", "--json-out", str(out))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        worst = json.loads(out.read_text(encoding="utf-8"))["worst_region"]
+        self.assertEqual(worst["hits"], 1)
+        self.assertGreater(worst["flicker_pct"], 0.0)
+
+    def test_flicker_pop_warning_uses_the_true_median_of_an_even_step_count(self) -> None:
+        frames = [self.png(f"pop{k}.png", lambda x, y, v=v: (v, v, v)) for k, v in enumerate((0, 1, 2, 4, 11))]
+        r = self.run_tool("flicker", *frames, "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("step 3 -> 4", r.stderr)
+
+    def test_flicker_keeps_a_rolling_window_not_every_frame(self) -> None:
+        import importlib.util
+        import io
+        import tracemalloc
+        from contextlib import redirect_stdout
+
+        spec = importlib.util.spec_from_file_location("lookdev_check_under_test", self.SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        frames = [self.png(f"roll{k}.png", lambda x, y, k=k: (k * 9 % 256, x % 256, y % 256), w=160, h=160) for k in range(12)]
+
+        def peak(paths) -> int:
+            tracemalloc.start()
+            with redirect_stdout(io.StringIO()):
+                mod.main(["flicker", *paths])
+            used = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            return used
+
+        short, long = peak(frames[:3]), peak(frames)
+        self.assertLess(long, 1.5 * short, f"3 frames peak {short} B, 12 frames peak {long} B")
+
+    def test_sunsky_boxes_scale_decimal_edges_exactly(self) -> None:
+        img = self.png("edge.png", lambda x, y: (200, 200, 184) if x < 29 else (81, 90, 103), w=100, h=10)
+        out = self.tmp / "edge.json"
+        r = self.run_tool("sunsky", img, "--lit", "0,0,0.1,1", "--shade", "0.29,0,0.30,1", "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(data["shade_box_px"], [29, 0, 30, 10])
+        self.assertAlmostEqual(data["lit_over_shade_ev"], 2.5, delta=0.1)
+
+    def test_attribute_and_sunsky_read_16_bit_samples_exactly(self) -> None:
+        base = self.png16("base16.png", lambda x, y: (32768, 32768, 32768), 16, 8)
+        off = self.png16("off16.png", lambda x, y: (32769, 32769, 32769), 16, 8)
+        r = self.run_tool("attribute", "--base", base, "--off", f"fog={off}")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        dead = self.run_tool("attribute", "--base", base, "--off", f"fog={base}")
+        self.assertEqual(dead.returncode, 1, dead.stdout + dead.stderr)
+        split = self.png16("split16.png", lambda x, y: (2044, 2044, 2044) if x < 8 else (511, 511, 511), 16, 8)
+        out = self.tmp / "sunsky16.json"
+        r = self.run_tool("sunsky", split, "--lit", "0,0,0.5,1", "--shade", "0.5,0,1,1", "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertAlmostEqual(json.loads(out.read_text(encoding="utf-8"))["lit_over_shade_ev"], 2.0, delta=0.01)
+
+    def test_ref_refuses_captures_at_different_resolutions(self) -> None:
+        small = self.png("s64.png", lambda x, y: (x * 3, y * 4, 90))
+        for w, h in ((128, 96), (96, 72), (97, 73)):
+            big = self.png(f"s{w}.png", lambda x, y: (x * 2 % 256, y * 3 % 256, 90), w=w, h=h)
+            for a, b in ((small, big), (big, small)):
+                r = self.run_tool("ref", "--ref", a, "--render", b)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("size mismatch", r.stderr)
+
+    def test_ref_flags_lost_texture_and_colour_that_averages_to_grey(self) -> None:
+        stripes = self.png("t64.png", lambda x, y: (220, 220, 220) if x % 2 else (40, 40, 40))
+        flat = self.png("f64.png", lambda x, y: (130, 130, 130))
+        r = self.run_tool("ref", "--ref", stripes, "--render", flat, "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("flat: 8x8 local contrast", r.stdout)
+        complementary = self.png("mg.png", lambda x, y: (201, 103, 201) if x % 2 else (61, 159, 61))  # averages to the grey
+        grey = self.png("grey.png", lambda x, y: (131, 131, 131))
+        out = self.tmp / "mg.json"
+        r = self.run_tool("ref", "--ref", complementary, "--render", grey, "--strict", "--json-out", str(out))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        flags = {f for c in json.loads(out.read_text(encoding="utf-8"))["cells"] for f in c["flags"]}
+        self.assertTrue(flags and all("desaturated" in f for f in flags), flags)
+
+    def test_ref_samples_local_contrast_up_to_the_cell_edges(self) -> None:
+        ref = self.png("edge15.png", lambda x, y: (130, 130, 130) if x < 8 and y < 8 else ((122,) * 3 if (x + y) % 2 else (138,) * 3), w=15, h=15)
+        flat = self.png("flat15.png", lambda x, y: (130, 130, 130), w=15, h=15)
+        r = self.run_tool("ref", "--ref", ref, "--render", flat, "--grid", "1x1", "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("flat: 8x8 local contrast", r.stdout)
+
+    def test_ref_measures_contrast_along_the_long_axis_of_narrow_cells(self) -> None:
+        rows = self.png("rows.png", lambda x, y: (122, 122, 122) if y % 2 else (138, 138, 138), w=4, h=16)
+        flat = self.png("flat4.png", lambda x, y: (130, 130, 130), w=4, h=16)
+        r = self.run_tool("ref", "--ref", rows, "--render", flat, "--grid", "4x1", "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("flat: 8x8 local contrast", r.stdout)
+
+    def test_ref_contrast_ratio_equal_to_flat_ratio_passes(self) -> None:
+        # 20 of 64 pixels raised by 25 versus by 15: local contrast 11.588 -> 6.953, exactly 0.6x in exact arithmetic
+        ref = self.png("eq-ref.png", lambda x, y: (125,) * 3 if y * 8 + x < 20 else (100,) * 3, w=8, h=8)
+        render = self.png("eq-render.png", lambda x, y: (115,) * 3 if y * 8 + x < 20 else (100,) * 3, w=8, h=8)
+        r = self.run_tool("ref", "--ref", ref, "--render", render, "--grid", "1x1", "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_sunsky_refuses_translucent_samples(self) -> None:
+        img = self.png("alpha.png", lambda x, y: (200, 200, 184, 255) if x < 32 else (81, 90, 103, 128))
+        r = self.run_tool("sunsky", img, "--lit", "0,0,0.5,1", "--shade", "0.5,0,1,1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("translucent", r.stderr)
+        r = self.run_tool("sunsky", img, "--lit", "0,0,0.25,1", "--shade", "0.25,0,0.5,1", "--min-ev", "-1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_grids_larger_than_the_image_are_refused(self) -> None:
+        tiny = self.png("tiny.png", lambda x, y: (10, 20, 30), w=2, h=2)
+        r = self.run_tool("ref", "--ref", tiny, "--render", tiny)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--grid 4x3", r.stderr)
+        r = self.run_tool("flicker", tiny, tiny, tiny)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--grid 8x6", r.stderr)
+        self.assertEqual(self.run_tool("ref", "--ref", tiny, "--render", tiny, "--grid", "2x2").returncode, 0)
+
+    def test_attribute_says_when_no_switch_closes_the_gap(self) -> None:
+        base = self.png("b.png", lambda x, y: (100, 100, 100))
+        ref = self.png("r.png", lambda x, y: (120, 120, 120))
+        worse = self.png("w.png", lambda x, y: (80, 80, 80))
+        r = self.run_tool("attribute", "--base", base, "--off", f"ao={worse}", "--ref", ref)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no full switch-off improves the match", r.stdout)
+        self.assertIn("intermediate strengths", r.stdout)
+        small = self.png("a99.png", lambda x, y: (99, 99, 99))
+        big = self.png("b160.png", lambda x, y: (160, 160, 160))
+        out = self.tmp / "overshoot.json"
+        r = self.run_tool("attribute", "--base", base, "--off", f"a={small}", "--off", f"b={big}", "--ref", ref, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["a", "b"])
+        self.assertIn("largest contribution first: b, a", data["notes"][0])
+
+    def test_attribute_reports_a_region_that_already_matches(self) -> None:
+        base = self.png("same.png", lambda x, y: (90, 90, 90))
+        far = self.png("far.png", lambda x, y: (150, 150, 150))
+        close = self.png("close.png", lambda x, y: (95, 95, 95))
+        out = self.tmp / "match.json"
+        r = self.run_tool("attribute", "--base", base, "--off", f"far={far}", "--off", f"close={close}", "--ref", base, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("already matches", r.stdout)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(data["gap_to_ref_255"], 0.0)
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["close", "far"])
+        self.assertEqual([row["gap_closed_pct"] for row in data["ranking"]], [None, None])
+
+    def test_ref_tolerances_apply_before_rounding(self) -> None:
+        ref = self.png("pink.png", lambda x, y: (255, 204, 204))
+        render = self.png("paler.png", lambda x, y: (211, 190, 190))
+        r = self.run_tool("ref", "--ref", ref, "--render", render, "--grid", "1x1", "--luma-tol", "50", "--floor-tol", "50", "--strict")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("desaturated", r.stdout)
+        exact = self.png("tenth.png", lambda x, y: (250, 225, 225))  # saturation 0.1 against 0.2: exactly at --sat-tol
+        r = self.run_tool("ref", "--ref", ref, "--render", exact, "--grid", "1x1", "--luma-tol", "50", "--floor-tol", "50", "--strict")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_attribute_ranks_by_unrounded_exact_scores(self) -> None:
+        base = self.png("b.png", lambda x, y: (100, 100, 100))
+        ref = self.png("r.png", lambda x, y: (150, 150, 150))
+        near = self.png("near.png", lambda x, y: (149, 150, 150) if (x, y) == (5, 5) else (150, 150, 150))
+        out = self.tmp / "tie.json"
+        r = self.run_tool("attribute", "--base", base, "--off", f"almost={near}", "--off", f"exact={ref}", "--ref", ref, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ranking = json.loads(out.read_text(encoding="utf-8"))["ranking"]
+        self.assertEqual([row["layer"] for row in ranking], ["exact", "almost"])
+        self.assertEqual([row["gap_closed_pct"] for row in ranking], [100.0, 100.0])  # tied at display precision
+        base16 = self.png16("b16.png", lambda x, y: (32768, 32768, 32768), 16, 8)
+        ref16 = self.png16("r16.png", lambda x, y: (32800, 32800, 32800), 16, 8)
+        part16 = self.png16("p16.png", lambda x, y: (32770, 32770, 32770), 16, 8)
+        r = self.run_tool("attribute", "--base", base16, "--off", f"part={part16}", "--off", f"full={ref16}", "--ref", ref16, "--json-out", str(out))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual([row["layer"] for row in data["ranking"]], ["full", "part"])
+        self.assertGreater(data["gap_to_ref_255"], 0.1)
+
+
 class TestZStackNotice(unittest.TestCase):
     """Every skill adapted from z-stack carries the complete MIT notice in every package, Hark's text export included."""
 
