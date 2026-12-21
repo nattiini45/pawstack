@@ -674,7 +674,8 @@ class TestEvalBlind(unittest.TestCase):
         self.assertRegex(r.stdout, r"pass\^k +words ")
 
     def test_eval_score_refuses_a_placebo_that_carries_the_skill(self) -> None:
-        for name, raw in {"plain": "Old rule.\n", "empty-frontmatter": "---\n---\nOld rule.\n---\n"}.items():
+        for name, raw in {"plain": "Old rule.\n", "empty-frontmatter": "---\n---\nOld rule.\n---\n",
+                          "indented-dashes": "    ---\n    ---\n"}.items():
             with self.subTest(name):
                 d = self._suite(f"placebo-body-{name}")
                 (d / "variants" / "placebo.md").write_text(raw, encoding="utf-8")
@@ -753,6 +754,38 @@ class TestEvalBlind(unittest.TestCase):
             self.assertIn("change.t1.r1", r.stderr)
             self.assertIn("regenerate", r.stderr)
             self.assertNotIn("Traceback", r.stderr)
+
+    def test_eval_score_pairs_seed_is_per_set_and_repeatable(self) -> None:
+        tasks = [f"Task number {i}" for i in range(1, 13)]
+        d = self._suite("pair-seed", tasks=tasks)
+        (d / "heldout.txt").write_text("\n".join(tasks) + "\n", encoding="utf-8")
+        shutil.copytree(d / "out" / "tasks", d / "out" / "heldout")
+        run = lambda *a: self._score(d, "--pairs", "control", "change", *a)
+        self.assertEqual(run("--seed", "7").returncode, 0)
+        dev1 = (d / "out" / "tasks" / "pairs-key.txt").read_text(encoding="utf-8")
+        self.assertEqual(run("--seed", "7").returncode, 0)
+        self.assertEqual((d / "out" / "tasks" / "pairs-key.txt").read_text(encoding="utf-8"), dev1, "a seed repeats within a set")
+        self.assertEqual(run("--seed", "7", "--set", "heldout").returncode, 0)
+        held = (d / "out" / "heldout" / "pairs-key.txt").read_text(encoding="utf-8")
+        self.assertNotEqual(held, dev1, "the same numeric seed orders held-out differently from dev")
+        self.assertEqual(run("--set", "heldout", "--seed", "7").returncode, 0)
+        self.assertEqual((d / "out" / "heldout" / "pairs-key.txt").read_text(encoding="utf-8"), held)
+        keys = set()
+        for _ in range(3):
+            self.assertEqual(run().returncode, 0)
+            keys.add((d / "out" / "tasks" / "pairs-key.txt").read_text(encoding="utf-8"))
+        self.assertGreater(len(keys), 1, "without --seed each export shuffles afresh")
+
+    def test_eval_score_pairs_sheet_marks_blank_replies_as_no_output(self) -> None:
+        d = self._suite("pair-blank")
+        (d / "out" / "tasks" / "gen" / "change.t1.r1.txt").write_text("   \n\n", encoding="utf-8")
+        r = self._score(d, "--pairs", "control", "change")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sheet = (d / "out" / "tasks" / "pairs.md").read_text(encoding="utf-8")
+        block = sheet.split("## Task 1")[1].split("## Task 2")[0]
+        self.assertIn("(no output)", block)
+        self.assertNotIn("### A\n\n\n", block)
+        self.assertIn("résumé", sheet)
 
     def test_eval_blind_freezes_before_held_out_and_rejudges_after_rubric_edits(self) -> None:
         skill = (self.SKILLS / "eval-blind" / "SKILL.md").read_text(encoding="utf-8")
