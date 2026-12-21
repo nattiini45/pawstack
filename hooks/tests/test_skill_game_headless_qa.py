@@ -225,3 +225,81 @@ class TestGodotHeadlessGate(unittest.TestCase):
         third = (self.ROOT / "third_party" / "game-headless-qa-godot-sources.md").read_text(encoding="utf-8")
         for repo in ("htdt/godogen", "godot-fun/gai", "godot-gdunit-labs/gdUnit4", "atelico/gdstyle", "codevogel/godot_doctor"):
             self.assertIn(repo, third)
+
+    def test_canary_fails_a_runner_that_refused_or_never_ran(self) -> None:
+        for code, says in ((103, "gdUnit4 v6 refuses headless mode"), (126, "could not run"), (127, "could not run")):
+            r = _run_py(self.GATE, ["canary", "--timeout", "10", "--", *self.godot("", code)])
+            self.assertEqual(r.returncode, 1, (code, r.stdout + r.stderr))
+            v = json.loads(r.stdout)
+            self.assertTrue(any(says in f for f in v["fails"]), (code, v))
+        ok = _run_py(self.GATE, ["canary", "--timeout", "10", "--", *self.godot("bad_test.gd: error\n", 1)])
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        if os.name == "posix":
+            killed = _run_py(self.GATE, ["canary", "--timeout", "10", "--", sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"])
+            self.assertEqual(killed.returncode, 1, killed.stdout + killed.stderr)
+            self.assertTrue(any("signal" in f for f in json.loads(killed.stdout)["fails"]), killed.stdout)
+
+    def test_failed_run_leaves_an_existing_leak_baseline_unchanged(self) -> None:
+        base = self.tmp / "base.json"
+        code, v = self.gate("run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--write-leaks", str(base), "--",
+                            *self.godot("PROBE_RUN_OK\n", 0))
+        self.assertEqual(code, 0, v)
+        before = base.read_text(encoding="utf-8")
+        code, v = self.gate("run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--write-leaks", str(base), "--",
+                            *self.godot("SCRIPT ERROR: Cannot call method 'get_name' on a null value.\n"
+                                        "ERROR: 4 ObjectDB instances were leaked at exit.\nPROBE_RUN_OK\n", 0))
+        self.assertEqual(code, 1, v)
+        self.assertEqual(base.read_text(encoding="utf-8"), before)
+        self.assertIn("not written", v["leak_baseline"])
+
+    def test_timeout_returns_bounded_when_a_surviving_child_holds_stdout(self) -> None:
+        import time
+
+        pidfile = self.tmp / "grandchild.pid"
+        script = self.tmp / "spawner.py"
+        script.write_text(
+            "import subprocess, sys, time\n"
+            "kw = {'start_new_session': True} if sys.platform != 'win32' else {}\n"
+            "subprocess.Popen([sys.executable, '-c', 'import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)', sys.argv[1]],\n"
+            "                 stdout=sys.stdout, stderr=subprocess.STDOUT, **kw)\n"
+            "print('PARTIAL_OUTPUT_LINE', flush=True)\n"
+            "time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        log = self.tmp / "timeout.log"
+        start = time.monotonic()
+        r = _run_py(self.GATE, ["run", "--timeout", "1", "--marker", "PROBE_RUN_OK", "--log", str(log), "--",
+                                sys.executable, "-B", str(script), str(pidfile)])
+        elapsed = time.monotonic() - start
+        try:
+            self.assertLess(elapsed, 20, "the gate waited for the inherited pipe to close")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            v = json.loads(r.stdout)
+            self.assertTrue(v["fails"][0].startswith("timeout"), v)
+            self.assertIn("PARTIAL_OUTPUT_LINE", log.read_text(encoding="utf-8"))
+        finally:
+            if pidfile.is_file():
+                pid = int(pidfile.read_text(encoding="utf-8") or 0)
+                if pid:
+                    if os.name == "posix":
+                        try:
+                            os.kill(pid, 9)
+                        except OSError:
+                            pass
+                    else:
+                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+
+    def test_leak_report_without_a_count_fails_and_keeps_its_errors(self) -> None:
+        code, v = self.gate("run", "--timeout", "10", "--marker", "PROBE_RUN_OK", "--",
+                            *self.godot("PROBE_RUN_OK\nWARNING: some RID allocations of unknown type were leaked at exit.\n"
+                                        "ERROR: Cannot get path of node as it is not in a scene tree.\n", 0))
+        self.assertEqual(code, 1, v)
+        self.assertEqual(len(v["leaks_unquantified"]), 1, v)
+        self.assertTrue(any("no count" in f for f in v["fails"]), v)
+        self.assertEqual(len(v["errors"]), 1, "an ERROR after an uncounted leak line is still an ordinary error")
+
+    def test_malformed_allow_error_pattern_is_bad_input(self) -> None:
+        r = _run_py(self.GATE, ["run", "--timeout", "5", "--marker", "PROBE_RUN_OK", "--allow-error", "[", "--",
+                                *self.godot("PROBE_RUN_OK\n", 0)])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("allow-error", r.stderr)

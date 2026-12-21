@@ -12,12 +12,14 @@ pawstack's own code; the traps it checks are described in references/godot.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -34,6 +36,11 @@ MIN_MARKER = 8
 HINTS = {
     103: "exit 103: gdUnit4 v6 refuses headless mode; pass --ignoreHeadlessMode or use v7. No test ran.",
 }
+CANARY_REFUSALS = {
+    126: "exit 126: the check could not run (not executable or not found)",
+    127: "exit 127: the check could not run (command not found)",
+}
+DRAIN_TIMEOUT = 5.0
 
 
 def emit(verdict: dict) -> int:
@@ -42,39 +49,73 @@ def emit(verdict: dict) -> int:
 
 
 def run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str]:
+    """Run cmd, kill its process tree at the timeout, and never wait longer than DRAIN_TIMEOUT for output.
+
+    A child that left a detached process holding the pipe stays readable only until the drain deadline; the
+    output read so far is kept so the timeout verdict still shows what the check printed.
+    """
     kw = {"start_new_session": True} if os.name == "posix" else {}
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
     except OSError as exc:
         raise SystemExit(f"godot_gate: cannot start {cmd[0]!r}: {exc}") from None
+    chunks: list[bytes] = []
+    fd = proc.stdout.fileno()
+
+    def reader() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while True:
+                block = os.read(fd, 65536)
+                if not block:
+                    return
+                chunks.append(block)
+
+    pump = threading.Thread(target=reader, daemon=True)
+    pump.start()
     try:
-        out, _ = proc.communicate(timeout=timeout)
-        code: int | None = proc.returncode
+        code: int | None = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
         else:
-            proc.kill()
-        out, _ = proc.communicate()
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+            with contextlib.suppress(OSError):
+                proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=DRAIN_TIMEOUT)
         code = None
-    return code, out.decode("utf-8", errors="replace")
+    pump.join(DRAIN_TIMEOUT)
+    return code, b"".join(list(chunks)).decode("utf-8", errors="replace")
 
 
-def leak_counts(lines: list[str]) -> dict:
+def leak_counts(lines: list[str]) -> tuple[dict, list[str]]:
+    """Numeric leak counts, and the leak summary lines that carry no number the baseline could compare."""
     counts = {"objectdb": 0, "rid": 0, "resources_in_use": 0, "leaked_instances": 0, "shutdown_errors": 0}
+    unquantified: list[str] = []
     started = False
     for line in lines:
+        quantified = False
         for key, rx in LEAKS.items():
             m = rx.search(line)
             if m:
                 counts[key] += int(m.group(1))
+                quantified = True
         if LEAKED_INSTANCE.search(line):
             counts["leaked_instances"] += 1
+            quantified = True
         if LEAK_START.search(line):
-            started = True
+            if quantified:
+                started = True
+            else:
+                unquantified.append(line.strip())
         elif started and ENGINE_ERROR.search(line):
             counts["shutdown_errors"] += 1
-    return counts
+    return counts, unquantified
+
+
+def is_leak_line(line: str) -> bool:
+    return bool(LEAKED_INSTANCE.search(line) or any(rx.search(line) for rx in LEAKS.values()))
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -86,16 +127,19 @@ def cmd_run(a: argparse.Namespace) -> int:
     if short:
         raise SystemExit(f"godot_gate run: marker {short[0]!r} is too short to be unique; an engine line can contain it. "
                          f"Print a string of {MIN_MARKER}+ characters only your script logs, such as PROBE_RUN_OK")
-    allow = [re.compile(p) for p in a.allow_error]
+    try:
+        allow = [re.compile(p) for p in a.allow_error]
+    except re.error as exc:
+        raise SystemExit(f"godot_gate run: bad --allow-error pattern: {exc}") from None
     code, out = run_bounded(a.cmd, a.timeout)
     if a.log:
         Path(a.log).write_text(out, encoding="utf-8")
     lines = [ANSI.sub("", ln) for ln in out.splitlines()]
-    leaks = leak_counts(lines)
+    leaks, unquantified = leak_counts(lines)
     in_leak_report = False
     script_errors, errors, allowed = [], [], []
     for ln in lines:
-        if LEAK_START.search(ln):
+        if is_leak_line(ln):
             in_leak_report = True
         if SCRIPT_ERROR.search(ln):
             (allowed if any(r.search(ln) for r in allow) else script_errors).append(ln.strip())
@@ -113,10 +157,16 @@ def cmd_run(a: argparse.Namespace) -> int:
         fails.append(f"{len(errors)} ERROR line(s) before shutdown")
     if missing:
         fails.append("marker not printed: " + ", ".join(repr(m) for m in missing) + " (the run may have checked nothing)")
+    if unquantified:
+        fails.append(f"{len(unquantified)} leak report line(s) with no count; they cannot be compared to a baseline: "
+                     + "; ".join(unquantified[:5]))
     leak_note = None
     if a.write_leaks:
-        Path(a.write_leaks).write_text(json.dumps(leaks, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        leak_note = f"baseline written to {a.write_leaks}"
+        if fails:
+            leak_note = f"baseline not written to {a.write_leaks}: the run failed"
+        else:
+            Path(a.write_leaks).write_text(json.dumps(leaks, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            leak_note = f"baseline written to {a.write_leaks}"
     elif a.leaks:
         try:
             base = json.loads(Path(a.leaks).read_text(encoding="utf-8"))
@@ -132,7 +182,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     return emit({
         "mode": "run", "ok": not fails, "fails": fails, "exit": code, "markers_missing": missing,
         "script_errors": script_errors[:20], "errors": errors[:20], "allowed": allowed[:20],
-        "leaks": leaks, "leak_baseline": a.leaks or leak_note,
+        "leaks": leaks, "leaks_unquantified": unquantified[:20], "leak_baseline": a.leaks or leak_note,
     })
 
 
@@ -180,6 +230,12 @@ def cmd_canary(a: argparse.Namespace) -> int:
         fails.append(f"timeout after {a.timeout:g} s: the check neither passed nor failed")
     elif code == 0:
         fails.append("the check exits 0 on a planted fault: it checks nothing; fix its config before trusting a pass")
+    elif code in HINTS:
+        fails.append("the check refused to run, so the planted fault proved nothing: " + HINTS[code])
+    elif code in CANARY_REFUSALS:
+        fails.append(CANARY_REFUSALS[code])
+    elif code < 0:
+        fails.append(f"the check was killed by signal {-code}: it reported no verdict on the planted fault")
     return emit({"mode": "canary", "ok": not fails, "fails": fails, "exit": code,
                  "tail": [ANSI.sub("", ln) for ln in out.splitlines()[-5:]]})
 

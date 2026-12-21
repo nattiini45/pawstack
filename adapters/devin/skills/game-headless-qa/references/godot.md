@@ -24,11 +24,11 @@ A builder is an `extends SceneTree` script that makes nodes, packs them into a `
 - **gdUnit4 v6** refuses headless mode and exits 103. Pass `--ignoreHeadlessMode`, or use v7, which runs headless by default. A 103 is not a test failure, and it is not a pass either: no test ran. Tests that need rendered output (screenshots, shaders, visibility notifiers) need a real or virtual display.
 - **godot_doctor** runs as `godot --headless --editor --quit-after 100 -- --run-godot-doctor`. If the plugin never starts, `--quit-after` ends Godot normally with exit 0 and nothing was validated. Require its report or its output tree as the marker.
 - **gdstyle** once reported rules configured as errors as warnings and exited 0, so CI could never fail. Run it as `gdstyle check --max-warnings 0` at a pinned version. GDQuest's GDScript-formatter is the alternative: pick one per project, never both.
-- Before you trust any of these, plant a fault and watch it fail: `godot_gate.py canary -- <linter or runner on a planted bad file>` fails when the command exits 0. Then remove the plant.
+- Before you trust any of these, plant a fault and watch it fail: `godot_gate.py canary -- <linter or runner on a planted bad file>` fails when the command exits 0, refuses to run (exit 126 or 127), refuses headless mode (103) or is killed by a signal. Then remove the plant.
 
 ## 5. Leak hunt
 Shutdown leaks are not noise to wave off. Measure them against a baseline.
-1. Run each test scene in a fresh process with `--verbose`, under `godot_gate.py run --leaks base.json` (write the first one with `--write-leaks`). Without a baseline any leak fails.
+1. Run each test scene in a fresh process with `--verbose`, under `godot_gate.py run --leaks base.json` (write the first one with `--write-leaks`). Without a baseline any leak fails, and a leak summary that carries no number fails too, since no baseline could compare it. A failed run never overwrites the baseline.
 2. ObjectDB instances, RID allocations, leaked instances and resources still in use are separate counts. One node can hold several RIDs, so never add them up. Lines the engine prints while it reports leaks count as shutdown errors, not script errors.
 3. A failed test can skip its own cleanup. Separate assertion failures, parse errors, timeouts and empty suites from leaks before you count.
 4. Find the source: unparented nodes, fixtures, pending callbacks, playback still running, static owners. Call `Node.print_orphan_nodes()` in a debug build after queued frees have run and compare snapshots for the first new stray node. Instance ids change between runs, so compare within one run only.
