@@ -15,6 +15,6 @@ pack: game-and-media
 9. Reviewing an existing cut: timecoded fixes the owner approves one at a time, nothing changed before approval (`references/cut-review.md`, `templates/cut-review.md`).
 10. Re-run every check after any rebuild; earlier verdicts and approvals expire with the artifact.
 11. A change the owner will hear or see (mix, master, grade, edit) also runs `look-change`: variants first, real-build before/after, the owner picks.
-12. Before the owner watches a trailer or cut, `scripts/trailer_tells.py <clip.mp4>` flags the machine-made tells: fade-to-black between beats, a flat or droning track, dead air, hot peaks, rushed or static shots, below 1080p. Metrics rank fixes; the owner's eye decides (`look-change`).
+12. Before the owner watches a trailer or cut, `python3 scripts/trailer_tells.py <clip.mp4>` flags the machine-made tells: abrupt cuts near black (gradual fades below `--scene-threshold` are not counted), a flat or droning track, dead air, hot peaks, rushed or static shots, width under 1080 px. Metrics rank fixes; the owner's eye decides (`look-change`).
 
 **Reply:** assets produced with their manifests, lossless and video checks read back (loudness, peaks, sync), defects caught and fixed, cost or quota used.

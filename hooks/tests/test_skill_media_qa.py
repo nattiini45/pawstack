@@ -126,8 +126,9 @@ class TestMediaQaTrailerTells(unittest.TestCase):
         self.assertTrue(lines[1].startswith("# Adapted from trailer-tripwire (MIT)"), lines[1])
         self.assertIn("NOTICE.md", lines[1])
         skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("scripts/trailer_tells.py", skill)
+        self.assertIn("python3 scripts/trailer_tells.py", skill)
         line = next(l for l in skill.splitlines() if "scripts/trailer_tells.py" in l)
+        self.assertIn("width under 1080 px", line)
         self.assertIn("look-change", line)
 
     def test_compiled_bundle_ships_script_and_hark_lists_it(self) -> None:
@@ -481,4 +482,37 @@ class TestMediaQaTrailerTells(unittest.TestCase):
         dg, de = json.loads(rg.stdout), json.loads(re_.stdout)
         self.assertEqual(dg["silent_ratio"], de["silent_ratio"])
         self.assertNotIn("audio-silence", [f["tag"] for f in dg["findings"]])
+
+    def test_exact_1_5s_black_holds_do_not_trigger_long_black_warning(self) -> None:
+        exact = [(0.7, 2.2), (2.9, 4.4), (6.8, 8.3)]
+        self.assertEqual(self.tags(self.checklist(black_windows=exact)), [])
+        over = [(0.7, 2.21), (2.9, 4.41), (6.8, 8.31)]
+        self.assertEqual(self.tags(self.checklist(black_windows=over), "WARN"), ["long-black"])
+
+    def test_real_ffmpeg_measures_native_rate_peak_on_96khz_impulse(self) -> None:
+        import struct
+        import wave
+
+        exe, env = self.need_ffmpeg()
+        sr = 96000
+        samples = [0] * (sr * 2)
+        samples[sr] = 32767
+        wav = self.tmp / "imp96.wav"
+        with wave.open(str(wav), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+        clip = self.tmp / "imp96.mkv"
+        subprocess.run([exe, "-v", "error", "-y",
+                        "-f", "lavfi", "-i", "color=c=blue:s=1280x720:r=25:d=2",
+                        "-i", str(wav), "-map", "0:v", "-map", "1:a",
+                        "-c:v", "mpeg4", "-c:a", "pcm_s16le", str(clip)],
+                       check=True, capture_output=True, timeout=60)
+        r = _run_py(self.SCRIPT, [str(clip), "--json"], cwd=str(self.tmp), env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertGreater(doc["peak_dbfs"], -1.0)
+        self.assertIn(("WARN", "audio-peak"), {(f["severity"], f["tag"]) for f in doc["findings"]})
+
 

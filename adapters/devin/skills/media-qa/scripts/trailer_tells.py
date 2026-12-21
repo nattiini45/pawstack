@@ -4,10 +4,11 @@
 
   python3 scripts/trailer_tells.py CLIP.mp4 [--json] [--scene-threshold 0.15]
 
-Measures shots, fades to black, and the audio track with ffmpeg, then reports findings as CRITICAL, WARN
-or NOTE: fade-to-black cuts, long black holds, a flat (droning) track, dead air, a hot peak, shot length
-out of human-edit range, below-1080p width. It is a pattern tripwire, not a taste verdict: metrics rank
-fixes, and the owner's eye still decides (`look-change`).
+Measures scene cuts, black windows, and the audio track with ffmpeg, then reports findings as CRITICAL, WARN
+or NOTE: abrupt cuts inside black windows (gradual fades below --scene-threshold are not counted as cuts),
+long black holds, a flat (droning) track, dead air, a hot peak, shot length out of human-edit range, width
+under 1080 px. It is a pattern tripwire, not a taste verdict: metrics rank fixes, and the owner's eye still
+decides (`look-change`).
 
 Exit codes: 0 no CRITICAL or WARN findings (NOTEs allowed); 1 at least one CRITICAL or WARN finding;
 2 usage error, no ffmpeg on PATH, or an ffmpeg pass that failed (never read as a clean clip).
@@ -177,7 +178,7 @@ def checklist(m: dict) -> list[tuple[str, str, str]]:
                          "slideshow rhythm; use hard or match cuts"))
     elif shots["count"] >= 3 and fraction >= 0.2:
         findings.append(("WARN", "fade-to-black", f"{_pct(fraction)} of cuts sit inside a fade to black; use fewer"))
-    long_black = [w for w in m["black_windows"] if w[1] - w[0] > 1.5]
+    long_black = [w for w in m["black_windows"] if Decimal(str(w[1])) - Decimal(str(w[0])) > Decimal("1.5")]
     if len(long_black) > 2:
         findings.append(("WARN", "long-black", f"{len(long_black)} black holds longer than 1.5 s: sparse or unfinished"))
     if m["has_audio"]:
@@ -242,11 +243,16 @@ def measure(video: str, ffmpeg: str, scene_threshold: float = 0.15, runner=subpr
         buckets = max(30, round(duration))
         samples = max(1, round(48000 * duration / buckets))
         whole = round(48000 * duration)
-        audio_filter = (f"aresample=48000:async=1:first_pts=0,apad=whole_len={whole},atrim=end_sample={whole},"
-                        f"asetnsamples=n={samples}:p=0,astats=metadata=1:reset=1,"
-                        "ametadata=print:key=lavfi.astats.Overall.RMS_level,"
-                        "ametadata=print:key=lavfi.astats.Overall.Peak_level")
-        code, err = _ffmpeg(ffmpeg, ["-i", video, "-af", audio_filter, "-f", "null", "-"], PASS_TIMEOUT, runner)
+        audio_filter = (
+            "[0:a:0]asplit=2[peak_in][rms_in];"
+            "[peak_in]astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.Peak_level[peak_out];"
+            f"[rms_in]aresample=48000:async=1:first_pts=0,apad=whole_len={whole},atrim=end_sample={whole},"
+            f"asetnsamples=n={samples}:p=0,astats=metadata=1:reset=1,"
+            "ametadata=print:key=lavfi.astats.Overall.RMS_level[rms_out]"
+        )
+        code, err = _ffmpeg(ffmpeg, ["-i", video, "-filter_complex", audio_filter,
+                                     "-map", "[peak_out]", "-map", "[rms_out]", "-f", "null", "-"],
+                            PASS_TIMEOUT, runner)
         if code != 0:
             raise ToolError(f"audio analysis failed (ffmpeg exit {code}): {err[-300:]}")
         audio = parse_audio(err, buckets)
