@@ -21,6 +21,9 @@ def canonical() -> str:
 
 class TestFirstPrinciplesSkill(unittest.TestCase):
     def test_frontmatter_names_the_pack_and_the_skill_is_not_manual_only(self) -> None:
+        packs = _paw_build().load_packs(ROOT)
+        self.assertIn("first-principles", packs["packs"]["design-and-plan"]["skills"])
+        self.assertNotIn("first-principles", packs["manual_only"])
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         front = text.split("---", 2)[1]
         self.assertIn("pack: design-and-plan", front)
@@ -60,7 +63,7 @@ class TestFirstPrinciplesSkill(unittest.TestCase):
         self.assertIn("{{TOOL:ask}}", text)
         for label in ("`observed`", "`tool-reported`", "`inferred`", "`unverified`"):
             self.assertIn(label, text)
-        self.assertIn("no read or measurement has confirmed the effect", text)
+        self.assertIn("stays `tool-reported` (not a confirmed fact) until verified by a read or measurement", text)
         self.assertIn("test the best option's key assumption", text.split("---", 2)[1])
         paw_build = _paw_build()
         for host in paw_build.HARNESS_IDS:
