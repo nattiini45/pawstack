@@ -6,6 +6,9 @@
 PATH is a config file or a directory searched for known config names (default: the current directory;
 .git, node_modules and virtualenvs are skipped). Reads JSON and JSONC (`mcpServers`, `servers`,
 `mcp_servers`, `context_servers`, `mcp.servers`) and Codex TOML (`[mcp_servers.*]`, Python 3.11+).
+Every recognised section is read on its own; a name that appears in two sections of one file is
+reported as `<section>.<name>`. A config whose server map has an unsupported shape gets a REVIEW row
+rather than being skipped silently.
 
 Each package or image a server would start is classified, as text only:
   SAFE    exact version (npm `pkg@1.2.3`, Python `pkg==1.2.3` or `pkg@1.2.3`) or a full sha256 image digest
@@ -15,9 +18,9 @@ Each package or image a server would start is classified, as text only:
 SAFE covers the direct selector only, not the dependency tree, provenance or the server's behaviour.
 
 Nothing found in a config is ever executed, installed or resolved, and no network call is made.
-Values of env, headers and URL queries are never printed.
+Values of env and headers are never printed, and URL references lose userinfo, query and fragment.
 Exit status: 0 no HIGH or MEDIUM (and no REVIEW with --strict), 1 otherwise, 2 usage, read or parse error,
-or nothing checked without --allow-empty.
+or nothing checked (no config, or no server reference) without --allow-empty.
 """
 # pawstack's own code. Classification rules adapted from ECC's mcp-dependency-review skill (MIT); licence notice: NOTICE.md in this skill's folder.
 from __future__ import annotations
@@ -37,8 +40,6 @@ SHELLS = {"sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh"}
 NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "--workspace", "--node-options"}
 NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
-DOCKER_BOOL = {"--rm", "--init", "--interactive", "--tty", "--detach", "--privileged", "--read-only",
-               "--publish-all", "--no-healthcheck", "--oom-kill-disable", "--sig-proxy", "--disable-content-trust"}
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
                   "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file"}
 UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
@@ -47,12 +48,33 @@ PEP440 = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)
 DIGEST = re.compile(r"@sha256:([0-9a-f]{64})$")
 
 
+URL_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)(?:[^@/?#\s]*@)?([^/?#\s]*)([^?#\s]*)(?:[?#]\S*)?")
+DOCKER_BOOL_LONG = {"--rm", "--init", "--interactive", "--tty", "--detach", "--privileged", "--read-only",
+                    "--publish-all", "--no-healthcheck", "--oom-kill-disable", "--sig-proxy",
+                    "--disable-content-trust", "--quiet", "--help", "--debug", "--no-color"}
+DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "--net", "--user", "--workdir",
+                     "--entrypoint", "--label", "--mount", "--add-host", "--env-file", "--cap-add", "--cap-drop",
+                     "--device", "--hostname", "--ip", "--memory", "--cpus", "--restart", "--log-driver", "--platform",
+                     "--ulimit", "--secret", "--config", "--cidfile", "--dns", "--gpus", "--pid", "--ipc", "--uts",
+                     "--shm-size", "--stop-signal", "--stop-timeout", "--tmpfs", "--volumes-from", "--link",
+                     "--expose", "--health-cmd", "--runtime", "--security-opt", "--sysctl", "--memory-swap",
+                     "--memory-reservation", "--cpu-shares", "--cpuset-cpus", "--blkio-weight", "--group-add",
+                     "--pull", "--user"}
+DOCKER_BOOL_SHORT = set("itdPq")
+DOCKER_VALUE_SHORT = set("evpuhwlm")
+
+
 class UsageError(Exception):
     pass
 
 
+def redact(text: str) -> str:
+    """Drop userinfo, query and fragment from every URL in text, keeping scheme, host and path."""
+    return URL_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}", text)
+
+
 def finding(result: str, reference: str, why: str) -> dict:
-    return {"result": result, "reference": reference, "why": why}
+    return {"result": result, "reference": redact(reference), "why": why}
 
 
 def classify_npm(spec: str) -> dict:
@@ -83,9 +105,16 @@ def classify_python(spec: str) -> dict:
         if PEP440.match(version):
             return finding("SAFE", spec, "exact version (direct selector only)")
         return finding("REVIEW", spec, "unrecognised version selector")
-    m = re.match(r"^[A-Za-z0-9._-]+\s*(===?)\s*([^,;\s]+)$", name)
-    if m and "*" not in m.group(2):
-        return finding("SAFE", spec, "exact version (direct selector only)")
+    m = re.match(r"^[A-Za-z0-9._-]+\s*(===?)\s*(\S+)$", name)
+    if m:
+        operand = m.group(2)
+        if PEP440.match(operand):
+            return finding("SAFE", spec, "exact version (direct selector only)")
+        if re.search(r"[*<>=!~,]", operand):
+            return finding("MEDIUM", spec, "version range: resolution can move inside it")
+        return finding("REVIEW", spec, "unresolved substitution or unknown version syntax")
+    if "$" in name or "{" in name:
+        return finding("REVIEW", spec, "unresolved substitution in the selector")
     if re.search(r"[<>=!~,*]", name):
         return finding("MEDIUM", spec, "version range: resolution can move inside it")
     if re.match(r"^[A-Za-z0-9._-]+$", name):
@@ -140,12 +169,25 @@ def docker_like(args: list[str], label: str) -> list[dict]:
         if a == "--":
             i += 1
             break
-        if not a.startswith("-"):
+        if not a.startswith("-") or a == "-":
             break
-        if "=" in a or a in DOCKER_BOOL or re.match(r"^-[itdP]+$", a):
-            i += 1
+        if a.startswith("--"):
+            key = a.split("=", 1)[0]
+            if "=" in a or key in DOCKER_BOOL_LONG:
+                i += 1
+            elif key in DOCKER_VALUE_LONG:
+                i += 2
+            else:
+                i += 1
         else:
-            i += 2
+            step = 1
+            for idx, ch in enumerate(a[1:]):
+                if ch in DOCKER_BOOL_SHORT:
+                    continue
+                if ch in DOCKER_VALUE_SHORT:
+                    step = 2 if idx == len(a[1:]) - 1 else 1
+                break
+            i += step
     if i >= len(args):
         return [finding("REVIEW", label, "no image found in the arguments")]
     return [classify_image(args[i])]
@@ -218,8 +260,24 @@ def classify_command(argv: list[str]) -> list[dict]:
 
 
 def safe_url(url: str) -> str:
-    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^@/?#]*@)?([^/?#]*)([^?#]*)", url.strip())
-    return f"{m.group(1)}://{m.group(2)}{m.group(3)}" if m else "(unparsable url)"
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/?#]*@)?([^/?#]*)([^?#]*)", url.strip())
+    if not m or not m.group(2):
+        return "(unparsable url)"
+    return redact(f"{m.group(1) or ''}{m.group(2)}{m.group(3)}")
+
+
+def server_args(value) -> tuple[list[str] | None, str | None]:
+    """Strings for args, or (None, problem) when args is not a list of scalars."""
+    if value is None:
+        return [], None
+    if not isinstance(value, list):
+        return None, "args is not a list"
+    out = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+            return None, "args holds a value that is not a string or number"
+        out.append(str(item))
+    return out, None
 
 
 def classify_server(entry) -> list[dict]:
@@ -233,10 +291,20 @@ def classify_server(entry) -> list[dict]:
         out.append(finding("REVIEW", safe_url(url), "remote server: its host decides what code runs"))
     command = entry.get("command")
     if isinstance(command, list):
-        out.extend(classify_command([str(c) for c in command] + list(entry.get("args") or [])))
+        if not command or not all(isinstance(c, str) for c in command):
+            out.append(finding("REVIEW", "(command)", "command list must hold strings"))
+        else:
+            args, problem = server_args(entry.get("args"))
+            if problem:
+                out.append(finding("REVIEW", "(args)", problem))
+            else:
+                out.extend(classify_command(list(command) + args))
     elif isinstance(command, str):
-        args = entry.get("args") or []
-        out.extend(classify_command([command, *args] if isinstance(args, list) else [command, str(args)]))
+        args, problem = server_args(entry.get("args"))
+        if problem:
+            out.append(finding("REVIEW", "(args)", problem))
+        else:
+            out.extend(classify_command([command] + args))
     return out or [finding("REVIEW", "(entry)", "no command, image or url")]
 
 
@@ -291,17 +359,31 @@ def load(path: Path) -> dict:
             raise UsageError(f"{path}: invalid JSON ({exc.msg} at line {exc.lineno})") from exc
 
 
-def servers_of(data) -> dict:
+def servers_of(data) -> tuple[list[tuple[str, str, object]], list[str]]:
+    """(section, name, entry) for every recognised server map, plus the shapes that could not be read."""
     if not isinstance(data, dict):
-        return {}
-    found = {}
+        return [], ["the config is not an object"]
+    entries: list[tuple[str, str, object]] = []
+    problems: list[str] = []
+    seen = False
     for key in SERVER_KEYS:
-        if isinstance(data.get(key), dict):
-            found.update(data[key])
+        if key not in data:
+            continue
+        if isinstance(data[key], dict):
+            seen = True
+            entries += [(key, str(name), entry) for name, entry in data[key].items()]
+        else:
+            problems.append(f"{key} is not an object of servers")
     mcp = data.get("mcp")
-    if isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict):
-        found.update(mcp["servers"])
-    return found
+    if isinstance(mcp, dict) and "servers" in mcp:
+        if isinstance(mcp["servers"], dict):
+            seen = True
+            entries += [("mcp.servers", str(name), entry) for name, entry in mcp["servers"].items()]
+        else:
+            problems.append("mcp.servers is not an object of servers")
+    if not seen and not problems:
+        problems.append("no recognised MCP server map (" + ", ".join(SERVER_KEYS) + ", mcp.servers)")
+    return entries, problems
 
 
 def discover(root: Path) -> list[Path]:
@@ -346,14 +428,23 @@ def main(argv: list[str] | None = None) -> int:
                 raise UsageError(f"{raw}: no such file or directory")
         rows = []
         for f in files:
-            for name, entry in servers_of(load(f)).items():
+            entries, problems = servers_of(load(f))
+            for problem in problems:
+                rows.append({"config": f.as_posix(), "server": "(config)",
+                             **finding("REVIEW", problem, "unsupported config shape: review by hand")})
+            names = [name for _, name, _ in entries]
+            for section, name, entry in entries:
+                label = f"{section}.{name}" if names.count(name) > 1 else name
                 for item in classify_server(entry):
-                    rows.append({"config": f.as_posix(), "server": str(name), **item})
+                    rows.append({"config": f.as_posix(), "server": label, **item})
     except UsageError as exc:
         print(f"mcp_pin_check: {exc}", file=sys.stderr)
         return 2
     if not files and not a.allow_empty:
         print("mcp_pin_check: no MCP config found; nothing checked (pass --allow-empty to accept)", file=sys.stderr)
+        return 2
+    if not rows and not a.allow_empty:
+        print("mcp_pin_check: no server reference found; nothing checked (pass --allow-empty to accept)", file=sys.stderr)
         return 2
     failing = {"HIGH", "MEDIUM"} | ({"REVIEW"} if a.strict else set())
     code = 1 if any(r["result"] in failing for r in rows) else 0

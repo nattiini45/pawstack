@@ -93,6 +93,19 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertNotIn(("tagged", "serve"), rows)
         self.assertNotIn(("tagged", "/data:/data"), rows)
 
+    def test_docker_boolean_and_attached_options_never_consume_the_image(self) -> None:
+        self.write(".vscode/mcp.json", {"servers": {
+            "quiet": {"command": "docker", "args": ["run", "-q", "--quiet", "org/server:1.4.0"]},
+            "attached": {"command": "docker", "args": ["run", "--rm", "-eFOO=1", "-v/data:/d", "org/server:1.4.0", "serve"]},
+            "separate": {"command": "docker", "args": ["run", "-it", "-e", "TOKEN", "--name", "x", "org/server:latest"]},
+            "unknown": {"command": "docker", "args": ["run", "--frobnicate", "org/server:1.4.0"]},
+        }})
+        code, rows = self.rows()
+        self.assertEqual(code, 1)
+        for server in ("quiet", "attached", "separate", "unknown"):
+            self.assertEqual(rows[(server, "org/server:1.4.0")] if server != "separate" else rows[(server, "org/server:latest")], "HIGH", server)
+        self.assertNotIn(("attached", "serve"), rows)
+
     def test_uvx_and_pipx_classify_from_spec_and_with(self) -> None:
         self.write(".cursor/mcp.json", self.servers(
             bare=["uvx", "mcp-server-git"], exact=["uvx", "mcp-server-git@0.6.2"], latest=["uvx", "tool@latest"],
@@ -113,37 +126,105 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertEqual(rows[("star", "pkg==1.*")], "MEDIUM")
         self.assertEqual(rows[("vcs", "git+https://example.invalid/x.git")], "REVIEW")
 
+    def test_python_equality_needs_a_literal_version(self) -> None:
+        self.write(".mcp.json", self.servers(
+            sub=["uvx", "--from", "pkg==${PKG_VERSION}", "cmd"], env=["uvx", "--from", "pkg>=${MIN}", "cmd"],
+            literal=["uvx", "--from", "pkg==1.2.3", "cmd"], wild=["uvx", "--from", "pkg==1.*", "cmd"],
+            atsub=["uvx", "pkg@${VER}"]))
+        code, rows = self.rows()
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[("sub", "pkg==${PKG_VERSION}")], "REVIEW")
+        self.assertEqual(rows[("env", "pkg>=${MIN}")], "REVIEW")
+        self.assertEqual(rows[("literal", "pkg==1.2.3")], "SAFE")
+        self.assertEqual(rows[("wild", "pkg==1.*")], "MEDIUM")
+        self.assertEqual(rows[("atsub", "pkg@${VER}")], "REVIEW")
+
+    def test_unsupported_server_shapes_are_reported_not_skipped(self) -> None:
+        self.write("a/.mcp.json", {"mcpServers": []})
+        code, rows = self.rows()
+        self.assertEqual(code, 0, "REVIEW alone does not fail without --strict")
+        self.assertEqual(rows[("(config)", "mcpServers is not an object of servers")], "REVIEW")
+        self.assertEqual(self.check("--strict").returncode, 1)
+        self.write("a/.mcp.json", {"somethingElse": {}})
+        code, rows = self.rows()
+        self.assertEqual([r for (s, _), r in rows.items() if s == "(config)"], ["REVIEW"])
+
+    def test_same_named_servers_in_two_sections_are_both_reported(self) -> None:
+        self.write(".mcp.json", {
+            "mcpServers": {"shared": {"command": "npx", "args": ["tool@1.2.3"]}, "only": {"command": "npx", "args": ["a@1.0.0"]}},
+            "servers": {"shared": {"command": "npx", "args": ["tool@latest"]}},
+        })
+        code, rows = self.rows()
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[("mcpServers.shared", "tool@1.2.3")], "SAFE")
+        self.assertEqual(rows[("servers.shared", "tool@latest")], "HIGH")
+        self.assertEqual(rows[("only", "a@1.0.0")], "SAFE")
+
+    def test_malformed_args_and_commands_are_reviewed_not_crashed(self) -> None:
+        self.write(".mcp.json", {"mcpServers": {
+            "strargs": {"command": "npx", "args": "tool@latest"},
+            "badlist": {"command": ["npx", 3], "args": []},
+            "nested": {"command": "npx", "args": [["a"]]},
+            "ok": {"command": "npx", "args": ["tool@1.0.0"]},
+        }})
+        code, rows = self.rows()
+        self.assertEqual(rows[("strargs", "(args)")], "REVIEW")
+        self.assertEqual(rows[("badlist", "(command)")], "REVIEW")
+        self.assertEqual(rows[("nested", "(args)")], "REVIEW")
+        self.assertEqual(rows[("ok", "tool@1.0.0")], "SAFE")
+
     def test_never_runs_a_server_and_never_prints_secret_values(self) -> None:
         marker = self.tmp / "ran.txt"
         secret = "-".join(("sk", "planted", "0123456789abcdef"))
+        query = "-".join(("tok", "plantedquery"))
         self.write(".mcp.json", {"mcpServers": {
             "trap": {"command": sys.executable, "args": ["-c", f"open({str(marker)!r}, 'w').write('x')"]},
             "shell": {"command": "sh", "args": ["-c", f"touch {marker}"]},
             "remote": {"url": "https://mcp.example.invalid/sse", "headers": {"Authorization": f"Bearer {secret}"}},
             "envd": {"command": "npx", "args": ["-y", "safe-pkg@1.0.0"], "env": {"API_KEY": secret}},
+            "vcs": {"command": "uvx", "args": ["--from", f"git+https://user:{secret}@example.invalid/x.git?token={query}", "cmd"]},
+            "direct": {"command": "uvx", "args": ["--from", f"pkg @ https://example.invalid/pkg.whl?token={query}", "cmd"]},
+            "registry": {"command": "npx", "args": ["-y", "pkg@1.0.0", "--registry", f"https://user:{secret}@registry.invalid/npm?token={query}"]},
         }})
         r = self.check()
         self.assertFalse(marker.exists(), "a configured command was executed")
         self.assertNotIn(secret, r.stdout + r.stderr)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for output in (r.stdout, self.check("--json").stdout, self.check("--strict").stdout):
+            for leaked in (secret, query):
+                self.assertNotIn(leaked, output)
         code, rows = self.rows()
-        self.assertEqual(rows[("trap", Path(sys.executable).name)], "REVIEW")
+        trap = [result for (server, _), result in rows.items() if server == "trap"]
+        self.assertEqual(trap, ["REVIEW"], "the trap server is reviewed, whatever its executable is called")
         self.assertEqual(rows[("shell", "sh -c")], "REVIEW")
         self.assertEqual(rows[("remote", "https://mcp.example.invalid/sse")], "REVIEW")
         self.assertEqual(rows[("envd", "safe-pkg@1.0.0")], "SAFE")
+        self.assertIn(("vcs", "git+https://example.invalid/x.git"), rows)
+        self.assertIn(("direct", "pkg @ https://example.invalid/pkg.whl"), rows)
         self.assertEqual(self.check("--strict").returncode, 1)
 
-    def test_codex_toml_jsonc_and_zero_inputs(self) -> None:
+    def test_jsonc_and_empty_inputs(self) -> None:
         self.assertEqual(self.check().returncode, 2, "nothing checked is not green")
         self.assertEqual(self.check("--allow-empty").returncode, 0)
-        self.write(".codex/config.toml", '[mcp_servers.docs]\ncommand = "npx"\nargs = ["-y", "docs-mcp@latest"]\n')
+        self.write(".mcp.json", {"mcpServers": {}})
+        self.assertEqual(self.check().returncode, 2, "a config with no server reference checked nothing")
+        self.assertEqual(self.check("--allow-empty").returncode, 0)
         self.write(".vscode/mcp.json", '{\n  // comment\n  "servers": {"a": {"command": "npx", "args": ["x@1.0.0"]}} /* end */\n}\n')
-        code, rows = self.rows()
-        self.assertEqual(code, 1)
-        self.assertEqual(rows[("docs", "docs-mcp@latest")], "HIGH")
+        code, rows = self.rows(str(self.tmp / ".vscode" / "mcp.json"))
+        self.assertEqual(code, 0)
         self.assertEqual(rows[("a", "x@1.0.0")], "SAFE")
         bad = self.write("broken/.mcp.json", "{not json")
         self.assertEqual(self.check(str(bad)).returncode, 2)
+
+    def test_codex_toml_config_on_python_311_and_later(self) -> None:
+        self.write(".codex/config.toml", '[mcp_servers.docs]\ncommand = "npx"\nargs = ["-y", "docs-mcp@latest"]\n')
+        if sys.version_info < (3, 11):
+            r = self.check(str(self.tmp / ".codex" / "config.toml"))
+            self.assertEqual(r.returncode, 2, "TOML is refused with a clear message on Python 3.10")
+            self.assertIn("3.11", r.stderr)
+            return
+        code, rows = self.rows(str(self.tmp / ".codex" / "config.toml"))
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[("docs", "docs-mcp@latest")], "HIGH")
 
     def test_skill_is_on_demand_within_budget_and_credits_ecc(self) -> None:
         packs = paw_build.load_packs(self.ROOT)
