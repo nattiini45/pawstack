@@ -20,10 +20,10 @@ Delete what earns no place, proving nothing a test or user sees changes. One mod
 
 **tests**: needs an owner go per run through {{TOOL:ask}} before any test is deleted, naming the suite and the expected cut.
 - Build a full kill matrix: every mutant against every test that reaches it, every killer recorded (PIT: `fullMutationMatrix`). No tool: plant faults by hand (flip conditions, drop calls, shift bounds, return early).
-- Build it twice and drop kills that differ (flaky tests). A kill is a failure the mutant causes: a failed assertion or a product exception or crash. A timeout counts only when the mutant causes it; runner or infrastructure errors never count.
+- Build it twice and drop kills that differ (flaky tests). A kill is a failure the mutant causes: a failed assertion or a product exception or crash. A timeout counts only when the mutant causes it; runner or infrastructure errors never count. Record the stable baseline killed mutant IDs.
 - Solve a set cover weighted by runtime to nominate candidates: keep each mutant's only killer (name it), cover the rest greedily or exactly when small, preferring the faster of two equal tests. Before deleting each candidate, identify retained tests covering its input cases and behavioural assertions; keep it when any coverage is unique or uncertain, and never rewrite candidates.
 - Tests of what the tool cannot mutate (config, SQL, templates, concurrency, performance, real services) are out of scope, not redundant.
-- Run the kept suite in random order and each test alone. Mutation score over the same mutants is equal or higher, or the cut is reverted. List surviving mutants as gaps (mark likely equivalents).
+- Run the kept suite in random order and each test alone. After each deletion group, rebuild the matrix twice over the same mutants under the same stability rules and revert if any baseline killed mutant ID is missing; keep the mutation score for reporting. List surviving mutants as gaps (mark likely equivalents).
 - Run `review`'s gate-integrity scan; a deleted test is reported, never hidden.
 
 **Reply:** mode, branch, commits, before/after table (plus mutation score for `tests`), what stays and why, gaps, the quoted owner go for `tests`.

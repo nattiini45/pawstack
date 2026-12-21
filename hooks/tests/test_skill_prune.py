@@ -73,6 +73,8 @@ class TestPruneSkill(unittest.TestCase):
         self.assertIn("runner or infrastructure errors never count", tests_mode)
         self.assertIn("identify retained tests covering its input cases and behavioural assertions", tests_mode)
         self.assertIn("keep it when any coverage is unique or uncertain", tests_mode)
+        self.assertIn("Record the stable baseline killed mutant IDs", tests_mode)
+        self.assertIn("revert if any baseline killed mutant ID is missing", tests_mode)
         self.assertIn("record intended size, runtime and count changes separately", body)
         self.assertIn("new branch", body)
         self.assertIn("before/after table", body)
