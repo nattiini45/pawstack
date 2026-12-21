@@ -45,9 +45,11 @@ class TestStoreConsoleReferences(unittest.TestCase):
         self.assertNotRegex(text, r"\+login\s+\S+\s+\S+\s+\+", "a password on the steamcmd command line leaks the login")
         self.assertNotRegex(text, r'"setlive"\s+"default"', "the default branch goes live by the owner's hand")
         login = next(l for l in text.splitlines() if "+login" in l)
-        self.assertIn('"${BUILDER_ACCOUNT:?}"', login, "a bare <placeholder> is shell redirection")
-        self.assertIn('"${APP_SCRIPT:?}"', login)
-        self.assertNotIn("<", login.split("`")[1])
+        span = next(s for s in login.split("`")[1::2] if "+login" in s)
+        self.assertIn('"${BUILDER_ACCOUNT:?}"', span, "a bare <placeholder> is shell redirection")
+        self.assertIn('"${APP_SCRIPT:?}"', span)
+        self.assertNotIn("<", span)
+        self.assertNotRegex(span, r"\+login\s+\S+\s+\S+\s+\+", "no password on the steamcmd command line")
 
     def test_beta_setlive_bullet_states_the_activation_rule(self) -> None:
         text = self.read("references/steam.md")
@@ -55,6 +57,15 @@ class TestStoreConsoleReferences(unittest.TestCase):
         for fact in ("at once", "without a Publish click", "limits its audience but stages nothing",
                      "go first", "build id back"):
             self.assertIn(fact, bullet, fact)
+
+    def test_publish_guarantee_is_limited_to_staged_changes(self) -> None:
+        text = self.read("references/steam.md")
+        bullet = next(l for l in text.splitlines() if l.startswith("- Confirming Set Live on the default branch"))
+        for fact in ("at once", "no separate Publish click", "by hand", "after their go"):
+            self.assertIn(fact, bullet, fact)
+        staged = next(l for l in text.splitlines() if l.startswith("- Only changes Steamworks marks pending publication"))
+        self.assertIn("wait for its Publish click", staged)
+        self.assertNotIn("Everything else waits", text)
 
     def test_ai_disclosure_draft_comes_from_asset_provenance_records(self) -> None:
         text = self.read("references/steam.md")
@@ -76,10 +87,12 @@ class TestStoreConsoleReferences(unittest.TestCase):
             self.assertTrue(c.startswith("ASC_TELEMETRY_DISABLED=1 asc "), c)
             self.assertNotIn("<", c, f"bare <placeholder> is shell redirection: {c}")
         self.assertIn('--app "${APP_ID:?', text)
-        blocks = [b.splitlines()[1:] for b in text.split("```")[1::2] if b.startswith("sh")]
+        blocks = [[l.strip() for l in b.splitlines()[1:] if l.strip()] for b in text.split("```")[1::2] if b.startswith("sh")]
         self.assertGreaterEqual(len(blocks), 2, "status and the first API call go in separate blocks")
-        self.assertIn("telemetry status", blocks[0][0], "the status check comes first")
-        self.assertTrue(all("builds list" not in line for line in blocks[0]), "no API call before the status is read")
+        self.assertEqual(blocks[0], ["ASC_TELEMETRY_DISABLED=1 asc telemetry status"],
+                         "the first block stands alone: no API call before the status is read")
+        self.assertTrue(any("asc builds list" in line for block in blocks[1:] for line in block),
+                        "the builds call comes in a later block")
         self.assertIn("reports telemetry off", text)
         for banned in ("curl ", "| bash", "@latest", "brew install"):
             self.assertNotIn(banned, text, banned)
