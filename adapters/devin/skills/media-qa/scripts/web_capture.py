@@ -55,7 +55,7 @@ CLOCK = r"""
     },
     apply() { return new RealDate(dateOffset + vt).toString(); },
   });
-  RealDate.now = () => Math.round(dateOffset + vt);
+  RealDate.now = () => Math.trunc(dateOffset + vt);
   window.Date = VDate;
   performance.now = () => vt;
 

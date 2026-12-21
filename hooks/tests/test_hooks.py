@@ -6614,6 +6614,9 @@ class TestMediaQaWebCapture(unittest.TestCase):
                       " Object.defineProperty(v, 'currentTime', { get: () => t, set: () => {}, configurable: true }); }")
         stalled = page.evaluate(self.STEP, [100])["stalls"]
         self.assertEqual([s["why"] for s in stalled], ["timeout"], stalled)
+        for _ in range(6):
+            page.evaluate(self.STEP, [1000 / 60])
+            self.assertEqual(page.evaluate("() => [(new Date()).getTime() - Date.now(), Date.now() - Math.trunc(Date.now())]"), [0, 0])
 
     def test_page_seeks_land_on_the_frame_that_made_them(self) -> None:
         wc, page = self.browser_page(
