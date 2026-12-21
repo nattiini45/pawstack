@@ -99,11 +99,15 @@ CLOCK = r"""
   }
   AP.updatePlaybackRate = function (r) { if (owned.has(this)) this.playbackRate = r; else nativeAnim.updatePlaybackRate.call(this, r); };
   for (const name of ['play', 'finish', 'reverse']) {
-    AP[name] = function () { release(this); return nativeAnim[name].call(this); };
+    AP[name] = function () {
+      if (name === 'play' && owned.has(this) && this.playState === 'running') return undefined;
+      release(this);
+      return nativeAnim[name].call(this);
+    };
   }
   const stepAnimations = () => {
     for (const a of document.getAnimations()) {
-      if (a.timeline !== document.timeline) { release(a); continue; }
+      if (!(a.timeline instanceof DocumentTimeline)) { release(a); continue; }
       if (!owned.has(a)) {
         if (a.playState === 'finished' || a.playState === 'idle') continue;
         a.__rate = animRate.get.call(a);
@@ -135,7 +139,9 @@ CLOCK = r"""
   let frameS = 1 / 60;
   const position = v => {
     const t = v.__pos0 + (vt - v.__anchorVt) / 1000 * v.__rate;
-    return v.loop && v.duration ? t % v.duration : Math.min(t, (v.duration || Infinity) - 0.001);
+    if (!v.loop || !v.duration) return Math.min(t, (v.duration || Infinity) - 0.001);
+    const r = t % v.duration;
+    return v.duration - r <= 1e-9 + Math.abs(t) * 1e-12 ? 0 : r;
   };
   const anchor = (v, pos) => { v.__anchorVt = vt; v.__pos0 = pos; v.__rate = rateProp.get.call(v); };
   Object.defineProperty(proto, 'currentTime', {

@@ -7044,6 +7044,38 @@ class TestMediaQaWebCapture(unittest.TestCase):
         page.evaluate(self.STEP, [100])
         self.assertEqual(page.evaluate("() => window.__anim.currentTime") - before, 100)
 
+    def test_a_redundant_play_keeps_virtual_time(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE)
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [100])
+        before = page.evaluate("() => window.__anim.currentTime")
+        page.evaluate("() => window.__anim.play()")
+        page.wait_for_timeout(300)
+        page.evaluate(self.STEP, [100])
+        self.assertEqual(page.evaluate("() => window.__anim.currentTime") - before, 100)
+
+    def test_an_animation_on_another_document_timeline_follows_virtual_time(self) -> None:
+        wc, page = self.browser_page(self.ANIM_PAGE + "<script>window.__own = document.getElementById('box').animate("
+                                     "[{ opacity: 1 }, { opacity: 0 }], { duration: 10000, timeline: new DocumentTimeline() });</script>")
+        page.evaluate("() => window.__arm()")
+        page.evaluate(self.STEP, [100])
+        before = page.evaluate("() => window.__own.currentTime")
+        page.wait_for_timeout(300)
+        page.evaluate(self.STEP, [100])
+        self.assertEqual(page.evaluate("() => window.__own.currentTime") - before, 100)
+
+    def test_a_looping_video_wraps_exactly_at_its_boundary(self) -> None:
+        wc, page = self.browser_page("<video id=v src='v.mp4' muted loop></video>", frames=12)
+        self.assertAlmostEqual(page.evaluate("document.getElementById('v').duration"), 0.4, delta=1e-6)
+        page.evaluate("() => document.getElementById('v').play()")
+        page.evaluate("() => window.__arm()")
+        seen = []
+        for n in range(13):
+            self.assertEqual(page.evaluate(self.STEP, [100])["stalls"], [])
+            seen.append(page.evaluate(self.NOW))
+        for n in (3, 7, 11):
+            self.assertLess(seen[n], 0.01, (n, seen))
+
     def test_pointer_moves_hit_the_panel_this_frame_scrolled_to(self) -> None:
         wc, page = self.browser_page("<style>body{margin:0}.p{height:100vh}</style><div class=p id=one></div><div class=p id=two></div>"
                                      "<div style='height:100vh'></div><video id=v src='v.mp4' muted></video><script>"
