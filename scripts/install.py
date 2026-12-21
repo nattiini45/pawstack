@@ -329,9 +329,15 @@ def _remove_empty_parents(path: Path, stop: Path) -> None:
         path = path.parent
 
 
-def _bundle_skills(files: dict[str, bytes]) -> set[str]:
-    """Skill names shipped by a bundle: the folder of each SKILL.md it installs."""
-    return {Path(rel).parent.name for rel in files if Path(rel).name == "SKILL.md"}
+def _bundle_skills(files: dict[str, bytes], skills_subdir: str) -> set[str]:
+    """Skill names shipped by a bundle: each direct `<skills_subdir>/<skill>/SKILL.md` entry point only."""
+    prefix = tuple(part for part in skills_subdir.strip("/").split("/") if part)
+    names = set()
+    for rel in files:
+        parts = Path(rel).parts
+        if len(parts) == len(prefix) + 2 and parts[:len(prefix)] == prefix and parts[-1] == "SKILL.md":
+            names.add(parts[-2])
+    return names
 
 
 def _pack_set(pack_arg: str) -> frozenset[str]:
@@ -380,11 +386,12 @@ def run_install(
     actions: list[str] = []
     prior_sources: dict[str, Any] = prior_ledger.get("sources") or {}
     new_sources: dict[str, Any] = json.loads(bundle["build-manifest.json"]).get("sources") or {}
-    new_skills = _bundle_skills(bundle)
+    skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
+    new_skills = _bundle_skills(bundle, skills_subdir)
     new_owners = _skill_owners(root, packs_data, host, pack_arg, new_skills, toolkits)
     prior_owners: dict[str, str] | None = prior_ledger.get("skill_owners")
     if (prior_ledger and not allow_removed_skills and _pack_set(str(prior_ledger.get("packs", ""))) == _pack_set(pack_arg)):
-        prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}))
+        prior_skills = set(prior_ledger.get("skills") or _bundle_skills({rel: b"" for rel in prior_files}, skills_subdir))
         if prior_owners is None and not prior_sources:
             prior_owners = {skill: "builtin" for skill in prior_skills}
         protected = []
@@ -394,7 +401,6 @@ def run_install(
                 protected.append(skill)
             elif owner.startswith("toolkit:") and prior_sources.get(owner.split(":", 1)[1]) == new_sources.get(owner.split(":", 1)[1]):
                 protected.append(skill)
-        skills_subdir = manifest["paths"]["skills_subdir"].strip("/")
         bundle_hashes = {rel: sha256_bytes(data) for rel, data in bundle.items()}
 
         def unchanged_toolkit(skill: str) -> bool:

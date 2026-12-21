@@ -253,7 +253,8 @@ def per_change_files(root: Path, rel: str) -> list[tuple[str, bytes]]:
     if d.exists() and not d.is_dir():
         raise ValueError(f"{rel}: is not a directory; add each entry as {rel}/<slug>.md")
     out = []
-    for p in sorted(d.iterdir()) if d.is_dir() else []:
+    entries = [p for p in sorted(d.iterdir()) if not (p.name in OS_METADATA_FILES and not p.is_symlink() and p.is_file())] if d.is_dir() else []
+    for p in entries:
         label = f"{rel}/{p.name}"
         if not p.name.endswith(".md") or not SLUG_RE.fullmatch(p.name[:-3]):
             raise ValueError(f"{label}: name it <slug>.md with lowercase letters, digits and hyphens")

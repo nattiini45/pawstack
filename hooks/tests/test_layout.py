@@ -424,8 +424,9 @@ class TestPacksFromFrontmatter(_TempRepo):
             with self.subTest(name):
                 shutil.rmtree(self.tmp / "repo", ignore_errors=True)
                 root = self.copy_repo()
+                expected = paw_build.load_packs(root)
                 _write(root / "skills" / name, "metadata\n")
-                self.assertEqual(len(paw_build.load_packs(root)["packs"]["core"]["skills"]), 12)
+                self.assertEqual(paw_build.load_packs(root), expected)
                 if os.name != "nt" and hasattr(os, "symlink"):
                     (root / "skills" / name).unlink()
                     _symlink(self, root / "packs.json", root / "skills" / name)
@@ -433,14 +434,54 @@ class TestPacksFromFrontmatter(_TempRepo):
                         paw_build.load_packs(root)
         shutil.rmtree(self.tmp / "repo", ignore_errors=True)
         root = self.copy_repo()
-        for child in list((root / "skills").iterdir()):
-            shutil.rmtree(child)
+        shutil.rmtree(root / "skills")
         _write(root / "skills" / ".DS_Store", "metadata\n")
         with self.assertRaisesRegex(ValueError, "no skill folders"):
             paw_build.load_packs(root)
         _write(root / "skills" / "stray.md", "# not a skill\n")
         with self.assertRaisesRegex(ValueError, "skills/stray.md: not a skill folder"):
             paw_build.load_packs(root)
+
+    def test_os_metadata_files_in_credit_and_rule_directories_are_ignored(self) -> None:
+        root = self.copy_repo()
+        for rel, call in (("third_party", lambda r: paw_build.build_host_bundle(r, "codex", "core")),
+                          ("core/rules.d", paw_build.render_rules_table)):
+            with self.subTest(rel):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                root = self.copy_repo()
+                before = call(root)
+                _write(root / rel / ".DS_Store", "metadata\n")
+                self.assertEqual(call(root), before)
+                (root / rel / ".DS_Store").unlink()
+                _write(root / rel / "notes.txt", "stray\n")
+                with self.assertRaisesRegex(ValueError, f"{re.escape(rel)}/notes.txt: name it <slug>.md"):
+                    call(root)
+                (root / rel / "notes.txt").unlink()
+                if os.name != "nt" and hasattr(os, "symlink"):
+                    _symlink(self, tmp_copy := self.tmp / "link-target.md", root / rel / ".DS_Store")
+                    _write(tmp_copy, "# x\n")
+                    with self.assertRaisesRegex(ValueError, f"{re.escape(rel)}/.DS_Store"):
+                        call(root)
+
+    def test_a_legacy_install_with_support_files_recovers_the_same_skills(self) -> None:
+        root = self.copy_repo()
+        # a built-in skill reference file whose name is "SKILL.md" lives one level deeper than a skill folder
+        _write(root / "skills" / "cleanup" / "references" / "SKILL.md", "# nested fixture\n")
+        target = self.tmp / "install"
+        cmd = ["--root", str(root), "--host", "codex", "--pack", "core", "--target-dir", str(target)]
+        first = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        ledger_path = target / ".pawstack-manifest.json"
+        legacy = json.loads(ledger_path.read_text(encoding="utf-8"))
+        legacy.pop("skills", None)
+        legacy.pop("skill_owners", None)
+        ledger_path.write_text(json.dumps(legacy, indent=2) + "\n", encoding="utf-8", newline="\n")
+        (root / "skills" / "cleanup" / "references" / "SKILL.md").unlink()
+        again = _run(root / "scripts" / "install.py", *cmd)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertNotIn("references", ledger["skills"])
+        self.assertIn("cleanup", ledger["skills"])
 
     def test_counts_follow_a_new_skill(self) -> None:
         root = self.copy_repo()
