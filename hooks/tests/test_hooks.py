@@ -3481,7 +3481,7 @@ class TestSessionStartLine(unittest.TestCase):
         "antigravity": "antigravity.py",
         "codex": "codex_session_start.py",
     }
-    RULES_HOSTS = ("capy", "devin", "hark", "qoder", "zcode")
+    RULES_HOSTS = ("capy", "devin", "hark", "qoder", "vibe-code", "zcode")
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -8702,7 +8702,7 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
     """Skill discovery review: packs reach the agent, cross-links land, explicit-only metadata matches each host."""
 
     ROOT = _HOOKS_ROOT.parent
-    NO_NATIVE_MANUAL_ONLY = ("capy", "antigravity", "hermes", "zcode", "mcode", "hark")
+    NO_NATIVE_MANUAL_ONLY = ("capy", "antigravity", "hermes", "zcode", "mcode", "hark", "vibe-code")
 
     @classmethod
     def build(cls):
