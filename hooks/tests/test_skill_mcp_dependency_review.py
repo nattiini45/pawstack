@@ -166,6 +166,48 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertEqual(rows[("withonly", "extra-dep@1.2.3")], "SAFE")
         self.assertEqual(self.check("--strict").returncode, 1)
 
+    def test_uvx_config_and_attached_short_options_keep_the_tool(self) -> None:
+        self.write(".mcp.json", self.servers(
+            cfg=["uvx", "--config-file", "conf.toml", "mcp-server-git"],
+            shorteq=["uvx", "-p=3.12", "mcp-server-git"],
+            cfeq=["uv", "tool", "run", "--config-file=conf.toml", "mcp-server-git"]))
+        code, rows = self.rows()
+        self.assertEqual(code, 1)
+        for server in ("cfg", "shorteq", "cfeq"):
+            self.assertEqual(rows[(server, "mcp-server-git")], "HIGH", server)
+            self.assertNotIn(("cfg", "conf.toml"), rows)
+            self.assertNotIn(("cfeq", "conf.toml"), rows)
+
+    def test_docker_attach_and_annotation_operands_keep_a_pinned_image(self) -> None:
+        digest = "c" * 64
+        self.write(".vscode/mcp.json", {"servers": {
+            "attach": {"command": "docker", "args": ["run", "-a", "stdin", "--attach", "stdout", "--annotation",
+                                                      "note=value", f"org/server:1.4.0@sha256:{digest}"]},
+        }})
+        code, rows = self.rows()
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[("attach", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
+        for operand in ("stdin", "stdout", "note=value"):
+            self.assertNotIn(("attach", operand), rows)
+
+    def test_npm_exec_reads_package_options_after_the_executable(self) -> None:
+        self.write(".mcp.json", self.servers(
+            exec=["npm", "exec", "exe", "--package", "pinned@1.0.0"],
+            x=["npm", "x", "exe", "-p", "pinned2@2.0.0"]))
+        code, rows = self.rows()
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[("exec", "pinned@1.0.0")], "SAFE")
+        self.assertEqual(rows[("x", "pinned2@2.0.0")], "SAFE")
+        self.assertNotIn(("exec", "exe"), rows)
+        self.assertNotIn(("x", "exe"), rows)
+
+    def test_jsonc_keeps_quoted_commas_and_strips_structural_trailing_commas(self) -> None:
+        self.write(".vscode/mcp.json",
+                   '{\n  // note\n  "servers": {\n    "odd,]name": {"command": "npx", "args": ["tool,}@1.0.0"]},\n  },\n}\n')
+        code, rows = self.rows(str(self.tmp / ".vscode" / "mcp.json"))
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[("odd,]name", "tool,}@1.0.0")], "SAFE")
+
     def test_python_equality_needs_a_literal_version(self) -> None:
         self.write(".mcp.json", self.servers(
             sub=["uvx", "--from", "pkg==${PKG_VERSION}", "cmd"], env=["uvx", "--from", "pkg>=${MIN}", "cmd"],

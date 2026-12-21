@@ -42,7 +42,7 @@ NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
                   "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file",
-                  "--upgrade-package", "-P"}
+                  "--upgrade-package", "-P", "--config-file"}
 UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
 SEMVER = re.compile(r"^[=v]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 PEP440 = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[0-9A-Za-z.]+)?$")
@@ -60,9 +60,9 @@ DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "-
                      "--shm-size", "--stop-signal", "--stop-timeout", "--tmpfs", "--volumes-from", "--link",
                      "--expose", "--health-cmd", "--runtime", "--security-opt", "--sysctl", "--memory-swap",
                      "--memory-reservation", "--cpu-shares", "--cpuset-cpus", "--blkio-weight", "--group-add",
-                     "--pull", "--user", "--log-opt", "--label-file", "--dns-search"}
+                     "--pull", "--user", "--log-opt", "--label-file", "--dns-search", "--attach", "--annotation"}
 DOCKER_BOOL_SHORT = set("itdPq")
-DOCKER_VALUE_SHORT = set("evpuhwlm")
+DOCKER_VALUE_SHORT = set("evpuhwlma")
 
 
 class UsageError(Exception):
@@ -133,7 +133,7 @@ def classify_image(image: str) -> dict:
     return finding("HIGH", image, "tag without digest: tags, 'latest' included, can move")
 
 
-def npm_like(args: list[str], label: str, exec_first: bool = False) -> list[dict]:
+def npm_like(args: list[str], label: str, exec_first: bool = False, scan_all: bool = False) -> list[dict]:
     packages, positional, i = [], [], 0
     while i < len(args):
         a = args[i]
@@ -153,7 +153,7 @@ def npm_like(args: list[str], label: str, exec_first: bool = False) -> list[dict
             i += 0 if "=" in a else 1
         elif not a.startswith("-"):
             positional.append(a)
-            if not packages or exec_first:
+            if exec_first or (not scan_all and not packages):
                 break
         i += 1
     if packages:
@@ -198,7 +198,7 @@ def uv_like(args: list[str], label: str) -> list[dict]:
     out, base, i = [], None, 0
     while i < len(args):
         a = args[i]
-        key, has_eq = a.split("=", 1)[0], "=" in a and a.startswith("--")
+        key, has_eq = a.split("=", 1)[0], a.startswith("-") and "=" in a
         value = a.split("=", 1)[1] if has_eq else (args[i + 1] if i + 1 < len(args) else "")
         if key == "--with":
             out.append(classify_python(value))
@@ -244,8 +244,9 @@ def classify_command(argv: list[str]) -> list[dict]:
         return [finding("REVIEW", f"{tool} {flag}".strip(), "shell wrapper: the started code cannot be isolated")]
     if tool == "npx" or tool == "bunx":
         return npm_like(args, tool, exec_first=True)
-    if (tool == "npm" and args[:1] in (["exec"], ["x"])) or (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) \
-            or (tool == "bun" and args[:1] == ["x"]):
+    if tool == "npm" and args[:1] in (["exec"], ["x"]):
+        return npm_like(args[1:], f"{tool} {args[0]}", scan_all=True)
+    if (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) or (tool == "bun" and args[:1] == ["x"]):
         return npm_like(args[1:], f"{tool} {args[0]}")
     if tool in ("docker", "podman", "nerdctl"):
         if args[:1] == ["run"]:
@@ -336,7 +337,31 @@ def strip_jsonc(text: str) -> str:
         else:
             out.append(c)
         i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    text, kept, in_str, i = "".join(out), [], False, 0
+    while i < len(text):
+        c = text[i]
+        if in_str:
+            kept.append(c)
+            if c == "\\" and i + 1 < len(text):
+                kept.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            kept.append(c)
+        elif c == ",":
+            j = i + 1
+            while j < len(text) and text[j] in " \t\r\n":
+                j += 1
+            if j < len(text) and text[j] in "}]":
+                i += 1
+                continue
+            kept.append(c)
+        else:
+            kept.append(c)
+        i += 1
+    return "".join(kept)
 
 
 def load(path: Path) -> dict:
