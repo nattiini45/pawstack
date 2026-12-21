@@ -17,8 +17,8 @@ import build as paw_build
 
 
 class TestTestValueSkill(unittest.TestCase):
-    PINS = {"github.com/tt-a1i/archify": "fdca69ddb12499a0f1c9264f1857a8410bf3df49",
-            "github.com/e2e-inc/e2e": "ef4aa3a254ea4db9373f9946fc4aa293722d3496"}
+    PINS = {"github.com/tt-a1i/archify": ("fdca69ddb12499a0f1c9264f1857a8410bf3df49", "archify-test-value.md"),
+            "github.com/e2e-inc/e2e": ("ef4aa3a254ea4db9373f9946fc4aa293722d3496", "e2e.md")}
 
     def body(self) -> str:
         return (SKILL / "SKILL.md").read_text(encoding="utf-8")
@@ -52,7 +52,9 @@ class TestTestValueSkill(unittest.TestCase):
             self.assertIn(cls, body)
         self.assertIn("20 times in a row", body)
         self.assertIn("never a fixed sleep", body)
-        self.assertIn("Zero tests selected is not green", body)
+        self.assertIn("Zero selected is not green", body)
+        self.assertIn("print only safe error fields", body)
+        self.assertIn("contractual rate under controlled load", body)
 
     def test_agrees_with_red_first_and_tdd(self) -> None:
         body = self.body()
@@ -71,11 +73,11 @@ class TestTestValueSkill(unittest.TestCase):
         self.assertIn(mit, notice)
         self.assertIn("Copyright 2026 TesterArmy, Inc.", notice)
         self.assertIn("Apache License, Version 2.0", notice)
-        archify, e2e = self.credit("archify-test-value.md"), self.credit("e2e.md")
-        for coord, rev in self.PINS.items():
+        for coord, (rev, name) in self.PINS.items():
             self.assertIn(f"{coord} at commit {rev}", notice)
-            self.assertTrue(rev in archify or rev in e2e, coord)
-        self.assertIn("Apache-2.0", e2e)
+            source = next(line for line in self.credit(name).splitlines() if line.startswith("Source:"))
+            self.assertIn(f"`{coord}` at `{rev}`", source, f"{name}: Source line must pair {coord} with {rev}")
+        self.assertIn("Apache-2.0", self.credit("e2e.md"))
         for f in SKILL.rglob("*.md"):
             if f.name != "NOTICE.md":
                 self.assertIn("NOTICE.md in this skill's folder", f.read_text(encoding="utf-8"), f)
@@ -93,11 +95,13 @@ class TestTestValueSkill(unittest.TestCase):
             manifest, _ = paw_build.load_adapter(ROOT, host)
             sub = manifest["paths"]["skills_subdir"].strip("/")
             bundle = paw_build.build_host_bundle(ROOT, host, "verify-and-qa")
+            notice = (SKILL / "NOTICE.md").read_text(encoding="utf-8")
             if "hark-skills.json" in bundle:
                 payload = json.loads(bundle["hark-skills.json"].decode("utf-8"))
-                content = next(s["content"] for s in payload["custom_skills"] if s["name"] == "test-value")
-                self.assertIn("Copyright (c) 2026 tt-a1i", content, host)
+                entry = next(s for s in payload["custom_skills"] if s["name"] == "test-value")
+                self.assertIn(notice, entry["content"], host)
+                self.assertIn("references/audit.md", entry["files"], host)
                 continue
             self.assertTrue(f"{sub}/test-value/SKILL.md" in bundle, host)
-            self.assertIn("Copyright (c) 2026 tt-a1i", bundle[f"{sub}/test-value/NOTICE.md"].decode("utf-8"), host)
+            self.assertEqual(bundle[f"{sub}/test-value/NOTICE.md"].decode("utf-8"), notice, host)
             self.assertTrue(f"{sub}/test-value/references/audit.md" in bundle, host)
