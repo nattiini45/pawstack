@@ -928,17 +928,18 @@ def publish(tmp: Path, out: Path, manifest: dict, passed: bool) -> Path:
             if target.exists():
                 backup = reserve(target.parent, target.name + ".prev-")
                 reserved.append(backup)
-                os.replace(target, backup)
                 kept.append((backup, target))
-        os.replace(tmp, final)
+                os.replace(target, backup)
         placed.append(final)
-        os.replace(staged, side)
+        os.replace(tmp, final)
         placed.append(side)
+        os.replace(staged, side)
     except BaseException:
         for target in placed:
             target.unlink(missing_ok=True)
         for backup, target in kept:
-            os.replace(backup, target)
+            if not target.exists():
+                os.replace(backup, target)
         for path in reserved:
             if path not in placed:
                 path.unlink(missing_ok=True)
