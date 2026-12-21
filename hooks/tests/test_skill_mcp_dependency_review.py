@@ -126,6 +126,46 @@ class TestMcpDependencyReviewSkill(unittest.TestCase):
         self.assertEqual(rows[("star", "pkg==1.*")], "MEDIUM")
         self.assertEqual(rows[("vcs", "git+https://example.invalid/x.git")], "REVIEW")
 
+    def test_launcher_executables_and_option_operands_do_not_hide_the_target(self) -> None:
+        digest = "b" * 64
+        query = "-".join(("tok", "plantedquery"))
+        self.write(".mcp.json", self.servers(
+            npxcase=["npx", "-p", "tool@latest", "server-exe", "-c", "unpinned thing"],
+            portcase=["npx", "-p", "pinned@1.0.0", "exe", "-p", "8080"],
+            upg=["uvx", "--upgrade-package", "extra", "mcp-server-git"],
+            upshort=["uv", "tool", "run", "-P", "extra", "mcp-server-git"],
+            dlog=["docker", "run", "--log-opt", "max-size=10m", "--label-file", "labels.txt",
+                  "--dns-search", "example.invalid", f"org/server:1.4.0@sha256:{digest}"],
+            dtag=["docker", "run", "--log-opt", "max-size=10m", "--label-file", "labels.txt",
+                  "--dns-search", "example.invalid", "org/server:1.4.0"],
+            urlcmd={"command": "https://user:secret@example.invalid?token=" + query, "args": []},
+            nopath={"command": f"https://example.invalid/tool?token={query}", "args": []},
+            withonly=["uvx", "--with", "extra-dep@1.2.3"]))
+        r = self.check()
+        for output in (r.stdout, self.check("--json").stdout):
+            for leaked in (query, "secret"):
+                self.assertNotIn(leaked, output)
+        code, rows = self.rows()
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[("npxcase", "tool@latest")], "HIGH")
+        self.assertNotIn(("npxcase", "npx -c"), rows)
+        self.assertEqual(rows[("portcase", "pinned@1.0.0")], "SAFE")
+        self.assertNotIn(("portcase", "8080"), rows)
+        self.assertEqual(rows[("upg", "mcp-server-git")], "HIGH")
+        self.assertNotIn(("upg", "extra"), rows)
+        self.assertEqual(rows[("upshort", "mcp-server-git")], "HIGH")
+        self.assertNotIn(("upshort", "extra"), rows)
+        self.assertEqual(rows[("dlog", f"org/server:1.4.0@sha256:{digest}")], "SAFE")
+        self.assertEqual(rows[("dtag", "org/server:1.4.0")], "HIGH")
+        for server in ("dlog", "dtag"):
+            for operand in ("max-size=10m", "labels.txt", "example.invalid"):
+                self.assertNotIn((server, operand), rows)
+        self.assertEqual(rows[("urlcmd", "https://example.invalid")], "REVIEW")
+        self.assertEqual(rows[("nopath", "https://example.invalid/tool")], "REVIEW")
+        self.assertEqual(rows[("withonly", "uvx")], "REVIEW")
+        self.assertEqual(rows[("withonly", "extra-dep@1.2.3")], "SAFE")
+        self.assertEqual(self.check("--strict").returncode, 1)
+
     def test_python_equality_needs_a_literal_version(self) -> None:
         self.write(".mcp.json", self.servers(
             sub=["uvx", "--from", "pkg==${PKG_VERSION}", "cmd"], env=["uvx", "--from", "pkg>=${MIN}", "cmd"],

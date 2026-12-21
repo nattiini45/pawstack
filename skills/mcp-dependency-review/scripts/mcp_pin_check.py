@@ -41,7 +41,8 @@ NPM_VALUE_FLAGS = {"--registry", "--cache", "--prefix", "--userconfig", "-w", "-
 NPM_PKG_FLAGS = {"-p", "--package"}
 NPM_CALL_FLAGS = {"-c", "--call", "--shell-mode"}
 UV_VALUE_FLAGS = {"-p", "--python", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links",
-                  "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file"}
+                  "-f", "--constraint", "-c", "--override", "--cache-dir", "--directory", "--project", "--env-file",
+                  "--upgrade-package", "-P"}
 UV_REVIEW_FLAGS = {"--with-editable", "--with-requirements", "--editable", "-e"}
 SEMVER = re.compile(r"^[=v]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 PEP440 = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[0-9A-Za-z.]+)?$")
@@ -59,7 +60,7 @@ DOCKER_VALUE_LONG = {"--env", "--volume", "--publish", "--name", "--network", "-
                      "--shm-size", "--stop-signal", "--stop-timeout", "--tmpfs", "--volumes-from", "--link",
                      "--expose", "--health-cmd", "--runtime", "--security-opt", "--sysctl", "--memory-swap",
                      "--memory-reservation", "--cpu-shares", "--cpuset-cpus", "--blkio-weight", "--group-add",
-                     "--pull", "--user"}
+                     "--pull", "--user", "--log-opt", "--label-file", "--dns-search"}
 DOCKER_BOOL_SHORT = set("itdPq")
 DOCKER_VALUE_SHORT = set("evpuhwlm")
 
@@ -132,7 +133,7 @@ def classify_image(image: str) -> dict:
     return finding("HIGH", image, "tag without digest: tags, 'latest' included, can move")
 
 
-def npm_like(args: list[str], label: str) -> list[dict]:
+def npm_like(args: list[str], label: str, exec_first: bool = False) -> list[dict]:
     packages, positional, i = [], [], 0
     while i < len(args):
         a = args[i]
@@ -152,7 +153,7 @@ def npm_like(args: list[str], label: str) -> list[dict]:
             i += 0 if "=" in a else 1
         elif not a.startswith("-"):
             positional.append(a)
-            if not packages:
+            if not packages or exec_first:
                 break
         i += 1
     if packages:
@@ -221,7 +222,7 @@ def uv_like(args: list[str], label: str) -> list[dict]:
             base = a
         break
     if base is None:
-        return out or [finding("REVIEW", label, "no package found in the arguments")]
+        return [finding("REVIEW", label, "no package found in the arguments"), *out]
     return [classify_python(base), *out]
 
 
@@ -233,6 +234,8 @@ def tool_name(command: str) -> str:
 def classify_command(argv: list[str]) -> list[dict]:
     if not argv or not isinstance(argv[0], str) or not argv[0].strip():
         return [finding("REVIEW", "(none)", "no command")]
+    if "://" in argv[0]:
+        return [finding("REVIEW", argv[0], "URL command: review the source and its integrity")]
     tool, args = tool_name(argv[0]), [str(a) for a in argv[1:]]
     if tool == "cmd" and args[:1] and args[0].lower() in ("/c", "/k") and len(args) > 1:
         return classify_command(args[1:])
@@ -240,7 +243,7 @@ def classify_command(argv: list[str]) -> list[dict]:
         flag = next((a for a in args if a.lower() in ("-c", "-command", "/c", "/k", "-lc")), "")
         return [finding("REVIEW", f"{tool} {flag}".strip(), "shell wrapper: the started code cannot be isolated")]
     if tool == "npx" or tool == "bunx":
-        return npm_like(args, tool)
+        return npm_like(args, tool, exec_first=True)
     if (tool == "npm" and args[:1] in (["exec"], ["x"])) or (tool in ("pnpm", "yarn") and args[:1] == ["dlx"]) \
             or (tool == "bun" and args[:1] == ["x"]):
         return npm_like(args[1:], f"{tool} {args[0]}")
