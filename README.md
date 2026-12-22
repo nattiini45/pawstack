@@ -4,7 +4,7 @@ Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
 
-Pawstack is heavily modeled after pstack by Lauren Tan (poteto), adapting and extending its engineering philosophy for multiple AI coding agents. It also incorporates ideas and workflows from gstack and z-stack. See [Third-party notices](THIRD_PARTY.md) for attribution and licenses.
+Pawstack is modeled after `pstack` by Lauren Tan (`poteto`) and `gstack` by Garry Tan, and builds on dozens of open-source workflows, references, helpers, and pinned upstream guides across general engineering, media, game/3D, pixel art, mobile, and audio. Every origin is listed in [Origins and attribution](#origins-and-attribution); verbatim licences for adapted material live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`, while bridged, referenced, and link-only projects keep their full licence texts upstream.
 
 ## Failure classes answered
 
@@ -206,6 +206,122 @@ Most shared files stay out of a change's diff, so parallel PRs rarely conflict:
 
 `python -B scripts/merge_sim.py` checks this: it adds a different skill on two branches from the same base, merges both and runs the gates on the result.
 
+## Origins and attribution
+
+Every upstream project whose workflows, code, helpers, ideas, facts, bridges, or pinned pointers appear in pawstack is listed below. Full commit pins and verbatim licences for adapted material live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`; bridged, referenced, and link-only projects keep their full licence texts in their own repositories.
+
+### Core foundations & architecture
+
+| Project | Source | Licence | What pawstack adapts | Notice |
+|---|---|---|---|---|
+| **pstack** (Lauren Tan / `poteto`) | https://github.com/cursor/plugins | MIT | Worker principles, enforcement ladder, rule-enforcer table, non-author verification, review/merge/ship/pickup/hand-off/unattended-run/cleanup/ops/architect/unslop/hillclimb/eval workflows | [THIRD_PARTY.md](THIRD_PARTY.md) (§1) |
+| **gstack** (Garry Tan) | https://github.com/garrytan/gstack | MIT | `/careful` & `/freeze` guards, gate-integrity diff checks, HEAD-bound receipts & CLI gate, declarative multi-host compiler, context-bill checks, ledger installer, Hermes plugin pattern | [THIRD_PARTY.md](THIRD_PARTY.md) (§2) |
+
+### Adapted playbooks, references & helpers
+
+| Project | Source | Licence | Where used in pawstack | Notice |
+|---|---|---|---|---|
+| **sorrycc/skills** | https://github.com/sorrycc/skills | MIT | `eval-blind`, `ui-gate` (with embedded Playwright gate), `first-principles`, `hillclimb` (`references/perf-targets.md`), `prune`, `review` (`references/finder-angles.md`, ideas) | [third_party/sorrycc-skills.md](third_party/sorrycc-skills.md) |
+| **archify / test-value** | https://github.com/tt-a1i/archify (`.agents/skills/test-value`, copy of https://github.com/tt-a1i/test-value) | MIT (skill); Apache-2.0 (archify repository) | `test-value` (three test questions, smallest-move rubric, protected classes, discriminate check, audit guide) | [third_party/archify-test-value.md](third_party/archify-test-value.md) |
+| **e2e** (`writing-tests` + pointer) | https://github.com/e2e-inc/e2e | Apache-2.0 | `test-value` (determinism gate for timing/flaky tests) and optional E2E pointer in `verify-app` | [third_party/e2e.md](third_party/e2e.md) |
+| **Cloudflare security-audit-skill** | https://github.com/cloudflare/security-audit-skill | MIT | `security-review` router & fallback diff-review contract (also pinned as a read-on-demand upstream bridge) | [third_party/cloudflare-security-audit.md](third_party/cloudflare-security-audit.md) |
+| **oh-my-hermes** | https://github.com/rlaope/oh-my-hermes | MIT | `incident-live` (declared severity, solo-operator timeline, `incident_log.py`) and `security-review/references/threat-model.md` | [third_party/oh-my-hermes-incident.md](third_party/oh-my-hermes-incident.md), [third_party/oh-my-hermes-threat-model.md](third_party/oh-my-hermes-threat-model.md) |
+| **ECC** (`mcp-dependency-review`) | https://github.com/affaan-m/ECC | MIT | `mcp-dependency-review` (`SKILL.md` and `scripts/mcp_pin_check.py` static classification rules) | [third_party/ecc-mcp-dependency-review.md](third_party/ecc-mcp-dependency-review.md) |
+| **mcode-stack** (`ronny`) | https://github.com/MiniMax-AI/mcode-stack | MIT | `harness-audit` (`SKILL.md` and `references/checklists.md` long-command, long-session, context-tax, and tool-budget audits) | [third_party/mcode-stack-ronny.md](third_party/mcode-stack-ronny.md) |
+| **open-3d-skills** (`frame-capture`) | https://github.com/Moh4696/open-3d-skills | MIT | `media-qa` (`scripts/web_capture.py` virtual-clock recorder and `references/virtual-clock-capture.md`) | [third_party/open-3d-skills.md](third_party/open-3d-skills.md) |
+| **HyperFrames** | https://github.com/heygen-com/hyperframes | Apache-2.0 | `media-qa/references/motion-film.md` (motion doctrine & visual QA guidance, rewritten) | [third_party/hyperframes-and-mengto-skills.md](third_party/hyperframes-and-mengto-skills.md) |
+| **MengTo/Skills** | https://github.com/MengTo/Skills | MIT | `media-qa/references/cut-review.md` and `templates/cut-review.md` (video cut review checklist, rewritten) | [third_party/hyperframes-and-mengto-skills.md](third_party/hyperframes-and-mengto-skills.md) |
+| **trailer-tripwire** | https://github.com/EthanY33/trailer-tripwire | MIT | `media-qa/scripts/trailer_tells.py` (ffmpeg checks for machine-made trailer tells and threshold bands) | [third_party/trailer-tripwire.md](third_party/trailer-tripwire.md) |
+| **App-Store-Connect-CLI** | https://github.com/rorkai/App-Store-Connect-CLI | MIT | `store-console-ops/references/app-store-connect.md` (App Store Connect CLI facts and method) | [third_party/app-store-connect-cli.md](third_party/app-store-connect-cli.md) |
+| **steamworks-mcp** | https://github.com/wazzapsenk/steamworks-mcp | MIT | `store-console-ops/references/steam.md` (Steamworks builder permissions, `steamcmd` dry runs, beta uploads, content survey facts) | [third_party/steamworks-mcp.md](third_party/steamworks-mcp.md) |
+| **godot-asset-ledger** | https://github.com/sik8h/godot-asset-ledger | MIT | `store-console-ops/references/steam.md` (AI-disclosure ledger method) | [third_party/godot-asset-ledger.md](third_party/godot-asset-ledger.md) |
+| **z-stack** | https://github.com/duolahypercho/z-stack | MIT | `game-terms`, `game-audit`, `game-lookdev`, `turnaround-sheets`, `bird-rig` (workflows, references, and stdlib check scripts) | [THIRD_PARTY.md](THIRD_PARTY.md) (§4) |
+| **Pixel Barista** (index + three repos) | https://github.com/cayden970207/pixel-barista, https://github.com/cayden970207/nb3-pixel-character-craft, https://github.com/cayden970207/nb3-pixel-scene-craft, https://github.com/cayden970207/pixel-water-and-25d-layers | MIT; CC0-1.0 art | `pixel-character-craft`, `pixel-scene-craft`, `pixel-water-and-25d-layers` (CC0 mannequins/starters, extraction/tile/water scripts, engine adapters) | [THIRD_PARTY.md](THIRD_PARTY.md) (§7) |
+| **threejs-game-skills** | https://github.com/majidmanzarpour/threejs-game-skills | MIT | `web3d-vfx` (`SKILL.md`, beat-timing & budget gates) and `game-lookdev/references/premium-and-target.md` scorecard | [third_party/threejs-game-skills-and-dream-loop.md](third_party/threejs-game-skills-and-dream-loop.md) |
+| **dream-loop** | https://github.com/achimala/dream-loop | MIT | `game-lookdev/references/premium-and-target.md` (target-image loop, fresh-context judge rubric, stall rules) | [third_party/threejs-game-skills-and-dream-loop.md](third_party/threejs-game-skills-and-dream-loop.md) |
+| **godogen** | https://github.com/htdt/godogen | MIT | `game-headless-qa/references/godot.md` (Godot build-gate order, `SCRIPT ERROR` with exit 0, `pack()` owner chain & save-time quirks) | [third_party/game-headless-qa-godot-sources.md](third_party/game-headless-qa-godot-sources.md) |
+| **gai** | https://github.com/godot-fun/gai | MIT | `game-headless-qa/references/godot.md` (per-scene leak hunt: ObjectDB/RID counts and orphan snapshots) | [third_party/game-headless-qa-godot-sources.md](third_party/game-headless-qa-godot-sources.md) |
+| **unreal-5.9-skill** | https://github.com/chongdashu/unreal-5.9-skill | MIT | `game-headless-qa/references/unreal.md` (editor-ownership boundaries, build lock, BuildCookRun & commandlet facts) | [third_party/unreal-5-9-skill.md](third_party/unreal-5-9-skill.md) |
+| **blender-skills** | https://github.com/EL4CTEO/blender-skills | MIT | `blender-baku` headless asset checks (`scripts/` and `references/asset-checks.md`) | [third_party/blender-asset-check-sources.md](third_party/blender-asset-check-sources.md) |
+| **blender-agent-studio** | https://github.com/ifBars/blender-agent-studio | MIT | `blender-baku` headless asset checks (`scripts/` and `references/asset-checks.md`) | [third_party/blender-asset-check-sources.md](third_party/blender-asset-check-sources.md) |
+| **sonic-skills** | https://github.com/kunitoki/sonic-skills | Unlicense | `audio-rt-safety`, `dsp-artifacts`, `webaudio-worklet-review`, `plugin-format-review` (VST3/CLAP/AU references) | [THIRD_PARTY.md](THIRD_PARTY.md) (§8) |
+| **audio-dsp-skills** | https://github.com/cwalo/audio-dsp-skills | MIT | `dsp-verify` (`SKILL.md`, `scripts/dsp_harness.py`, `references/verification.md`) | [THIRD_PARTY.md](THIRD_PARTY.md) (§8) |
+| **clap-ai-skills** | https://github.com/LX-Audiolabs/clap-ai-skills | MIT | `plugin-format-review/references/clap.md` (CLAP build-and-validate workflow) | [THIRD_PARTY.md](THIRD_PARTY.md) (§8) |
+| **audio-skills** | https://github.com/strangnet/audio-skills | MIT | `plugin-format-review/references/parameters-and-state.md` (stable parameter IDs and versioned state) | [THIRD_PARTY.md](THIRD_PARTY.md) (§8) |
+| **sonilo-skills** | https://github.com/sonilo-ai/skills | MIT | `game-sfx` (time-segmented SFX planning and `scripts/action_map.py` rules) | [third_party/sonilo-skills.md](third_party/sonilo-skills.md) |
+
+### Ideas, facts & methods credited (nothing copied)
+
+| Project | Source | Licence | Credited in pawstack | Notice |
+|---|---|---|---|---|
+| **The Game Dev Atlas** | https://gamedev-atlas.pages.dev | Linked only (no reuse licence) | Concept titles and URLs linked from `game-terms/references/glossary.md` | [THIRD_PARTY.md](THIRD_PARTY.md) (§5) |
+| **Threejs-Awesome-Graphics-Agent-Skills** | https://github.com/scottstts/Threejs-Awesome-Graphics-Agent-Skills | Mixed upstream; ideas only | Per-layer isolation, clay sign-off, flicker sweeps, camera suite, sun-to-shade ratio in `game-lookdev` | [THIRD_PARTY.md](THIRD_PARTY.md) (§9) |
+| **BrowserSkill** | https://github.com/Tencent/BrowserSkill | MIT | Browser login/handoff idea in `browser-handoff` | [third_party/browserskill.md](third_party/browserskill.md) |
+| **mex** | https://github.com/mex-memory/mex | MIT | Past PR review threads as a verified lesson source in `session-learn` | [third_party/mex.md](third_party/mex.md) |
+| **phone-harness** | https://github.com/phone-harness/phone-harness | MIT | State expected screen change before each mobile input in `device-pass` | [third_party/phone-harness.md](third_party/phone-harness.md) |
+| **generator-assets** | https://github.com/laurentvv/generator-assets | MIT | Mesh-prep idea in `bird-rig/references/pipeline.md` | [third_party/generator-assets.md](third_party/generator-assets.md) |
+| **dsh-blender-plugin** | https://github.com/sixtysevenlf/dsh-blender-plugin | BSD-3-Clause / GPL-3.0-or-later / MIT | Mesh-check idea in `blender-baku/references/asset-checks.md` | [third_party/dsh-blender-plugin.md](third_party/dsh-blender-plugin.md) |
+| **scenario-blender-plugin** | https://github.com/scenario-labs/blender-plugin | GPL-3.0-or-later (numbers/method only) | Bounds-fit replacement-mesh numbers and method in `blender-baku` | [third_party/scenario-blender-plugin.md](third_party/scenario-blender-plugin.md) |
+| **scenario-godot-plugin** | https://github.com/scenario-labs/godot-plugin | MIT | Per-asset generation provenance sidecar idea in `paid-spend` | [third_party/scenario-godot-plugin.md](third_party/scenario-godot-plugin.md) |
+| **gdUnit4** & **gdUnit4-action** | https://github.com/godot-gdunit-labs/gdUnit4, https://github.com/godot-gdunit-labs/gdUnit4-action | MIT | Exit 103 & unpinned-defaults facts in `game-headless-qa/references/godot.md` | [third_party/game-headless-qa-godot-sources.md](third_party/game-headless-qa-godot-sources.md) |
+| **godot_doctor**, **gdstyle**, **GDScript-formatter** | https://github.com/codevogel/godot_doctor, https://github.com/atelico/gdstyle, https://github.com/GDQuest/GDScript-formatter | MIT | `--quit-after` and GDScript lint/format facts in `game-headless-qa/references/godot.md` | [third_party/game-headless-qa-godot-sources.md](third_party/game-headless-qa-godot-sources.md) |
+
+### Pinned upstream guidance bridges (fetched on demand, never bundled)
+
+Routed via `scripts/upstream_refs.py` (`fetch all` / `path <family> <file>`):
+
+| Family | Source | Licence | Routed from | Notice |
+|---|---|---|---|---|
+| `engineering` | https://github.com/mattpocock/skills | MIT | `feature-flow` | [THIRD_PARTY.md](THIRD_PARTY.md) (§3) |
+| `modern-web-guidance` | https://github.com/GoogleChrome/modern-web-guidance | Apache-2.0 | `ui-route` | [THIRD_PARTY.md](THIRD_PARTY.md) (§3) |
+| `ui-sdk` | https://github.com/vercel-labs/ui | Apache-2.0 | `ui-route` | [THIRD_PARTY.md](THIRD_PARTY.md) (§3) |
+| `impeccable` | https://github.com/pbakaus/impeccable | Apache-2.0 | `ui-route` | [THIRD_PARTY.md](THIRD_PARTY.md) (§3) |
+| `security-audit` | https://github.com/cloudflare/security-audit-skill | MIT | `security-review` | [third_party/cloudflare-security-audit.md](third_party/cloudflare-security-audit.md) |
+
+### Optional external tools referenced (owner installs separately, never bundled)
+
+| Tool | Source | Licence | Referenced from | Notice |
+|---|---|---|---|---|
+| **Baku** (`ba` Blender CLI) | https://github.com/anomalyco/baku | GPL-3.0-or-later | `blender-baku` | [THIRD_PARTY.md](THIRD_PARTY.md) (§6) |
+| **Tear** (model-based testing) | https://github.com/anomalyco/tear | MIT | `tear-model-test` | [skills/tear-model-test/SKILL.md](skills/tear-model-test/SKILL.md) |
+| **Lumina SFX** | https://github.com/LuminaBench/lumina-sfx | MIT code; library terms | `game-sfx` | [third_party/sonilo-skills.md](third_party/sonilo-skills.md) |
+| **simplify-codebase** | https://github.com/tt-a1i/simplify-codebase | MIT | `architect` | [third_party/simplify-codebase.md](third_party/simplify-codebase.md) |
+| **trailer-kit** | https://github.com/IFAKA/trailer-kit | MIT | `content-cold-start` | [third_party/trailer-kit.md](third_party/trailer-kit.md) |
+| **Audio copyleft tools** (`JUCE`, `pedalboard`, `matchering`, `LMMS`, `pluginval`, `Ardour`) | https://github.com/juce-framework/JUCE, https://github.com/spotify/pedalboard, https://github.com/sergree/matchering, https://github.com/LMMS/lmms, https://github.com/Tracktion/pluginval, https://github.com/Ardour/ardour | AGPL-3.0 / GPL-2.0 / GPL-3.0 (separate programs only) | `audio-dev` (`audio-licence-guard`, `plugin-format-review`) | [THIRD_PARTY.md](THIRD_PARTY.md) (§8), [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
+| **Audio weak-copyleft tools** (`FluidSynth`, `libsndfile`, `FFmpeg`) | https://github.com/FluidSynth/fluidsynth, https://github.com/libsndfile/libsndfile, https://github.com/FFmpeg/FFmpeg | LGPL-2.1 / LGPL-2.1-or-later (or GPL build) | `audio-dev`, `media-qa` | [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
+| **Audio permissive tools & SDKs** (`CLAP`, `clap-validator`, `sfizz`, `nih-plug`, `DPF`, `iPlug2`, `mido`) | https://github.com/free-audio/clap, https://github.com/free-audio/clap-validator, https://github.com/sfztools/sfizz, https://github.com/robbert-vdh/nih-plug, https://github.com/DISTRHO/DPF, https://github.com/iPlug2/iPlug2, https://github.com/mido/mido | MIT / BSD-2-Clause / ISC / zlib-style | `audio-dev` (`plugin-format-review`, `sfz-instrument-build`) | [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
+| **Open-weight music models** (`ACE Music V1 Flash`, `ACE-Step 1.5`, `YuE2`) | https://github.com/ACE-Music/ACE-Music-V1-Flash, https://github.com/ACE-Music/ACE-Step-1.5, https://github.com/multimodal-art-projection/YuE | Apache-2.0 / MIT code (model weight licences vary) | `music-model-colab-run`, `audio-licence-guard` | [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
+
+### Pinned upstream link pointers (`third_party/upstream-links.md`, read on demand, never bundled)
+
+Registered as `"kind": "link"` families in `scripts/upstream_refs.py` (skipped by `fetch all`; fetched only on request via `fetch <family>`):
+
+| Family | Source | Licence | Topic |
+|---|---|---|---|
+| `godot-skill` | https://github.com/haxqer/godot-skill | MIT | Godot stdlib GDScript linter & API lookup |
+| `godot-agent-gda` | https://github.com/aigengame/godot-agent | MIT | Godot `gda` CLI for live in-game checks (no MCP) |
+| `gdharness` | https://github.com/Aureliolo/gdharness | MIT | Godot editor-attached debugger (pointer only) |
+| `godot-mcp-bridge` | https://github.com/TomasLucasUTN/godot-mcp-bridge | MIT | Godot live-editor bridge with breakpoints (pointer only) |
+| `godot-mcp-native-gdmcp` | https://github.com/yurineko73/Godot-MCP-Native | MIT | Godot `gdmcp` CLI to a live editor |
+| `rider-skills` | https://github.com/JetBrains/rider-skills | Apache-2.0 | JetBrains Rider & Unreal guidance |
+| `cinetic` | https://github.com/Leonxlnx/cinetic | MIT | Launch and explainer film direction |
+| `scenario-blender-expert` | https://github.com/scenario-labs/skills | MIT | Headless Blender `bx_audit` delivery gate |
+| `img2threejs` | https://github.com/img2threejs/img2threejs | Apache-2.0 | Image to three.js (one-off project install) |
+| `gltf-transform` | https://github.com/donmccurdy/glTF-Transform | MIT | glTF-Transform CLI docs (GLB inspect, compress, resize) |
+| `stylized-components` | https://github.com/cortiz2894/stylized-components | MIT | Stylized water, grass, and light lookdev reference |
+| `handcast-abilities` | https://github.com/achrefelouafi/HandCastAbilityThreeJS | MIT | Aimed-ability VFX reference in three.js |
+| `ashfox` | https://github.com/sigee-min/ashfox | MIT | Assets as code (voxel/low-poly props, sprites, SFX) |
+| `modly-cli` | https://github.com/lightningpixel/modly | MIT | Local image-to-3D CLI (EU weights caveat noted) |
+| `reference-asset-compiler` | https://github.com/raydeStar/reference-asset-compiler | MIT | Staged, hash-logged 3D generation |
+| `meshy-modeling-spec` | https://github.com/meshy-dev/meshy-dcc-core | MIT | Spec-first modeling with measured proportions |
+| `anydoc` | https://github.com/firecrawl/anydoc | MIT | Document-to-Markdown converter |
+| `botmaker` | https://github.com/techjanitor/botmaker | MIT | Hermes bot profile setup |
+| `unreal-engine-skills` | https://github.com/EpicGames/unreal-engine-skills-for-claude-code-plugin | MIT | Epic's Unreal editor toolset flow (pointer only; CLI/commandlets only in pawstack) |
+| `hermes-gameforge` | https://github.com/DECRUX9812/hermes-plugin-gameforge | MIT | Hermes game workflow plugin |
+| `notfair-plugin` | https://github.com/nowork-studio/notfair-plugin | MIT | SEO, GEO, analytics, and marketing guidance |
+
+Notice file: [third_party/upstream-links.md](third_party/upstream-links.md).
+
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Adapted `pstack` and `gstack` notices: [THIRD_PARTY.md](THIRD_PARTY.md).
+MIT, see [LICENSE](LICENSE). Verbatim licences for adapted material live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`; bridged, referenced, and link-only projects keep their full licence texts in their own repositories.
