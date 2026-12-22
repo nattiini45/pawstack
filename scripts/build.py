@@ -276,6 +276,8 @@ def load_packs(root: Path) -> dict[str, Any]:
     if not isinstance(profiles, dict):
         raise ValueError("packs.json: 'profiles' must be a JSON object")
     for pname, info in profiles.items():
+        if not pname or any(ch.isspace() for ch in pname) or "," in pname or ":" in pname:
+            raise ValueError(f"packs.json: invalid profile name {pname!r}")
         if pname == "all" or pname in packs_map:
             raise ValueError(f"packs.json: profile {pname!r} collides with a pack name")
         members = info.get("packs") if isinstance(info, dict) else None
@@ -756,6 +758,14 @@ SUPPORT_FILE_KINDS = {("references", ".md"), ("scripts", ".py"), ("templates", "
 SUPPORT_DIRS = ("references/", "scripts/", "templates/")
 
 
+def is_shipped_support_file(path: Path) -> bool:
+    """True for skill-relative paths that render_skill_support_files ships into bundles."""
+    if not path.parts or any(part.startswith(".") or part == "__pycache__" for part in path.parts):
+        return False
+    rel = path.as_posix()
+    return rel == "NOTICE.md" or (len(path.parts) >= 2 and (path.parts[0], path.suffix) in SUPPORT_FILE_KINDS)
+
+
 def render_skill_support_files(
     skill_dir: Path,
     dest_prefix: str,
@@ -781,9 +791,7 @@ def render_skill_support_files(
         rel = path.as_posix()
         if p.is_symlink():
             raise ValueError(f"{source_label}/{rel}: symlinks are not shipped")
-        if not p.is_file() or any(part.startswith(".") or part == "__pycache__" for part in path.parts):
-            continue
-        if rel != "NOTICE.md" and (path.parts[0], path.suffix) not in SUPPORT_FILE_KINDS:
+        if not p.is_file() or not is_shipped_support_file(path):
             continue
         if not p.resolve().is_relative_to(base):
             raise ValueError(f"{source_label}/{rel}: resolves outside the skill folder")

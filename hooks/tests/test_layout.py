@@ -110,20 +110,38 @@ class TestPackCountsAndListing(_TempRepo):
     def test_no_duplicate_helper_files_across_skills_and_shared_embedded_files_ships(self) -> None:
         import hashlib
 
+        def duplicate_shipped_support_files(skills_root: Path) -> list[tuple[str, str]]:
+            seen: dict[str, str] = {}
+            found: list[tuple[str, str]] = []
+            for skill_dir in sorted(p for p in skills_root.iterdir() if p.is_dir()):
+                for p in sorted(skill_dir.rglob("*")):
+                    if not p.is_file():
+                        continue
+                    skill_rel = p.relative_to(skill_dir)
+                    if not paw_build.is_shipped_support_file(skill_rel) or skill_rel.as_posix() == "NOTICE.md":
+                        continue
+                    rel = p.relative_to(skills_root).as_posix()
+                    digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                    if digest in seen:
+                        found.append((seen[digest], rel))
+                    else:
+                        seen[digest] = rel
+            return found
+
         canonical = ROOT / "scripts" / "embedded_files.py"
         self.assertTrue(canonical.is_file(), "canonical scripts/embedded_files.py must live at repo root")
-        seen: dict[str, str] = {}
-        dups: list[tuple[str, str]] = []
-        for p in sorted((ROOT / "skills").rglob("*")):
-            if not p.is_file() or p.name in ("SKILL.md", "NOTICE.md") or "__pycache__" in p.parts:
-                continue
-            rel = p.relative_to(ROOT / "skills").as_posix()
-            digest = hashlib.sha256(p.read_bytes()).hexdigest()
-            if digest in seen:
-                dups.append((seen[digest], rel))
-            else:
-                seen[digest] = rel
+        dups = duplicate_shipped_support_files(ROOT / "skills")
         self.assertEqual(dups, [], f"duplicate support files across skills: {dups}")
+
+        # Local hidden metadata (.DS_Store) and non-shipped files are ignored; duplicate shipped helpers are caught.
+        probe_skills = self.tmp / "probe_skills"
+        for name in ("skill-a", "skill-b"):
+            _write(probe_skills / name / ".DS_Store", "meta\n")
+            _write(probe_skills / name / "notes.txt", "scratch\n")
+        self.assertEqual(duplicate_shipped_support_files(probe_skills), [])
+        for name in ("skill-a", "skill-b"):
+            _write(probe_skills / name / "scripts" / "dup.py", "print(1)\n")
+        self.assertEqual(duplicate_shipped_support_files(probe_skills), [("skill-a/scripts/dup.py", "skill-b/scripts/dup.py")])
 
         bundle = paw_build.build_host_bundle(ROOT, "claude-code", "all")
         expected_bytes = canonical.read_bytes().replace(b"\r\n", b"\n")
@@ -236,6 +254,12 @@ class TestPackCountsAndListing(_TempRepo):
         self.assertIn("ERROR:", cli.stderr)
         self.assertIn("nested-prof", cli.stderr)
         self.assertNotIn("Traceback", cli.stderr)
+        for bad_name in ("", " dev", "dev ", "core,web-ui", "ext:pack"):
+            bad = json.loads(json.dumps(base_raw))
+            bad["profiles"][bad_name] = {"description": "bad name", "packs": ["core"]}
+            packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "invalid profile name"):
+                paw_build.load_packs(root)
         bad = json.loads(json.dumps(base_raw))
         bad["profiles"]["core"] = {"description": "collide", "packs": ["core"]}
         packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
