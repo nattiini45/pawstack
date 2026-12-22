@@ -148,7 +148,11 @@ class TestPackCountsAndListing(_TempRepo):
         embedded_skills = [
             d.name for d in sorted((ROOT / "skills").iterdir())
             if (d / "references").is_dir()
-            and any("<!-- embedded-file: " in md.read_text(encoding="utf-8") for md in (d / "references").glob("*.md"))
+            and any(
+                "<!-- embedded-file: " in md.read_text(encoding="utf-8")
+                for md in (d / "references").rglob("*.md")
+                if md.is_file() and paw_build.is_shipped_support_file(md.relative_to(d))
+            )
         ]
         self.assertGreaterEqual(len(embedded_skills), 4)
         for skill in embedded_skills:
