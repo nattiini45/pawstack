@@ -604,7 +604,7 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertIn("scripts/incident_log.py", body)
         self.assertIn("prepared", body)
         ops = (self.ROOT / "skills" / "ops-change" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertNotIn("incident-live", ops, "ops-change stays as it is")
+        self.assertIn("`incident-live` (ops-and-platform pack)", ops, "ops-change routes live outages to incident-live")
 
     def test_notice_credits_oh_my_hermes_and_ships_everywhere(self) -> None:
         text = (self.ROOT / "third_party" / "oh-my-hermes-incident.md").read_text(encoding="utf-8")

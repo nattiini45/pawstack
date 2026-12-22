@@ -426,7 +426,19 @@ def select_packs(packs_data: dict[str, Any], pack_arg: str, host: str | None = N
 def pack_recommend_warnings(packs_data: dict[str, Any], pack_arg: str, host: str | None = None) -> list[str]:
     """One line per selected pack whose `recommends` packs are not selected, naming the skills they would add."""
     packs_map = packs_data["packs"]
-    selected = select_packs(packs_data, pack_arg, host)
+    profiles = packs_data.get("profiles") or {}
+    if pack_arg == "all":
+        selected = [
+            name
+            for name, info in packs_map.items()
+            if host is None or info.get("hosts") is None or host in info["hosts"]
+        ]
+    else:
+        selected = []
+        for item in (p.strip() for p in pack_arg.split(",") if p.strip()):
+            for name in (profiles[item]["packs"] if item in profiles else [item]):
+                if name not in selected:
+                    selected.append(name)
     out: list[str] = []
     for name in selected:
         missing = [rec for rec in (packs_map.get(name) or {}).get("recommends", []) if rec not in selected]
