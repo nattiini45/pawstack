@@ -5,9 +5,9 @@ description: Load to measure a DSP change instead of asserting it. Aliasing, tra
 <!-- Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp (workflow and gates condensed; scripts/dsp_harness.py modified and references/verification.md adapted). Licence notice: NOTICE.md in this skill's folder. -->
 # DSP verify
 
-Agent-written DSP compiles and sounds fine on one loop, then aliases, clicks on automation or changes with the buffer size. Measure the output; comments are not evidence.
+DSP can compile and sound fine on one loop, then alias, click on automation or shift with buffer size. Measure output; comments are not evidence.
 
-Beside this file: `scripts/dsp_harness.py` (Python 3.9+ and NumPy; `--plot` also needs matplotlib) and `references/verification.md` (each check, the offline render, calibration, listening protocol). Run it from this skill's folder, absolute paths.
+Beside this file: `scripts/dsp_harness.py` (Python 3.9+, NumPy; `--plot` needs matplotlib) and `references/verification.md`. Run from this folder with absolute paths.
 
 ## Steps
 1. **Write the contract first**: inputs, outputs, channel layout, state, every sample-rate dependency, latency and whether it is reported, block order, dry/wet law, bypass, invariants (unity at neutral, deterministic). If the project has a DSP spec and the change contradicts it, stop and ask.
@@ -31,6 +31,6 @@ Block-size invariance and null at neutral or bypass ≤ -120 dBFS; single-tone a
 - Never weaken a threshold or swap an adversarial stimulus for an easy one; fix the math. A check you could not run is `SKIPPED (reason)`, never `PASS`.
 - Quality costs latency and CPU: default to the economical design and offer the expensive mode with its numbers.
 - Numbers verify the contract, not the sound: leave the listening verdict to the owner (`look-change`).
-- Keep the render program and gates in the repo; golden comparisons of whole renders go to `render-regression`.
+- Keep the render program and gates in the repo; symptom-led artifact hunts go to `dsp-artifacts`, golden whole-render checks to `render-regression`.
 
 **Reply:** one line per problem (symptom, cause, fix), a before/after table of the 3 to 6 numbers that matter, decisions the owner must make with their trade-offs, what was skipped and why.

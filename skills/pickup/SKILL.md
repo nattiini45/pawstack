@@ -12,4 +12,6 @@ description: Load to resume work after a pause or compaction. Rebuild state from
 6. Diff done against planned and name the resume point. Don't redo finished work. Supersede another agent's report with a note; never rewrite it.
 7. Route the rest to the matching skill.
 
+**Overlaps.** Stopping or passing work to another agent is `hand-off`; this skill resumes and re-verifies state.
+
 **Reply:** where it stopped, what you inherited, what is in flight, what you re-verified (claim → read → result), the resume point.

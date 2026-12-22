@@ -19,4 +19,6 @@ JavaScript allocation is not `malloc`, but garbage-collector work still lands on
 1. Render the processor in an `OfflineAudioContext` or a headless browser, export float WAV and run `dsp-verify` or `render-regression` on it.
 2. On the target device, record the performance panel while the UI is busy: no long tasks on the audio path, no dropouts.
 
+**Overlaps.** Native audio-thread code (C++/Rust callbacks) goes to `audio-rt-safety`; VST3/CLAP/AU host contracts go to `plugin-format-review`.
+
 **Reply:** verdict, findings with `file:line` and fix, offline render and device check results, browsers and devices tested, what was not tested.

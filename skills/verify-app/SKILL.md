@@ -13,4 +13,6 @@ description: Load to prove done on the real user path. Drive the shipped thing, 
 7. A thread that did not write the change runs the final check.
 8. Record the result in a run receipt (`templates/run-receipt.json`).
 
+**Overlaps.** Automated Playwright web UI checks before visual review are `ui-gate` (web-ui pack); owner visual/audio approval ratchets are `look-change`.
+
 **Reply:** path and artifact checked, stand-ins named, the planted failure and how it failed, evidence paths, the verifier and whether they authored the change.

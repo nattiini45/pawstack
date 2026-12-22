@@ -1,6 +1,6 @@
 ---
 name: ops-change
-description: Load before changing a service, server or config. Also user-level agent setup. Log, back up, prove the safety fact by run, read back.
+description: Load before changing a service, server or config. Also user-level agent setup. Log, back up, prove safety by run, read back. Not for live outages.
 ---
 <!-- AUTO-GENERATED from skills/ops-change/SKILL.md — do not edit directly -->
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
@@ -14,5 +14,7 @@ description: Load before changing a service, server or config. Also user-level a
 7. Never kill by raw PID or process tree. Identify command line, parent and hosted sessions; use the approved restart path; read health and the next real request back.
 8. User-level agent config goes through the host's settings tool or CLI; one out-of-workspace refusal means switch route, not retry. A broken hook or check: ask the owner to keep, fix or remove it; never invent a substitute ritual.
 9. Change, read the result back, log it with its rollback, then replay the incident or check that prompted it.
+
+**Overlaps.** Something down or broken right now goes to `incident-live` (ops-and-platform pack); this skill is for planned changes.
 
 **Reply:** what changed, the proof rung reached, the read-back, the rollback, the ops-log line, what is still open.

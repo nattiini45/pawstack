@@ -24,5 +24,6 @@ Delete what earns no place, proving nothing a test or user sees changes. One mod
 - Tests of what the tool cannot mutate (config, SQL, templates, concurrency, performance, real services) are out of scope, not redundant.
 - Run the kept suite in random order and each test alone. After each deletion group, rebuild the matrix twice over the same mutants under the same stability rules and revert if any baseline killed mutant ID is missing; keep the mutation score for reporting. List surviving mutants as gaps (mark likely equivalents).
 - Run `review`'s gate-integrity scan; a deleted test is reported, never hidden.
+- Judging new or edited tests in a change (or a read-only suite audit) is `test-value`; this skill deletes on a branch.
 
 **Reply:** mode, branch, commits, before/after table (plus mutation score for `tests`), what stays and why, gaps, the quoted owner go for `tests`.

@@ -8905,6 +8905,60 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
             if "chat" in tool:
                 self.assertIn("numbered question block", tool, f"{host}: '{tool}, never prose' contradicts itself")
 
+    def test_overlapping_skills_disambiguate_bidirectionally(self) -> None:
+        """Overlapping skill clusters cross-link bidirectionally (with pack tags across packs) and keep crisp leads."""
+        import re
+
+        paw_build = self.build()
+        packs_data = paw_build.load_packs(self.ROOT)
+        skill_to_pack = {s: p for p, info in packs_data["packs"].items() for s in info["skills"]}
+        manual = set(packs_data.get("manual_only", []))
+
+        for skill in sorted(skill_to_pack):
+            text = (self.ROOT / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+            desc = " ".join(str(self._fields(text)["description"]).split())
+            self.assertLessEqual(len(paw_build.description_lead(desc)), 57, f"{skill}: lead > 57 chars")
+            eff = f"Manual-only. {desc}" if skill in manual else desc
+            self.assertLessEqual(len(eff), 160, f"{skill}: effective description > 160 chars")
+
+        # Each cluster's pairs must point to each other so agents never confuse sibling skills.
+        pairs = [
+            ("prune", "test-value"),
+            ("security-review", "local-first-mobile-security"),
+            ("security-review", "secret-handling"),
+            ("local-first-mobile-security", "secret-handling"),
+            ("decision-lock", "first-principles"),
+            ("decision-lock", "architect"),
+            ("first-principles", "architect"),
+            ("hand-off", "pickup"),
+            ("ops-change", "incident-live"),
+            ("pixel-character-craft", "pixel-scene-craft"),
+            ("pixel-character-craft", "pixel-water-and-25d-layers"),
+            ("pixel-scene-craft", "pixel-water-and-25d-layers"),
+            ("ui-gate", "verify-app"),
+            ("ui-gate", "look-change"),
+            ("verify-app", "look-change"),
+            ("audio-rt-safety", "webaudio-worklet-review"),
+            ("audio-rt-safety", "plugin-format-review"),
+            ("dsp-artifacts", "dsp-verify"),
+            ("dsp-artifacts", "render-regression"),
+            ("dsp-verify", "render-regression"),
+        ]
+        missing: list[str] = []
+        for a, b in pairs:
+            for src, dst in ((a, b), (b, a)):
+                body = (self.ROOT / "skills" / src / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[2]
+                needle = f"`{dst}`"
+                if needle not in body:
+                    missing.append(f"{src} missing cross-link to {needle}")
+                    continue
+                src_pack, dst_pack = skill_to_pack[src], skill_to_pack[dst]
+                if dst_pack not in ("core", src_pack):
+                    m = re.search(re.escape(needle) + r"(?: \(|, )" + re.escape(dst_pack) + r" pack", body)
+                    if not m:
+                        missing.append(f"{src}: {needle} needs '({dst_pack} pack)'")
+        self.assertEqual(missing, [], "\n".join(missing))
+
 
 class TestUpstreamLinks(unittest.TestCase):
     """Starred-repo links: pinned pointers in upstream_refs PINS with no skill text, fetched only on request."""

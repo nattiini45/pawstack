@@ -15,4 +15,6 @@ description: Load when changing local-first mobile trust boundaries. Deep links,
 9. Re-open every high-severity finding in source before reporting it, keeping a claim → locator → evidence ledger. Verify fixes on a real device build (`device-pass`).
 10. Keep deterministic regressions in the product repo; never put project exploit details into shared pawstack text.
 
+**Overlaps.** General PR/service audits and threat models go to `security-review` (verify-and-qa pack); credential vaulting and rotation go to `secret-handling` (meta-and-specialized pack).
+
 **Reply:** boundaries tested, hostile fixtures, storage and permission read-back, source-reopened findings, regressions added, unverified paths.

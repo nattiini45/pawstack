@@ -12,4 +12,6 @@ description: Load before non-trivial code where the shape matters. Trace the sys
 6. Stay in the loop while implementation fills in. If workarounds repeat, redesign instead of patching.
 7. Shrinking existing code rather than designing new: simplify-codebase (github.com/tt-a1i/simplify-codebase@f8f7084801272f46e35531dcca29bff20f1935f6, MIT) maps contracts before evidence-backed deletion; installing it is the owner's call.
 
+**Overlaps.** Breaking a stuck or costly premise goes to `first-principles`; locking open owner calls goes to `decision-lock`; this skill compares module shapes and state ownership.
+
 **Reply:** systems traced, the two shapes, the pick and why, failure modes with their tests, open risks.

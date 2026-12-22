@@ -15,4 +15,6 @@ Explicit only. On "keep going" or "don't stop", do not hand off.
 7. Resume after a usage limit only through {{TOOL:schedule}} or a restart-surviving scheduler. It reads the handoff first, does nothing while a run is live, and deletes itself at the finish condition. List it back with its next fire time.
 8. Give the owner a paste-ready opener: "Read <handoff path> and verify it read-only before acting."
 
+**Overlaps.** Resuming after a pause or compaction is `pickup`; this skill pauses or hands work over.
+
 **Reply:** handoff path, what is still running, what is unpushed, the schedule read back, what the owner owes. This is a pause, not a final report.
