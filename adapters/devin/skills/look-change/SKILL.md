@@ -14,4 +14,6 @@ description: Load before changing anything the owner sees or hears. Mix/master i
 7. Metrics and judges rank; the owner picks. Verdicts and approval expire on any rebuild.
 8. Before and after from the real build on the device the owner uses; merge only after they have seen them. A host that cannot screenshot says so, runs structural checks, and hands the owner the build.
 
+**Overlaps.** Functional end-to-end user-path proof (any artifact class) is `verify-app` (verify-and-qa pack); automated pre-review web checks are `ui-gate` (web-ui pack).
+
 **Reply:** variants shown, the owner's pick (quoted), before/after files, rounds kept and reverted, merge state read back.

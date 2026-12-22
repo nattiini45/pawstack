@@ -128,7 +128,7 @@ class TestWeb3dVfx(unittest.TestCase):
         vfx = (self.SKILLS / "web3d-vfx" / "SKILL.md").read_text(encoding="utf-8")
         for needle in ("scripts/vfx_check.py", "`look-change`", "`media-qa`", "evaluate(t)", "dispose()"):
             self.assertIn(needle, vfx)
-        self.assertIn("web3d-vfx", _paw_build().load_packs(self.ROOT)["packs"]["game-and-media"]["skills"])
+        self.assertIn("web3d-vfx", _paw_build().load_packs(self.ROOT)["packs"]["game-3d"]["skills"])
         notice = (self.SKILLS / "web3d-vfx" / "NOTICE.md").read_text(encoding="utf-8")
         for needle in ("Copyright (c) 2026 Majid Manzarpour", "def2d5b2525bde4cfc1a4f4be33049f7a09c60c9"):
             self.assertIn(needle, notice)

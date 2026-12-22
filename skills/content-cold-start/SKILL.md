@@ -1,7 +1,6 @@
 ---
 name: content-cold-start
 description: Load before launch content for a zero-audience product. Product first, media first, approval bound to draft and slot, official adapter or manual post.
-pack: mobile-and-store
 ---
 # Content cold start
 1. Follow the ladder: product first, person second, process last. A zero-follower audience has no context for task trivia, internal fixes or orchestration stories.

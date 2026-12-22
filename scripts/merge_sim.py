@@ -29,7 +29,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HAS_DATA_FILTER = hasattr(tarfile, "data_filter")
-PACKS = ("game-and-media", "verify-and-qa")
+PACKS = ("game-3d", "verify-and-qa")
 SKILL_STEMS = ("sim-alpha-check", "sim-beta-check")
 SIM_ENV = {
     "GIT_AUTHOR_NAME": "merge-sim", "GIT_AUTHOR_EMAIL": "merge-sim@example.invalid",
@@ -159,7 +159,6 @@ def register_in_packs(repo: Path, name: str, pack: str, manual: bool) -> None:
 
 def skill_files(repo: Path, name: str, pack: str, manual: bool) -> None:
     head = [f"name: {name}", f"description: Load to check {name.split('-')[1]} assets. Simulated skill for the merge test, never shipped."]
-    head.append(f"pack: {pack}")
     if manual:
         head.append("manual_only: true")
     write(repo, f"skills/{name}/SKILL.md", "---\n" + "\n".join(head) + f"\n---\n# {name}\n\n1. Read the asset.\n2. Report what fails.\n")

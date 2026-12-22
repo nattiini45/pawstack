@@ -1,7 +1,6 @@
 ---
 name: dsp-artifacts
 description: Load when audio has clicks, NaN, DC or aliasing. Match the symptom to its cause, then check denormals, NaN/Inf, cancellation, overflow and precision.
-pack: audio-dev
 ---
 <!-- Adapted from sonic-skills (Unlicense, public domain), github.com/kunitoki/sonic-skills at 8b6dcfe, skills/audio-artifacts-debug and skills/audio-numerics-review. Credit: NOTICE.md in this skill's folder. -->
 # DSP artifacts and numerics

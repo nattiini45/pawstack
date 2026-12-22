@@ -1,7 +1,6 @@
 ---
 name: paid-spend
 description: Load before paid API calls or metered compute. Cap on file first, estimate, ask once with the numbers, pilot one, keep the ledger.
-pack: ops-and-platform
 ---
 # Paid spend
 1. Read the balance and the owner's cap for this project from `.pawstack/spend.json` (E17). No cap on file: ask for one before the first call.

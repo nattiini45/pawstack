@@ -1,7 +1,6 @@
 ---
 name: merge-train
 description: Load to land one or more PRs or consolidate branches. Order by conflicts, threads and CI, pin the verified head, read every merge back.
-pack: core
 manual_only: true
 ---
 <!-- Adapted in part from pstack (MIT) and gstack (MIT). Licence notices: THIRD_PARTY.md at the repo root. -->

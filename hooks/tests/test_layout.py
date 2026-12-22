@@ -87,7 +87,7 @@ class _TempRepo(unittest.TestCase):
 
     def add_skill(self, root: Path, name: str, pack: str, extra: str = "", manual: bool = False) -> None:
         _write(root / "skills" / name / "SKILL.md",
-               f"---\nname: {name}\ndescription: Load to check a fixture. Test skill only.\npack: {pack}\n{extra}---\n# {name}\n\n1. Check.\n")
+               f"---\nname: {name}\ndescription: Load to check a fixture. Test skill only.\n{extra}---\n# {name}\n\n1. Check.\n")
         packs_path = root / "packs.json"
         data = json.loads(packs_path.read_text(encoding="utf-8"))
         data["packs"][pack]["skills"].append(name)
@@ -106,6 +106,169 @@ class TestPackCountsAndListing(_TempRepo):
         self.assertTrue(set(data["manual_only"]) <= set(on_disk))
         self.assertIn("ship-deploy", data["manual_only"])
         self.assertNotIn("paid-spend", data["manual_only"])
+
+    def test_no_duplicate_helper_files_across_skills_and_shared_embedded_files_ships(self) -> None:
+        import hashlib
+
+        def duplicate_shipped_support_files(skills_root: Path) -> list[tuple[str, str]]:
+            seen: dict[str, str] = {}
+            found: list[tuple[str, str]] = []
+            for skill_dir in sorted(p for p in skills_root.iterdir() if p.is_dir()):
+                for p in sorted(skill_dir.rglob("*")):
+                    if not p.is_file():
+                        continue
+                    skill_rel = p.relative_to(skill_dir)
+                    if not paw_build.is_shipped_support_file(skill_rel) or skill_rel.as_posix() == "NOTICE.md":
+                        continue
+                    rel = p.relative_to(skills_root).as_posix()
+                    digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                    if digest in seen:
+                        found.append((seen[digest], rel))
+                    else:
+                        seen[digest] = rel
+            return found
+
+        canonical = ROOT / "scripts" / "embedded_files.py"
+        self.assertTrue(canonical.is_file(), "canonical scripts/embedded_files.py must live at repo root")
+        dups = duplicate_shipped_support_files(ROOT / "skills")
+        self.assertEqual(dups, [], f"duplicate support files across skills: {dups}")
+
+        # Local hidden metadata (.DS_Store) and non-shipped files are ignored; duplicate shipped helpers are caught.
+        probe_skills = self.tmp / "probe_skills"
+        for name in ("skill-a", "skill-b"):
+            _write(probe_skills / name / ".DS_Store", "meta\n")
+            _write(probe_skills / name / "notes.txt", "scratch\n")
+        self.assertEqual(duplicate_shipped_support_files(probe_skills), [])
+        for name in ("skill-a", "skill-b"):
+            _write(probe_skills / name / "scripts" / "dup.py", "print(1)\n")
+        self.assertEqual(duplicate_shipped_support_files(probe_skills), [("skill-a/scripts/dup.py", "skill-b/scripts/dup.py")])
+
+        bundle = paw_build.build_host_bundle(ROOT, "claude-code", "all")
+        expected_bytes = canonical.read_bytes().replace(b"\r\n", b"\n")
+        embedded_skills = [
+            d.name for d in sorted((ROOT / "skills").iterdir())
+            if (d / "references").is_dir()
+            and any(
+                "<!-- embedded-file: " in md.read_text(encoding="utf-8")
+                for md in (d / "references").rglob("*.md")
+                if md.is_file() and paw_build.is_shipped_support_file(md.relative_to(d))
+            )
+        ]
+        self.assertGreaterEqual(len(embedded_skills), 4)
+        for skill in embedded_skills:
+            self.assertFalse((ROOT / "skills" / skill / "scripts" / "embedded_files.py").exists(), skill)
+            self.assertEqual(bundle.get(f"skills/{skill}/scripts/embedded_files.py"), expected_bytes, skill)
+
+    def test_skills_have_no_stale_pack_frontmatter(self) -> None:
+        for sf in sorted((ROOT / "skills").glob("*/SKILL.md")):
+            fields, _, _ = paw_build.parse_frontmatter(sf.read_text(encoding="utf-8"), sf.parent.name)
+            self.assertNotIn("pack", fields, f"{sf.relative_to(ROOT)}: pack belongs in packs.json only")
+        root = self.copy_repo()
+        self.add_skill(root, "fixture-stale-pack", "core", extra="pack: core\n")
+        with self.assertRaisesRegex(ValueError, "pack.*packs\\.json"):
+            paw_build.build_host_bundle(root, "claude-code", "core")
+
+    def test_check_budgets_reports_codex_skill_listing_headroom(self) -> None:
+        r = _run(ROOT / "scripts" / "check_budgets.py", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertIn("codex_listing_tokens", report)
+        self.assertIn("codex_listing_budget", report)
+        self.assertIn("codex_listing_cap", report)
+        self.assertLessEqual(report["codex_listing_tokens"], report["codex_listing_cap"])
+
+    def test_profiles_expand_cleanly_and_keep_verticals_out_of_dev(self) -> None:
+        data = paw_build.load_packs(ROOT)
+        self.assertIn("profiles", data)
+        self.assertIn("media-qa", data["packs"]["verify-and-qa"]["skills"])
+        self.assertIn("bird-rig", data["packs"]["blender-rigs"]["skills"])
+        self.assertNotIn("bird-rig", data["packs"]["game-3d"]["skills"])
+        self.assertEqual(
+            sorted(data["packs"]["pixel-art"]["skills"]),
+            ["pixel-character-craft", "pixel-scene-craft", "pixel-water-and-25d-layers"],
+        )
+
+        dev_skills = set(paw_build.resolve_pack_skills(data, "dev", host="antigravity"))
+        self.assertIn("pickup", dev_skills)
+        self.assertIn("media-qa", dev_skills)
+        self.assertIn("ui-gate", dev_skills)
+        for excluded in ("bird-rig", "game-lookdev", "pixel-character-craft", "audio-rt-safety", "store-console-ops", "memory-migration"):
+            self.assertNotIn(excluded, dev_skills, f"{excluded} must stay out of dev profile")
+
+        audio_skills = set(paw_build.resolve_pack_skills(data, "audio", host="claude-code"))
+        self.assertIn("audio-rt-safety", audio_skills)
+        self.assertIn("media-qa", audio_skills)
+        self.assertIn("paid-spend", audio_skills)
+        self.assertIn("look-change", audio_skills)
+        for excluded in ("bird-rig", "game-lookdev", "pixel-character-craft"):
+            self.assertNotIn(excluded, audio_skills, f"{excluded} must not leak into audio profile")
+        self.assertEqual(paw_build.pack_recommend_warnings(data, "audio", host="claude-code"), [])
+
+        game_skills = set(paw_build.resolve_pack_skills(data, "game", host="claude-code"))
+        for expected in ("game-lookdev", "pixel-character-craft", "media-qa", "paid-spend", "heavy-run"):
+            self.assertIn(expected, game_skills, f"game profile must include {expected}")
+        for excluded in ("bird-rig", "audio-rt-safety", "store-console-ops"):
+            self.assertNotIn(excluded, game_skills, f"{excluded} must stay out of game profile")
+        self.assertEqual(paw_build.pack_recommend_warnings(data, "game", host="claude-code"), [])
+        for pack_name in ("pixel-art", "game-3d", "blender-rigs"):
+            self.assertIn("ops-and-platform", data["packs"][pack_name].get("recommends", []), pack_name)
+        pixel_warn = "\n".join(paw_build.pack_recommend_warnings(data, "pixel-art", host="claude-code"))
+        self.assertIn("paid-spend", pixel_warn)
+
+        compat_skills = set(paw_build.resolve_pack_skills(data, "game-and-media", host="claude-code"))
+        self.assertIn("game-terms", compat_skills)
+        self.assertIn("pixel-character-craft", compat_skills)
+        self.assertIn("media-qa", compat_skills)
+        self.assertNotIn("bird-rig", compat_skills)
+
+        listed = _run(ROOT / "scripts" / "build.py", "--list-packs")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("## Profiles", listed.stdout)
+        self.assertIn("| `dev` |", listed.stdout)
+
+        # Invalid profile referencing unknown pack, empty/null profiles container, or non-string member fails cleanly.
+        root = self.copy_repo()
+        packs_path = root / "packs.json"
+        base_raw = json.loads(packs_path.read_text(encoding="utf-8"))
+
+        bad = json.loads(json.dumps(base_raw))
+        bad["profiles"]["bad-prof"] = {"description": "bad", "packs": ["nonexistent"]}
+        packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "nonexistent"):
+            paw_build.load_packs(root)
+
+        for malformed_profiles in ([], None):
+            bad_container = json.loads(json.dumps(base_raw))
+            bad_container["profiles"] = malformed_profiles
+            packs_path.write_text(json.dumps(bad_container, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "profiles"):
+                paw_build.load_packs(root)
+            cli = _run(ROOT / "scripts" / "build.py", "--root", str(root), "--host", "codex", "--pack", "core", "--out", str(root / "dist"))
+            self.assertEqual(cli.returncode, 1)
+            self.assertIn("ERROR:", cli.stderr)
+            self.assertNotIn("Traceback", cli.stderr)
+
+        bad_member = json.loads(json.dumps(base_raw))
+        bad_member["profiles"]["nested-prof"] = {"description": "bad", "packs": [["core"]]}
+        packs_path.write_text(json.dumps(bad_member, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "nested-prof"):
+            paw_build.load_packs(root)
+        cli = _run(ROOT / "scripts" / "build.py", "--root", str(root), "--host", "codex", "--pack", "core", "--out", str(root / "dist"))
+        self.assertEqual(cli.returncode, 1)
+        self.assertIn("ERROR:", cli.stderr)
+        self.assertIn("nested-prof", cli.stderr)
+        self.assertNotIn("Traceback", cli.stderr)
+        for bad_name in ("", " dev", "dev ", "core,web-ui", "ext:pack"):
+            bad = json.loads(json.dumps(base_raw))
+            bad["profiles"][bad_name] = {"description": "bad name", "packs": ["core"]}
+            packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "invalid profile name"):
+                paw_build.load_packs(root)
+        bad = json.loads(json.dumps(base_raw))
+        bad["profiles"]["core"] = {"description": "collide", "packs": ["core"]}
+        packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "collides"):
+            paw_build.load_packs(root)
 
     def test_os_metadata_files_in_credit_and_rule_directories_are_ignored(self) -> None:
         for rel, call in (("third_party", lambda r: paw_build.build_host_bundle(r, "codex", "core")),

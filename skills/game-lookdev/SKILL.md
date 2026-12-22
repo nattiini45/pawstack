@@ -1,7 +1,6 @@
 ---
 name: game-lookdev
 description: Load before lighting, material or post work on a 3D scene. Pick only the tech the game needs, switch-gate it, three capture-and-critique rounds.
-pack: game-and-media
 ---
 <!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic. Licence notice: NOTICE.md in this skill's folder. -->
 # Game lookdev
@@ -22,7 +21,7 @@ python3 scripts/lookdev_check.py curve --toe-power 1.6 --contrast 1.35 --grey-di
 `compare` exits 1 on a no-op edit (`--strict`: warnings); `--expect-identical` proves a switch-off restores baseline; `curve` fails a broken tone curve. `attribute` ranks the layer at fault, `flicker` flags shimmer, `ref` reference gaps, `sunsky` sun/shade EV, `evidence` stub captures, `scorecard` a premium claim. Open every frame: numbers rank, never approve.
 
 ## Rules
-- 2D pixel-art scenes: `pixel-scene-craft`.
+- 2D pixel-art scenes: `pixel-scene-craft` (pixel-art pack).
 - Only tech the game needs and can afford; remove fake light before adding post.
 - Blender with `ba` (Baku): `blender-baku` for session, snapshots and contact sheet.
 - Every addition has a switch, a measured ms cost on the bench path and matched captures.

@@ -21,18 +21,20 @@ Pawstack is heavily modeled after pstack by Lauren Tan (poteto), adapting and ex
 ## Repository layout
 
 - `core/` — Always-on source: 6 contracts (`core/contracts/*.md`), 12-item `core/worker.md`, canonical rule registry (`core/rules-table.md` `E1`–`E30` + `D2`, plus one row per file in `core/rules.d/`), `core/session-start.md` (the session-start line), and `core/models.example.md`.
-- `packs.json` & `skills/<name>/SKILL.md` — on-demand playbooks in packs. `packs.json` defines each pack (description, default, hosts, `recommends`, `skills`) and `manual_only`. `python -B scripts/build.py --list-packs` prints every pack with its hosts and skill count, the `--pack all` total per host and each skill's description, generated from `packs.json` and each skill's `SKILL.md`; this README keeps no skill lists or counts.
+- `packs.json` & `skills/<name>/SKILL.md` — on-demand playbooks in packs and named profiles (`dev`, `game`, `audio`, plus compatibility alias `game-and-media`). `packs.json` is the single source of truth for pack membership (`description`, `default`, `hosts`, `recommends`, `skills`), `profiles`, and `manual_only`. `python -B scripts/build.py --list-packs` prints every profile, pack, host total, and skill description; this README keeps no skill lists or counts.
   - **Core Pack (`core`, default on every harness):** resume and hand off work, commit, review, merge, ship, look changes, unattended runs, swarms, ops changes, cleanup and safety.
-  - **General opt-in packs:** `design-and-plan`, `engineering-flow` and `web-ui` (both route to pinned upstream skills, see *Upstream guidance* below), `verify-and-qa`, `ops-and-platform`, `meta-and-specialized`.
+  - **General opt-in packs (included in `--pack dev`):** `design-and-plan`, `engineering-flow` and `web-ui` (both route to pinned upstream skills, see *Upstream guidance* below), `verify-and-qa` (includes `media-qa` for real-medium audio/video QA), `ops-and-platform`, `meta-and-specialized`.
   - **Domain & harness opt-in packs:**
-    - `game-and-media` (all compiled hosts): real-medium audio and video QA, headless engine checks, game and 3D workflows, rigs and pixel art. Bundles include Markdown references, Python helpers and the adapted skills' notices; a skill whose helpers need Blender, NumPy or an owner-installed tool says so. Hark exports list each helper file and name its installed folder; Devin's repository install carries every pack.
+    - `game-3d` (all compiled hosts): headless engine QA (Godot/Unreal), 3D/game glossary and audits, lookdev, turnaround sheets, Blender CLI workflows, and Web3D VFX. Bundles include Markdown references, Python helpers and the adapted skills' notices; a skill whose helpers need Blender, NumPy or an owner-installed tool says so. Hark exports list each helper file and name its installed folder; Devin's repository install carries every host-compatible pack.
+    - `pixel-art` (all compiled hosts): engine-neutral pixel-art character sprite sheets, 2:1 isometric scenes, and stepped pixel water with 2.5D depth layers.
+    - `blender-rigs` (all compiled hosts): specialized procedural Blender rigging pipelines (`bird-rig`), isolated so general game or audio installs never see it unless requested.
     - `mobile-and-store` (all hosts): store console work, local-first mobile security, cold-start content.
-    - `audio-dev` (all compiled hosts): audio plugin, DSP and music-model work, with licence notices in each skill folder; loudness checks stay in `media-qa`.
+    - `audio-dev` (all compiled hosts): audio plugin, DSP and music-model work, with licence notices in each skill folder; loudness checks stay in `media-qa` (`verify-and-qa`).
     - `hermes-ops` (`hermes` only): gateway lifecycle, provider failover, review automation, memory migration.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py`, `hermes_plugin/` and the opt-in `pawlearn.py` loop, see `hooks/LEARN.md`; its scratch cleanup is report-only and deletes nothing, deletion is deferred), and `hooks/tests/test_hooks.py`.
 - `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, `codex`, `devin`, and `vibe-code`.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
-- `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
+- `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), shared embedded-file verifier (`embedded_files.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
 - `dist/` — Gitignored compiled per-harness bundles.
 
 ## Quickstart (build, verify, install)
@@ -40,8 +42,9 @@ Pawstack is heavily modeled after pstack by Lauren Tan (poteto), adapting and ex
 Requires **Python 3.10+** (standard library only; no `npm`, `node`, or `bun` required).
 
 ```sh
-# 1. Compile Core or every host-compatible pack (`build.py --list-packs` prints the skill counts)
+# 1. Compile Core, general dev profile, or every host-compatible pack (`build.py --list-packs` prints counts)
 python -B scripts/build.py --host all --pack core
+python -B scripts/build.py --host all --pack dev
 python -B scripts/build.py --host all --pack all
 
 # 2. Verify determinism, token resolution, and context budgets across every harness
@@ -52,23 +55,23 @@ python -B scripts/check_budgets.py
 python -B -m unittest discover -s hooks/tests -v
 
 # 4. Install for a harness (add --dry-run to preview; omit --target-dir to use host default)
-python -B scripts/install.py --host antigravity --pack all                  # default: ~/.gemini/config/plugins/pawstack
+python -B scripts/install.py --host antigravity --pack dev                  # default: ~/.gemini/config/plugins/pawstack
 python -B scripts/install.py --host claude-code --pack core                 # default: ~/.claude
-python -B scripts/install.py --host hermes --pack all --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*)
+python -B scripts/install.py --host hermes --pack dev --all-profiles        # default: $HERMES_HOME / ~/.hermes (+ profiles/*)
 python -B scripts/install.py --host qoder --pack core                       # default: ~/.qoder
 python -B scripts/install.py --host zcode --pack core                       # default: ~/.zcode
 python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Capy.ai drive
-python -B scripts/install.py --host workbuddy --pack all                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai
-python -B scripts/install.py --host mcode --pack all                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
+python -B scripts/install.py --host workbuddy --pack dev                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai
+python -B scripts/install.py --host mcode --pack dev                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
 python3 -B scripts/install.py --host vibe-code --pack core                  # default: ~/.vibe/pawstack; per-repo: --target-dir <repo>
-python -B scripts/install.py --host claude-code --pack core,audio-dev,game-and-media,ops-and-platform  # audio work (any host)
+python -B scripts/install.py --host claude-code --pack audio                # audio work (core + audio-dev + verify-and-qa + ops-and-platform)
 # Devin installs from the repository itself (every host-compatible pack); see "Install in Devin" below
 ```
 
-`--pack` accepts `core`, `all` (automatically filters host-scoped packs so `hermes-ops` installs only on `hermes`), or a comma-separated list (e.g. `--pack core,verify-and-qa,game-and-media`). Requesting an incompatible host-scoped pack fails fast with a clear error. A pack may list `recommends` in `packs.json`; `build.py` and `install.py` print a `WARNING:` line on stderr naming each recommended pack you left out and the skills it would add. `--all-profiles` applies install, `--status`, and `--uninstall` to every profile of adapters that declare `install.profiles_subdir` (Hermes).
+`--pack` accepts `core`, a profile (`dev`, `game`, `audio`, `game-and-media`), `all` (automatically filters host-scoped packs so `hermes-ops` installs only on `hermes`), or a comma-separated list (e.g. `--pack dev,game-3d`). Requesting an incompatible host-scoped pack fails fast with a clear error. A pack may list `recommends` in `packs.json`; `build.py` and `install.py` print a `WARNING:` line on stderr naming each recommended pack you left out and the skills it would add. `--all-profiles` applies install, `--status`, and `--uninstall` to every profile of adapters that declare `install.profiles_subdir` (Hermes).
 
-For a game project use `--pack core,game-and-media` or `all`; for plugin, DSP, mixing or music-model work use `--pack core,audio-dev,game-and-media,ops-and-platform`: Core brings `look-change` (mix and master before/after), `game-and-media` brings `media-qa` (lossless loudness checks) and `ops-and-platform` brings `paid-spend` (before paid GPU or model calls). Installing `audio-dev` alone prints a warning naming what is missing. The game pack alone omits Core's `look-change` and `fanout-and-swarm`. From the installed `game-terms` folder, run `python3 scripts/game_terms.py --symptom "wet doorways glow with sky reflection"`, then `python3 scripts/game_terms.py "specular occlusion"`. The result gives a check, an optional online demo and the next workflow: `game-lookdev` for a lighting change, or `game-audit` for a read-only diagnosis. Run helpers from their skill folders with absolute paths to project inputs and outputs.
+For everyday coding use `--pack core` or `--pack dev` (omits game, pixel-art, audio, mobile, and Blender rig verticals). For a game project use `--pack game` (or `--pack dev,game-3d` / `--pack dev,pixel-art`); opt into `--pack blender-rigs` only for procedural Blender bird rigging. For plugin, DSP, mixing or music-model work use `--pack audio` (`core,audio-dev,verify-and-qa,ops-and-platform`): Core brings `look-change` (mix and master before/after), `verify-and-qa` brings `media-qa` (lossless loudness checks), and `ops-and-platform` brings `paid-spend` (before paid GPU or model calls), without pulling in game or pixel-art packs. Installing `audio-dev` alone prints a warning naming what is missing. From the installed `game-terms` folder, run `python3 scripts/game_terms.py --symptom "wet doorways glow with sky reflection"`, then `python3 scripts/game_terms.py "specular occlusion"`. The result gives a check, an optional online demo and the next workflow: `game-lookdev` for a lighting change, or `game-audit` for a read-only diagnosis. Run helpers from their skill folders with absolute paths to project inputs and outputs.
 
 Harness notes:
 
@@ -147,14 +150,17 @@ Because Devin reads the repository, the plugin files are committed: `.devin-plug
 
 ### Install in Antigravity
 
-Pawstack ships a self-contained native Antigravity plugin at `plugins/pawstack/` (`plugin.json`, root `hooks.json`, `rules/AGENTS.md`, every host-compatible skill pack, `hooks/`, `scripts/`, `templates/`, `LICENSE`, `THIRD_PARTY.md`, and `third_party/`).
+Pawstack ships modular native Antigravity plugins under `plugins/` so everyday sessions stay lean instead of loading every domain vertical at once:
 
-- **From this checkout (via `plugins.json`):** add `{"entries": [{"path": "<path-to-pawstack>/plugins"}]}` to `~/.gemini/config/plugins.json` (global) or `.agents/plugins.json` (workspace). Point `path` at the parent `plugins/` directory, since Antigravity scans each entry one level deep. The `SessionStart` hook injects the loaded `PAWSTACK_PLUGIN_ROOT` so `<PAWSTACK_PLUGIN_ROOT>` references in rules, worker briefs, and helper commands resolve directly inside this checkout with no separate global install.
-- **Copy into the global plugin folder (any pack selection):** run `python -B scripts/install.py --host antigravity --pack all` (default: `~/.gemini/config/plugins/pawstack`). For existing flat installs under `~/.gemini/config`, run `python -B scripts/install.py --host antigravity --uninstall --target-dir ~/.gemini/config` first so rules, skills, and hooks are not loaded twice.
+- **`plugins/pawstack/` (enabled by default):** always-on `rules/AGENTS.md`, root `hooks.json`, general engineering playbooks (`dev` profile: `core` + `design-and-plan`, `engineering-flow`, `web-ui`, `verify-and-qa` incl. `media-qa`, `ops-and-platform`, `meta-and-specialized`), `hooks/`, `scripts/`, `templates/`, and notices.
+- **Opt-in domain add-ons (`"disabled": true` in `plugin.json`, skills + notices only — no duplicate rules or hooks):** `plugins/pawstack-game/` (`game-3d`), `plugins/pawstack-pixel-art/` (`pixel-art`), `plugins/pawstack-audio/` (`audio-dev`), `plugins/pawstack-mobile/` (`mobile-and-store`), and `plugins/pawstack-rigs/` (`blender-rigs`).
+
+- **From this checkout (via `plugins.json`):** add `{"entries": [{"path": "<path-to-pawstack>/plugins"}]}` to `~/.gemini/config/plugins.json` (global) or `.agents/plugins.json` (workspace). Point `path` at the parent `plugins/` directory, since Antigravity scans each entry one level deep. Only `pawstack` loads automatically; the five domain add-ons appear in Antigravity's plugin list switched off until you toggle them on in Settings or via `agy plugin enable pawstack-audio` (or filter per workspace with `include_only`). The `SessionStart` hook injects the loaded `PAWSTACK_PLUGIN_ROOT` so `<PAWSTACK_PLUGIN_ROOT>` references in rules, worker briefs, and helper commands resolve directly inside this checkout with no separate global install.
+- **Copy into the global plugin folder (any pack or profile):** run `python -B scripts/install.py --host antigravity --pack dev` (default: `~/.gemini/config/plugins/pawstack`; pass `--pack core`, `--pack audio`, `--pack game`, or `--pack all` as needed). For existing flat installs under `~/.gemini/config`, run `python -B scripts/install.py --host antigravity --uninstall --target-dir ~/.gemini/config` first so rules, skills, and hooks are not loaded twice.
 
 `plugins/pawstack/hooks.json` uses relative `./hooks/shims/antigravity.py` paths (Antigravity runs plugin hooks with the plugin directory as cwd). Note that `python` must be on `PATH` when using the committed plugin directly; `hooks.json` covers `SessionStart`, `PreToolUse` (`run_command`, `write_file`/`edit_file`/`read_file`, `write_to_file`/`replace_file_content`/`view_file`, `swarm`, `invoke_subagent`, `run_workflow`), and `Stop`.
 
-Because `plugins/pawstack/` is committed, rebuild it after changing shared rules, skills, hooks, or `adapters/antigravity/`: run `python -B scripts/build.py --host all --pack all --write-repo-files` and commit the result; `build.py --host all --pack all --check` catches drift.
+Because `plugins/` is committed, rebuild it after changing shared rules, skills, hooks, or `adapters/antigravity/`: run `python -B scripts/build.py --host all --pack all --write-repo-files` and commit the result; `build.py --host all --pack all --check` catches drift.
 
 ### External pack sources
 

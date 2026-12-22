@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 from pathlib import Path
 
@@ -21,6 +23,10 @@ DESC_MAX_CHARS = 160
 HERMES_LEAD_MAX_CHARS = 57
 SKILL_BODY_TARGET_B = 3_072
 SKILL_BODY_HARD_B = 8_192
+CODEX_LISTING_BUDGET_DEFAULT = 5_000
+CODEX_LISTING_HARD_MAX = 10_000
+CODEX_LISTING_HEADROOM = 1_000
+CODEX_LISTING_WARN_MARGIN = 500
 
 
 def approx_tokens(num_bytes: int) -> int:
@@ -102,6 +108,15 @@ def _run(argv: list[str] | None) -> int:
                 f"skills/{skill}/SKILL.md: description lead {lead!r} is {len(lead)} chars > {HERMES_LEAD_MAX_CHARS} (Hermes cap)"
             )
 
+    codex_listing_budget = CODEX_LISTING_BUDGET_DEFAULT
+    readme_path = root / "README.md"
+    if readme_path.is_file():
+        m = re.search(r"^max_context_tokens = (\d+)$", paw_build.read_utf8(readme_path), re.M)
+        if m:
+            codex_listing_budget = int(m.group(1))
+    codex_listing_cap = min(codex_listing_budget - CODEX_LISTING_HEADROOM, CODEX_LISTING_HARD_MAX)
+    codex_listing_tokens: int | None = None
+
     host_rows: list[dict] = []
     for host in harness_ids:
         manifest, _ = paw_build.load_adapter(root, host)
@@ -144,6 +159,29 @@ def _run(argv: list[str] | None) -> int:
                 if len(lead) > int(lead_limit):
                     errors.append(f"[{host}] {rel} lead = {len(lead)} chars > {int(lead_limit)}")
 
+        if host == "codex":
+            fake_root = "/" + "r" * 64
+            toks = 0
+            for skill in host_skills:
+                if f"{skills_subdir}/{skill}/agents/openai.yaml" in bundle:
+                    continue
+                _, _, cfields = extract_frontmatter_and_body(bundle[f"{skills_subdir}/{skill}/SKILL.md"])
+                line = f"- pawstack:{skill}: {cfields['description']} (file: {fake_root}/{skills_subdir}/{skill}/SKILL.md)\n"
+                toks += math.ceil(len(line.encode("utf-8")) / 4)
+            codex_listing_tokens = toks
+            if codex_listing_budget > CODEX_LISTING_HARD_MAX:
+                errors.append(f"[codex] documented max_context_tokens = {codex_listing_budget} > {CODEX_LISTING_HARD_MAX} hard cap")
+            if toks > codex_listing_cap:
+                errors.append(
+                    f"[codex] all-pack skill listing = {toks:,} tok > {codex_listing_cap:,} tok cap "
+                    f"(max_context_tokens={codex_listing_budget:,} minus {CODEX_LISTING_HEADROOM:,} headroom)"
+                )
+            elif toks > codex_listing_cap - CODEX_LISTING_WARN_MARGIN:
+                warnings.append(
+                    f"[codex] all-pack skill listing = {toks:,} tok is within {codex_listing_cap - toks} tok of "
+                    f"{codex_listing_cap:,} tok cap (prefer modular packs/profiles over growing --pack all)"
+                )
+
         if core_fm_b > CORE_FM_HARD_B:
             errors.append(f"[{host}] Core Pack passive frontmatter = {core_fm_b} B > {CORE_FM_HARD_B} B hard cap")
         elif core_fm_b > CORE_FM_TARGET_B:
@@ -165,6 +203,9 @@ def _run(argv: list[str] | None) -> int:
         print(json.dumps({
             "raw_core_bytes": raw_core_b,
             "total_canonical_skills": len(all_skills),
+            "codex_listing_tokens": codex_listing_tokens,
+            "codex_listing_budget": codex_listing_budget,
+            "codex_listing_cap": codex_listing_cap,
             "hosts": host_rows,
             "warnings": warnings,
             "errors": errors,
@@ -173,7 +214,11 @@ def _run(argv: list[str] | None) -> int:
     else:
         print("# pawstack Context Bill\n")
         print(f"- **Raw canonical core (`core/contracts/*` + `core/worker.md`):** {raw_core_b:,} B (~{approx_tokens(raw_core_b):,} tok) — target <= {RAW_CORE_TARGET_B:,} B")
-        print(f"- **Skills checked:** {len(all_skills)} total ({len(core_skills)} Core Pack, {len(packs_data['packs'])} packs)\n")
+        print(f"- **Skills checked:** {len(all_skills)} total ({len(core_skills)} Core Pack, {len(packs_data['packs'])} packs)")
+        if codex_listing_tokens is not None:
+            print(f"- **Codex all-pack visible skill listing:** {codex_listing_tokens:,} / {codex_listing_cap:,} tok cap (documented `max_context_tokens = {codex_listing_budget:,}`)\n")
+        else:
+            print()
         print(f"| Harness | Always-On (cap 10 KB) | Core ({len(core_skills)}) Passive FM (cap 4 KB) | Host-All Passive FM | Heaviest Skill Body (cap 8 KB) | Status |")
         print("|---|---:|---:|---:|---:|---|")
         for r in host_rows:

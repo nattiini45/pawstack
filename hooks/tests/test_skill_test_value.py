@@ -37,7 +37,7 @@ class TestTestValueSkill(unittest.TestCase):
         self.assertNotIn("test-value", data["packs"]["core"]["skills"])
         self.assertNotIn("test-value", data["manual_only"])
         fields = paw_build.parse_frontmatter(self.body(), "test-value")[0]
-        self.assertEqual(fields["pack"], "verify-and-qa")
+        self.assertNotIn("pack", fields)
         self.assertLessEqual(len(fields["description"]), 160)
         self.assertLessEqual(len(paw_build.description_lead(fields["description"])), 57)
         self.assertLessEqual(len(self.body().split("---", 2)[2].lstrip("\n").encode("utf-8")), 3072)

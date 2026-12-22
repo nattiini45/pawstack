@@ -31,7 +31,7 @@ class TestSecurityReviewSkill(unittest.TestCase):
         self.assertNotIn("security-review", data["packs"]["core"]["skills"])
         self.assertNotIn("security-review", data["manual_only"])
         fields = paw_build.parse_frontmatter(self.body(), "security-review")[0]
-        self.assertEqual(fields["pack"], "verify-and-qa")
+        self.assertNotIn("pack", fields)
         self.assertLessEqual(len(fields["description"]), 160)
         self.assertLessEqual(len(paw_build.description_lead(fields["description"])), 57)
         self.assertLessEqual(len(self.body().split("---", 2)[2].lstrip("\n").encode("utf-8")), 3072)

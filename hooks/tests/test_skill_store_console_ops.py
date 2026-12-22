@@ -28,9 +28,10 @@ class TestStoreConsoleReferences(unittest.TestCase):
     def test_skill_names_each_store_reference_and_stays_on_demand(self) -> None:
         body = self.read("SKILL.md")
         head = body.split("---")[1]
-        self.assertIn("pack: mobile-and-store", head)
+        self.assertNotIn("pack:", head)
         self.assertIn("manual_only: true", head)
         packs = json.loads((ROOT / "packs.json").read_text(encoding="utf-8"))
+        self.assertIn("store-console-ops", packs["packs"]["mobile-and-store"]["skills"])
         self.assertFalse(packs["packs"]["mobile-and-store"]["default"], "store work is opt-in, never always-on")
         for rel in self.REFS:
             self.assertIn(f"`{rel}`", body)

@@ -1,7 +1,6 @@
 ---
 name: unslop
 description: Load to edit prose, PR text, docs or reports. Cut AI tells, filler and hedges, keep the meaning, name the mechanism or the number.
-pack: design-and-plan
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Unslop

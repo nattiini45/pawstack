@@ -19,5 +19,6 @@ Turn a character design into game-ready pixel sprite sheets: 8-direction isometr
 - Open every extracted strip and the assembled sheet at 300 % before calling it done; numbers rank, the owner approves.
 - Back views (N, NE, NW) show no face. `--lock-head` only for big hats on 32/48 px.
 - Upstream call counts and stability figures are Nano Banana 3 results; other generators are unmeasured until you run the gates.
+- Isometric scenes go to `pixel-scene-craft`; animated pixel water, walk SDF and 2.5D depth layers go to `pixel-water-and-25d-layers`.
 
 **Reply:** generator and model used with spend, gate output per direction, sheet + atlas paths, frames opened, what was not run.

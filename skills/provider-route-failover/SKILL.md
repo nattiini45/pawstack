@@ -1,7 +1,6 @@
 ---
 name: provider-route-failover
 description: Load on model route changes or quota and auth errors. Verify live models, classify the failure, never swap silently, probe and read billing back.
-pack: hermes-ops
 ---
 # Provider route failover
 1. Verify the provider's current docs and live models list before editing config. Model ids, prefixes, effort flags and auth routes differ by provider; a slug that works on one can fail on another.

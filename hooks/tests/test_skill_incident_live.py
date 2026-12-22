@@ -595,7 +595,7 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertNotIn("incident-live", packs["manual_only"])
         body = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
         fields = paw_build.parse_frontmatter(body, "incident-live")[0]
-        self.assertEqual(fields["pack"], "ops-and-platform")
+        self.assertNotIn("pack", fields)
         self.assertLessEqual(len(fields["description"]), 160)
         self.assertLessEqual(len(paw_build.description_lead(fields["description"])), 57)
         self.assertLessEqual(len(body.split("---", 2)[2].lstrip("\n").encode("utf-8")), 3072)
@@ -604,7 +604,7 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertIn("scripts/incident_log.py", body)
         self.assertIn("prepared", body)
         ops = (self.ROOT / "skills" / "ops-change" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertNotIn("incident-live", ops, "ops-change stays as it is")
+        self.assertIn("`incident-live` (ops-and-platform pack)", ops, "ops-change routes live outages to incident-live")
 
     def test_notice_credits_oh_my_hermes_and_ships_everywhere(self) -> None:
         text = (self.ROOT / "third_party" / "oh-my-hermes-incident.md").read_text(encoding="utf-8")

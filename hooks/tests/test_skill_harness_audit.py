@@ -29,7 +29,7 @@ class TestHarnessAuditSkill(unittest.TestCase):
         self.assertNotIn("harness-audit", packs["packs"]["core"]["skills"])
         body = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
         fields = paw_build.parse_frontmatter(body, "harness-audit")[0]
-        self.assertEqual(fields["pack"], "meta-and-specialized")
+        self.assertNotIn("pack", fields)
         self.assertLessEqual(len(fields["description"]), 160)
         self.assertLessEqual(len(paw_build.description_lead(fields["description"])), 57)
         self.assertLessEqual(len(body.split("---", 2)[2].lstrip("\n").encode("utf-8")), 3072)

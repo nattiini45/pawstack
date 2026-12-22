@@ -1,7 +1,6 @@
 ---
 name: webaudio-worklet-review
 description: Load to review Web Audio or AudioWorklet code. No allocation in process(), batched messages, Atomics for shared memory, autoplay and graph rules.
-pack: audio-dev
 ---
 <!-- Adapted from sonic-skills (Unlicense, public domain), github.com/kunitoki/sonic-skills at 8b6dcfe, skills/webaudio-review. Credit: NOTICE.md in this skill's folder. -->
 # Web Audio and AudioWorklet review
@@ -19,5 +18,7 @@ JavaScript allocation is not `malloc`, but garbage-collector work still lands on
 ## Verify
 1. Render the processor in an `OfflineAudioContext` or a headless browser, export float WAV and run `dsp-verify` or `render-regression` on it.
 2. On the target device, record the performance panel while the UI is busy: no long tasks on the audio path, no dropouts.
+
+**Overlaps.** Native audio-thread code (C++/Rust callbacks) goes to `audio-rt-safety`; VST3/CLAP/AU host contracts go to `plugin-format-review`.
 
 **Reply:** verdict, findings with `file:line` and fix, offline render and device check results, browsers and devices tested, what was not tested.

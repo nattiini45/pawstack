@@ -1,7 +1,6 @@
 ---
 name: review-automation
 description: Load before changing or running automated PR review. Admission rules, head-bound attempts, runner health, verdict taxonomy, capacity caps.
-pack: hermes-ops
 ---
 # Review automation
 1. Evaluate the effective ordered allow and deny rules before accepting a PR. A repo on an allowlist is not admitted while an older deny rule still wins.

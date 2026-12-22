@@ -16,7 +16,7 @@ from test_hooks import _paw_build
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "skills" / "ui-gate"
-TOOL = SKILL / "scripts" / "embedded_files.py"
+TOOL = ROOT / "scripts" / "embedded_files.py"
 COMMIT = "46dcafce7ec7a8a0ba3524a4647b370661a09465"
 MIT = """MIT License
 
@@ -107,8 +107,7 @@ class TestUiGateEmbeddedFiles(unittest.TestCase):
         r = run_tool("check", *map(str, refs))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"OK: {len(GATE_FILES)} embedded files verified", r.stdout)
-        pixel = ROOT / "skills" / "pixel-water-and-25d-layers" / "scripts" / "embedded_files.py"
-        self.assertEqual(TOOL.read_bytes(), pixel.read_bytes(), "embedded_files.py drifted from the Pixel Barista copy")
+        self.assertFalse((SKILL / "scripts" / "embedded_files.py").exists(), "embedded_files.py lives once in scripts/")
         for ref in refs:
             text = ref.read_text(encoding="utf-8")
             marker = text.index("<!-- embedded-file: ")
@@ -161,7 +160,8 @@ class TestUiGateSkillText(unittest.TestCase):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         fields, body = frontmatter(text)
         self.assertEqual(fields["name"], "ui-gate")
-        self.assertEqual(fields["pack"], "web-ui")
+        self.assertNotIn("pack", fields)
+        self.assertIn("ui-gate", build.load_packs(ROOT)["packs"]["web-ui"]["skills"])
         self.assertNotIn("manual_only", fields)
         desc = fields["description"]
         self.assertTrue(desc.startswith("Load "), desc)

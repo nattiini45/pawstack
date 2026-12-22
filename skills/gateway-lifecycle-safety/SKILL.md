@@ -1,7 +1,6 @@
 ---
 name: gateway-lifecycle-safety
 description: Load before restarting a gateway or agent daemon. Process identity first, approved restart path, in-flight sessions kept, health read back.
-pack: hermes-ops
 manual_only: true
 ---
 # Gateway lifecycle safety

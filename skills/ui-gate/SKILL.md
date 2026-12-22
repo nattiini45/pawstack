@@ -1,7 +1,6 @@
 ---
 name: ui-gate
 description: Load before showing a web page for look review. Playwright gate at 3 widths and dark: states, motion, keyboard, copy, contrast, layout.
-pack: web-ui
 ---
 <!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails. Licence notice: NOTICE.md in this skill's folder. -->
 # UI gate
@@ -17,6 +16,6 @@ A browser gate for web pages, run before the owner's look review. It opens the p
 6. **Stuck:** two or three variants differing in one way, `node compare.mjs a.html b.html c.html --type app` (`--states a,b --design DESIGN.md` for `?state=` variants or a project rules file); `out/compare/run-*/compare.html` goes to the owner, who picks; a failed variant fails the comparison.
 7. **Hand to `look-change`:** real-build before/after, desktop and 390 px, light and dark; the owner reviews before merge. A green gate is a stand-in, never the approval.
 
-Wording and motion the C and M rules hold: `references/copy.md`, `references/motion.md`. Delete `<scratch>` when done.
+Wording and motion the C and M rules hold: `references/copy.md`, `references/motion.md`. Delete `<scratch>` when done. End-to-end user-path proof beyond web UI checks is `verify-app` (verify-and-qa pack).
 
 **Reply:** gate command and RESULT per round with error ids, mode (tokens or audit), screenshots opened, reviewer and walker findings with fixes, what did not run and why, look-change state.

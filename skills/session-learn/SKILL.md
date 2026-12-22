@@ -1,7 +1,6 @@
 ---
 name: session-learn
 description: Use to turn repeated corrections into enforcers. Mine sessions as data, route each lesson to the strongest lean enforcer, owner approves diffs.
-pack: meta-and-specialized
 manual_only: true
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->

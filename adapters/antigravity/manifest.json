@@ -44,24 +44,91 @@
     "python": "python",
     "hook_merge": {"file": "hooks.json", "patch": "hooks.json", "style": "named"}
   },
-  "repo_files": {
-    "pack": "all",
-    "map": {
-      "plugin.json": "plugins/pawstack/plugin.json",
-      "hooks.json": "plugins/pawstack/hooks.json",
-      "rules/AGENTS.md": "plugins/pawstack/rules/AGENTS.md",
-      "skills/": "plugins/pawstack/skills/",
-      "hooks/": "plugins/pawstack/hooks/",
-      "scripts/": "plugins/pawstack/scripts/",
-      "bindings/antigravity.md": "plugins/pawstack/bindings/antigravity.md",
-      "worker.md": "plugins/pawstack/worker.md",
-      "models.example.md": "plugins/pawstack/models.example.md",
-      "templates/": "plugins/pawstack/templates/",
-      "LICENSE": "plugins/pawstack/LICENSE",
-      "THIRD_PARTY.md": "plugins/pawstack/THIRD_PARTY.md",
-      "third_party/": "plugins/pawstack/third_party/"
+  "repo_files": [
+    {
+      "pack": "dev",
+      "map": {
+        "plugin.json": "plugins/pawstack/plugin.json",
+        "hooks.json": "plugins/pawstack/hooks.json",
+        "rules/AGENTS.md": "plugins/pawstack/rules/AGENTS.md",
+        "skills/": "plugins/pawstack/skills/",
+        "hooks/": "plugins/pawstack/hooks/",
+        "scripts/": "plugins/pawstack/scripts/",
+        "bindings/antigravity.md": "plugins/pawstack/bindings/antigravity.md",
+        "worker.md": "plugins/pawstack/worker.md",
+        "models.example.md": "plugins/pawstack/models.example.md",
+        "templates/": "plugins/pawstack/templates/",
+        "LICENSE": "plugins/pawstack/LICENSE",
+        "THIRD_PARTY.md": "plugins/pawstack/THIRD_PARTY.md",
+        "third_party/": "plugins/pawstack/third_party/"
+      }
+    },
+    {
+      "pack": "game-3d",
+      "json_patch": {
+        "plugin.json": {"name": "pawstack-game", "disabled": true}
+      },
+      "map": {
+        "plugin.json": "plugins/pawstack-game/plugin.json",
+        "skills/": "plugins/pawstack-game/skills/",
+        "LICENSE": "plugins/pawstack-game/LICENSE",
+        "THIRD_PARTY.md": "plugins/pawstack-game/THIRD_PARTY.md",
+        "third_party/": "plugins/pawstack-game/third_party/"
+      }
+    },
+    {
+      "pack": "pixel-art",
+      "json_patch": {
+        "plugin.json": {"name": "pawstack-pixel-art", "disabled": true}
+      },
+      "map": {
+        "plugin.json": "plugins/pawstack-pixel-art/plugin.json",
+        "skills/": "plugins/pawstack-pixel-art/skills/",
+        "LICENSE": "plugins/pawstack-pixel-art/LICENSE",
+        "THIRD_PARTY.md": "plugins/pawstack-pixel-art/THIRD_PARTY.md",
+        "third_party/": "plugins/pawstack-pixel-art/third_party/"
+      }
+    },
+    {
+      "pack": "audio-dev",
+      "json_patch": {
+        "plugin.json": {"name": "pawstack-audio", "disabled": true}
+      },
+      "map": {
+        "plugin.json": "plugins/pawstack-audio/plugin.json",
+        "skills/": "plugins/pawstack-audio/skills/",
+        "LICENSE": "plugins/pawstack-audio/LICENSE",
+        "THIRD_PARTY.md": "plugins/pawstack-audio/THIRD_PARTY.md",
+        "third_party/": "plugins/pawstack-audio/third_party/"
+      }
+    },
+    {
+      "pack": "mobile-and-store",
+      "json_patch": {
+        "plugin.json": {"name": "pawstack-mobile", "disabled": true}
+      },
+      "map": {
+        "plugin.json": "plugins/pawstack-mobile/plugin.json",
+        "skills/": "plugins/pawstack-mobile/skills/",
+        "LICENSE": "plugins/pawstack-mobile/LICENSE",
+        "THIRD_PARTY.md": "plugins/pawstack-mobile/THIRD_PARTY.md",
+        "third_party/": "plugins/pawstack-mobile/third_party/"
+      }
+    },
+    {
+      "pack": "blender-rigs",
+      "json_patch": {
+        "plugin.json": {"name": "pawstack-rigs", "disabled": true}
+      },
+      "map": {
+        "plugin.json": "plugins/pawstack-rigs/plugin.json",
+        "skills/": "plugins/pawstack-rigs/skills/",
+        "LICENSE": "plugins/pawstack-rigs/LICENSE",
+        "THIRD_PARTY.md": "plugins/pawstack-rigs/THIRD_PARTY.md",
+        "third_party/": "plugins/pawstack-rigs/third_party/"
+      }
     }
-  },
+  ],
   "tokens": {
     "LEAD": "coordinator",
     "TOOL:ask": "ask_question",

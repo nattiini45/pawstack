@@ -53,11 +53,12 @@
       ]
     },
     "verify-and-qa": {
-      "description": "App verification harnesses, scientific bug diagnosis, metric hillclimbing, DB migrations, real-device passes, and Tear model-based tests.",
+      "description": "App verification harnesses, real-medium audio/video QA, scientific bug diagnosis, metric hillclimbing, DB migrations, real-device passes, security review, test hygiene, and Tear model-based tests.",
       "default": false,
       "hosts": null,
       "skills": [
         "verify-app",
+        "media-qa",
         "diagnose",
         "hillclimb",
         "db-change",
@@ -69,7 +70,7 @@
       ]
     },
     "ops-and-platform": {
-      "description": "Windows PowerShell/CRLF hygiene, metered spend caps, heavy-run throttling, and browser handoffs.",
+      "description": "Windows PowerShell/CRLF hygiene, metered spend caps, heavy-run throttling, browser handoffs, live incident response, and MCP dependency review.",
       "default": false,
       "hosts": null,
       "skills": [
@@ -82,7 +83,7 @@
       ]
     },
     "meta-and-specialized": {
-      "description": "Session learning and rule promotion, blinded skill/rule evals, and secret-handling procedures.",
+      "description": "Session learning and rule promotion, blinded skill/rule evals, harness audits, and secret-handling procedures.",
       "default": false,
       "hosts": null,
       "skills": [
@@ -93,23 +94,39 @@
         "harness-audit"
       ]
     },
-    "game-and-media": {
-      "description": "Real-medium audio/video QA, headless engine checks, game terms, audits, lookdev, rigs, and engine-neutral pixel-art sprites, scenes and water.",
+    "game-3d": {
+      "description": "Headless engine QA (Godot/Unreal), 3D/game glossary and audits, lookdev, turnaround sheets, Blender CLI workflows, and Web3D VFX.",
       "default": false,
       "hosts": null,
+      "recommends": ["core", "verify-and-qa", "ops-and-platform"],
       "skills": [
-        "media-qa",
         "game-headless-qa",
         "game-terms",
         "game-audit",
         "game-lookdev",
         "turnaround-sheets",
-        "bird-rig",
         "blender-baku",
+        "web3d-vfx"
+      ]
+    },
+    "pixel-art": {
+      "description": "Engine-neutral pixel-art character sprite sheets, 2:1 isometric scenes, and stepped pixel water with 2.5D depth layers.",
+      "default": false,
+      "hosts": null,
+      "recommends": ["core", "ops-and-platform"],
+      "skills": [
         "pixel-character-craft",
         "pixel-scene-craft",
-        "pixel-water-and-25d-layers",
-        "web3d-vfx"
+        "pixel-water-and-25d-layers"
+      ]
+    },
+    "blender-rigs": {
+      "description": "Specialized procedural Blender rigging pipelines (dual-mesh bird rig with critique sheets and audio-synced demo).",
+      "default": false,
+      "hosts": null,
+      "recommends": ["core", "game-3d", "verify-and-qa", "ops-and-platform"],
+      "skills": [
+        "bird-rig"
       ]
     },
     "mobile-and-store": {
@@ -123,10 +140,10 @@
       ]
     },
     "audio-dev": {
-      "description": "Audio plugin, DSP and music-model work: real-time and numerics reviews, VST3/CLAP/AU and Web Audio checks, measured renders, SFZ builds, licence guard.",
+      "description": "Audio plugin, DSP and music-model work: real-time and numerics reviews, VST3/CLAP/AU and Web Audio checks, measured renders, SFZ builds, licence guard, and game SFX.",
       "default": false,
       "hosts": null,
-      "recommends": ["core", "game-and-media", "ops-and-platform"],
+      "recommends": ["core", "verify-and-qa", "ops-and-platform"],
       "skills": [
         "audio-rt-safety",
         "dsp-artifacts",
@@ -151,6 +168,47 @@
         "provider-route-failover",
         "review-automation",
         "memory-migration"
+      ]
+    }
+  },
+  "profiles": {
+    "dev": {
+      "description": "General engineering stack (core, design-and-plan, engineering-flow, web-ui, verify-and-qa, ops-and-platform, meta-and-specialized) without game, pixel-art, audio, mobile, or rig verticals.",
+      "packs": [
+        "core",
+        "design-and-plan",
+        "engineering-flow",
+        "web-ui",
+        "verify-and-qa",
+        "ops-and-platform",
+        "meta-and-specialized"
+      ]
+    },
+    "game": {
+      "description": "Game development stack with its recommended packs (core, game-3d, pixel-art, verify-and-qa, ops-and-platform); excludes audio-dev, mobile-and-store, and blender-rigs.",
+      "packs": [
+        "core",
+        "game-3d",
+        "pixel-art",
+        "verify-and-qa",
+        "ops-and-platform"
+      ]
+    },
+    "audio": {
+      "description": "Audio plugin, DSP, and music-model stack with its recommended packs (core, audio-dev, verify-and-qa, ops-and-platform).",
+      "packs": [
+        "core",
+        "audio-dev",
+        "verify-and-qa",
+        "ops-and-platform"
+      ]
+    },
+    "game-and-media": {
+      "description": "Compatibility profile expanding to game-3d, pixel-art, and verify-and-qa (for media-qa); opt into blender-rigs separately if needed.",
+      "packs": [
+        "game-3d",
+        "pixel-art",
+        "verify-and-qa"
       ]
     }
   },

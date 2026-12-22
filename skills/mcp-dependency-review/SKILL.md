@@ -1,7 +1,6 @@
 ---
 name: mcp-dependency-review
 description: Load before approving or changing an MCP config. Static pin check for @latest, ranges, image tags without digest, unpinned uvx; never runs a server.
-pack: ops-and-platform
 ---
 <!-- pawstack's own wording; classification rules adapted from ECC (MIT), github.com/affaan-m/ECC at 58749dc, skills/mcp-dependency-review. Licence notice: NOTICE.md in this skill's folder. -->
 # MCP dependency review

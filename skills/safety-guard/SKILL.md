@@ -1,7 +1,6 @@
 ---
 name: safety-guard
 description: Use for the careful, freeze or unfreeze commands. Turns on the destructive-command guard or locks edits to one folder, with honest status.
-pack: core
 manual_only: true
 ---
 <!-- Adapted in part from gstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->

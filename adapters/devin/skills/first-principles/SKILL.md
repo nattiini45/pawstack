@@ -14,6 +14,6 @@ Everyday problem where the usual answer works: say so, give it, stop. Dig only w
 5. **Three options** built from the facts alone, each different in kind. Look at how others solve it only after that.
 6. **Cheapest disproof:** find the belief the best option leans on most and design the cheapest test that could prove it wrong before anyone commits. Run it when it is undoable and in scope; otherwise it is the first step of the plan.
 
-Plain words throughout: a step that needs jargon to explain is not broken down far enough yet. Owner-reserved picks (scope, taste, spend, irreversible acts) stay with the owner; this skill prepares them, `decision-lock` records them.
+Plain words throughout: a step that needs jargon to explain is not broken down far enough yet. Owner-reserved picks (scope, taste, spend, irreversible acts) stay with the owner; this skill breaks stuck premises, `decision-lock` records owner calls, and `architect` compares code and module shapes.
 
 **Reply:** the goal; a table of beliefs (fact or assumption, label, how it was checked); the assumptions that fell and what replaced them; three options with trade-offs; your pick and why; the disproof test and its result or plan.

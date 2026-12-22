@@ -1,7 +1,6 @@
 ---
 name: incident-live
 description: Load when something is down or broken right now. Declared severity, append-only timeline, recorded mitigation, verified recovery. Not for planned change.
-pack: ops-and-platform
 ---
 <!-- pawstack's own wording; adapted from oh-my-hermes (MIT), github.com/rlaope/oh-my-hermes at 9290cd3, agent-skills/omh-live-incident-response. Licence notice: NOTICE.md in this skill's folder. -->
 # Live incident

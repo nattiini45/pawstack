@@ -1,7 +1,6 @@
 ---
 name: windows-host
 description: Load on Windows before the first shell command. Detect the real shell, keep scripts in files, explicit UTF-8, safe paths, endings and deletes.
-pack: ops-and-platform
 ---
 # Windows host
 1. Name the shell you are in: PowerShell 5.1, pwsh, Git Bash or cmd. Never infer it from the OS. PowerShell syntax only in PowerShell, POSIX only in Bash. Commands handed to the owner name their shell.

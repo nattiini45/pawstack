@@ -1,7 +1,6 @@
 ---
 name: pixel-scene-craft
 description: Load before making 2:1 isometric pixel-art scenes. Greybox or 2D layout to 5.25x domino tiles, script gates, any engine and image tool.
-pack: game-and-media
 ---
 <!-- Adapted from Pixel Barista (MIT; CC0-1.0 art), github.com/cayden970207/nb3-pixel-scene-craft at 37dfea4. Licence notice: NOTICE.md in this skill's folder. -->
 # Pixel scene craft

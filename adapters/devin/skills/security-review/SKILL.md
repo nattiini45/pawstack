@@ -16,15 +16,15 @@ Source first, read-only. Target code, tests and builds run only in a sandbox wit
 
 **Guidance source, in order:** the `security-audit` skill in your skill list; else `python3 -B "<Pawstack plugin root>/scripts/upstream_refs.py" status` and, if verified, `python3 -B "<Pawstack plugin root>/scripts/upstream_refs.py" path security-audit <file>`; else fallback (`fallback: upstream unavailable`). Fetch only when asked; its Node helpers are never served or run by pawstack.
 
-**Fallback:** Guidance answers from the question and relevant existing code without a diff; Before ship uses `references/threat-model.md`; Full audit stops without upstream. Diff review covers the requested scope (supplied patch, `base...head` for a branch or PR, or staged, unstaged and untracked files for uncommitted work):
+**Fallback:** Guidance answers from the question and relevant existing code without a diff; Before ship uses `references/threat-model.md`; Full audit stops without upstream. Diff review covers the requested scope (patch, `base...head`, or uncommitted files):
 1. Read the repo's threat model (`THREAT-MODEL.md`, `SECURITY.md`) first; none: state the attacker and deployment you assume.
 2. Per changed entry point: who reaches it, what it trusts, what it changes. Check touched classes: authn, authz, tenant checks; injection (SQL, shell, path, template); parsers; outbound URLs; secrets; tokens and crypto; limits; CI, dependency and MCP config.
-3. A finding names the lower-trust principal, its input, the control that should stop it, the boundary crossed, the asset and the result, with file:line. No boundary and result: a note, not a finding.
-4. Severity follows demonstrated impact: critical (unauthenticated code execution, full data access, account takeover), high (an explicit control fully defeated), medium (real crossing, narrow reach), low. A fact outside the repo is `needs validation`, naming it.
+3. A finding names lower-trust principal, input, defeated control, boundary crossed, asset and result with file:line; without boundary and result it is a note.
+4. Severity follows demonstrated impact: critical (unauth RCE, full data access, takeover), high (control defeated), medium (narrow crossing), low. External facts: `needs validation`.
 5. Fix at the last trusted decision point, with a test that fails without it (red-first).
 
 **Full audit:** dozens of agents over hours plus one network step. Ask once with agent count, model, time, spend (Devin's user question tool; `paid-spend` when metered), never on an inferred go.
 
-**Never:** probe deployed endpoints, shared services or real accounts; write exploit code or payloads; use real secrets (`secret-handling`).
+**Never:** probe live endpoints, shared services or real accounts; write exploits; use real secrets. **Overlaps.** Credential vaulting and rotation: `secret-handling` (meta-and-specialized pack); on-device mobile boundaries: `local-first-mobile-security` (mobile-and-store pack).
 
 **Reply:** mode; source (list, checkout, fallback); findings with boundary, result, severity, file:line; needs-validation facts; test per fix; before ship, threat-model path and `unverified` controls.

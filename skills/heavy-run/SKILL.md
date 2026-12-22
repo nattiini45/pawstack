@@ -1,7 +1,6 @@
 ---
 name: heavy-run
 description: Load before heavy builds, suites or renders. One heavy job per machine, matched toolchain, background with a hard stop, stop what you start.
-pack: ops-and-platform
 ---
 # Heavy run
 1. Check what else runs on the machine (the project's lock or status command, other sessions' builds, emulators). One heavy job at a time; wait for the other, don't start alongside it.

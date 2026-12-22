@@ -1,7 +1,6 @@
 ---
 name: pickup
 description: Load to resume work after a pause or compaction. Rebuild state from git, PRs, jobs and live systems, and verify inherited claims first.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Pickup
@@ -12,5 +11,7 @@ pack: core
 5. Before querying a state database, read its live schema. Before calling a credential or integration missing, name the approved scopes searched and run a read-only probe; never print the value.
 6. Diff done against planned and name the resume point. Don't redo finished work. Supersede another agent's report with a note; never rewrite it.
 7. Route the rest to the matching skill.
+
+**Overlaps.** Stopping or passing work to another agent is `hand-off`; this skill resumes and re-verifies state.
 
 **Reply:** where it stopped, what you inherited, what is in flight, what you re-verified (claim → read → result), the resume point.

@@ -1,7 +1,6 @@
 ---
 name: prune
 description: Use to delete dead code, complexity or redundant tests. Pin behaviour, cut on a branch with before/after tables; tests mode needs an owner go.
-pack: verify-and-qa
 manual_only: true
 ---
 <!-- Adapted from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/prune-dead, skills/prune-complexity and skills/prune-tests (three modes; no fixed targets; branch, tables and owner gate added). Licence notice: NOTICE.md in this skill's folder. -->
@@ -25,5 +24,6 @@ Delete what earns no place, proving nothing a test or user sees changes. One mod
 - Tests of what the tool cannot mutate (config, SQL, templates, concurrency, performance, real services) are out of scope, not redundant.
 - Run the kept suite in random order and each test alone. After each deletion group, rebuild the matrix twice over the same mutants under the same stability rules and revert if any baseline killed mutant ID is missing; keep the mutation score for reporting. List surviving mutants as gaps (mark likely equivalents).
 - Run `review`'s gate-integrity scan; a deleted test is reported, never hidden.
+- Judging new or edited tests in a change (or a read-only suite audit) is `test-value`; this skill deletes on a branch.
 
 **Reply:** mode, branch, commits, before/after table (plus mutation score for `tests`), what stays and why, gaps, the quoted owner go for `tests`.

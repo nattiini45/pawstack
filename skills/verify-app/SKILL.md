@@ -1,7 +1,6 @@
 ---
 name: verify-app
 description: Load to prove done on the real user path. Drive the shipped thing, check the check with a planted failure, keep it as a repo verify step.
-pack: verify-and-qa
 ---
 <!-- Adapted in part from pstack (MIT) and gstack (MIT). Licence notices: THIRD_PARTY.md at the repo root. -->
 # Verify app
@@ -13,5 +12,7 @@ pack: verify-and-qa
 6. Fix loop: red first, one change per round. Two reverts on one idea: stop and use `diagnose`.
 7. A thread that did not write the change runs the final check.
 8. Record the result in a run receipt (`templates/run-receipt.json`).
+
+**Overlaps.** Automated Playwright web UI checks before visual review are `ui-gate` (web-ui pack); owner visual/audio approval ratchets are `look-change`.
 
 **Reply:** path and artifact checked, stand-ins named, the planted failure and how it failed, evidence paths, the verifier and whether they authored the change.

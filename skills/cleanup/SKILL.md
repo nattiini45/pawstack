@@ -1,7 +1,6 @@
 ---
 name: cleanup
 description: Load at the weekly check or when disk runs low. Also after device work or a rule change. Audit worktrees, processes and scratch, delete by class.
-pack: core
 manual_only: true
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->

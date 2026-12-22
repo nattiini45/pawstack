@@ -1,7 +1,6 @@
 ---
 name: why-and-how
 description: Load for why or how code works, or its blast radius. Cited answers from the record and the code, with load-bearing facts proven by run.
-pack: design-and-plan
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Why and how

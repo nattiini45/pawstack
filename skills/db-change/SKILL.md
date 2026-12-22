@@ -1,7 +1,6 @@
 ---
 name: db-change
 description: Load before a hosted database schema change. Migration file in the repo, local proof in a rolled-back transaction, owner-named apply, read back.
-pack: verify-and-qa
 ---
 # Database change
 1. Fetch and fast-forward the checkout; a stale checkout shows drift that is not there.

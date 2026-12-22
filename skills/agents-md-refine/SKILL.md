@@ -1,7 +1,6 @@
 ---
 name: agents-md-refine
 description: Use to keep a repo's AGENTS.md true and lean. Lint it, fix dead lines, add only facts proven by run, one in one out, land as a small diff.
-pack: meta-and-specialized
 manual_only: true
 ---
 # AGENTS.md refine

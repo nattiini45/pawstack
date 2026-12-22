@@ -1,7 +1,6 @@
 ---
 name: audio-licence-guard
 description: Load before adding an audio library, tool or model. Keeps GPL/AGPL code out of an MIT core, runs it as a separate program, records why.
-pack: audio-dev
 ---
 # Audio licence guard
 

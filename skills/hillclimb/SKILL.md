@@ -1,7 +1,6 @@
 ---
 name: hillclimb
 description: Load to improve one measurable number over many attempts. Freeze the harness, one change per measurement, keep or revert, log every try.
-pack: verify-and-qa
 ---
 <!-- Adapted in part from pstack (MIT; THIRD_PARTY.md at the repo root); references/perf-targets.md from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/go-faster. Licence notice: NOTICE.md in this skill's folder. -->
 # Hillclimb

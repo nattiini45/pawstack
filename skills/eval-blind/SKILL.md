@@ -1,7 +1,6 @@
 ---
 name: eval-blind
 description: Use to test whether a rule or skill change helps. Preregistered blind arms, judges from two model families, paired CI; delete what shows no gain.
-pack: meta-and-specialized
 manual_only: true
 ---
 <!-- Adapted in part from pstack (MIT; THIRD_PARTY.md at the repo root) and from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/eval-skill. Licence notice: NOTICE.md in this skill's folder. -->

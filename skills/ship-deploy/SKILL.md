@@ -1,7 +1,6 @@
 ---
 name: ship-deploy
 description: Load before deploying, releasing, or pushing migrations. Rollback line first, diff against what runs, gate the exact head, prove it live.
-pack: core
 manual_only: true
 ---
 <!-- Adapted in part from pstack (MIT) and gstack (MIT). Licence notices: THIRD_PARTY.md at the repo root. -->
