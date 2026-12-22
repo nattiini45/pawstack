@@ -1165,36 +1165,52 @@ class TestSharedDocs(unittest.TestCase):
             sys.path.pop(0)
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        heading = "## Origins and attribution\n"
+        self.assertIn(heading, readme)
+        tail = readme.split(heading, 1)[1]
+        next_h2 = re.search(r"(?m)^## ", tail)
+        origins_section = tail[: next_h2.start()] if next_h2 else tail
+
+        link_targets = set(re.findall(r"\]\(([^)#]+)\)", origins_section))
+        broken_links = [
+            target
+            for target in sorted(link_targets)
+            if not target.startswith(("http://", "https://")) and not (ROOT / target).exists()
+        ]
+        self.assertEqual(broken_links, [], f"broken local links in README Origins section: {broken_links}")
+
         repo_re = re.compile(r"github\.com/[\w.-]+/[\w.-]+")
         expected_origins: dict[str, set[str]] = {}
 
         def record(origin: str, source: str) -> None:
             expected_origins.setdefault(origin.rstrip(".,;:)"), set()).add(source)
 
-        for match in repo_re.findall((ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")):
-            record(match, "THIRD_PARTY.md")
+        tool_licences = "skills/audio-licence-guard/references/tool-licences.md"
+        for src in ("THIRD_PARTY.md", tool_licences):
+            for match in repo_re.findall((ROOT / src).read_text(encoding="utf-8")):
+                record(match, src)
         record("gamedev-atlas.pages.dev", "THIRD_PARTY.md")
         record("github.com/anomalyco/tear", "skills/tear-model-test/SKILL.md")
 
         credits = paw_build.per_change_files(ROOT, "third_party")
         self.assertTrue(credits)
-        missing_credits: list[str] = []
+        expected_links = ["THIRD_PARTY.md", tool_licences]
         for rel, raw in credits:
+            expected_links.append(rel)
             for match in repo_re.findall(raw.decode("utf-8")):
                 record(match, rel)
-            if not re.search(re.escape(rel) + r"(?![\w.-])", readme):
-                missing_credits.append(rel)
 
         for family, pin in upstream_refs.PINS.items():
             record(pin["url"].removeprefix("https://"), f"scripts/upstream_refs.py ({family})")
 
+        missing_links = [rel for rel in expected_links if rel not in link_targets]
         missing_origins = [
             f"{origin} (from {', '.join(sorted(sources))})"
             for origin, sources in sorted(expected_origins.items(), key=lambda kv: kv[0].lower())
-            if not re.search(re.escape(origin) + r"(?![\w.-])", readme)
+            if not re.search(r"(?<![\w.-])" + re.escape(origin) + r"(?![\w.-])", origins_section)
         ]
-        self.assertEqual(missing_credits, [], "README.md is missing credit file links:\n" + "\n".join(missing_credits))
-        self.assertEqual(missing_origins, [], "README.md is missing origins:\n" + "\n".join(missing_origins))
+        self.assertEqual(missing_links, [], "README.md Origins section is missing notice links:\n" + "\n".join(missing_links))
+        self.assertEqual(missing_origins, [], "README.md Origins section is missing origins:\n" + "\n".join(missing_origins))
 
 
 class TestTwoSkillPullRequestsMerge(_TempRepo):

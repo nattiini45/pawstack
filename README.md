@@ -4,7 +4,7 @@ Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
 
-Pawstack is modeled after `pstack` by Lauren Tan (`poteto`) and `gstack` by Garry Tan, and builds on dozens of open-source workflows, references, helpers, and pinned upstream guides across general engineering, media, game/3D, pixel art, mobile, and audio. Every origin is listed in [Origins and attribution](#origins-and-attribution), with verbatim licences in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`.
+Pawstack is modeled after `pstack` by Lauren Tan (`poteto`) and `gstack` by Garry Tan, and builds on dozens of open-source workflows, references, helpers, and pinned upstream guides across general engineering, media, game/3D, pixel art, mobile, and audio. Every origin is listed in [Origins and attribution](#origins-and-attribution); verbatim licences for adapted material live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`, while bridged, referenced, and link-only projects keep their full licence texts upstream.
 
 ## Failure classes answered
 
@@ -202,7 +202,7 @@ Most shared files stay out of a change's diff, so parallel PRs rarely conflict:
 
 ## Origins and attribution
 
-Every upstream project whose workflows, code, helpers, ideas, facts, bridges, or pinned pointers appear in pawstack is listed below. Full commit pins and verbatim upstream licences live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`.
+Every upstream project whose workflows, code, helpers, ideas, facts, bridges, or pinned pointers appear in pawstack is listed below. Full commit pins and verbatim licences for adapted material live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`; bridged, referenced, and link-only projects keep their full licence texts in their own repositories.
 
 ### Core foundations & architecture
 
@@ -281,6 +281,10 @@ Routed via `scripts/upstream_refs.py` (`fetch all` / `path <family> <file>`):
 | **Lumina SFX** | https://github.com/LuminaBench/lumina-sfx | MIT code; library terms | `game-sfx` | [third_party/sonilo-skills.md](third_party/sonilo-skills.md) |
 | **simplify-codebase** | https://github.com/tt-a1i/simplify-codebase | MIT | `architect` | [third_party/simplify-codebase.md](third_party/simplify-codebase.md) |
 | **trailer-kit** | https://github.com/IFAKA/trailer-kit | MIT | `content-cold-start` | [third_party/trailer-kit.md](third_party/trailer-kit.md) |
+| **Audio copyleft tools** (`JUCE`, `pedalboard`, `matchering`, `LMMS`, `pluginval`, `Ardour`) | https://github.com/juce-framework/JUCE, https://github.com/spotify/pedalboard, https://github.com/sergree/matchering, https://github.com/LMMS/lmms, https://github.com/Tracktion/pluginval, https://github.com/Ardour/ardour | AGPL-3.0 / GPL-2.0 / GPL-3.0 (separate programs only) | `audio-dev` (`audio-licence-guard`, `plugin-format-review`) | [THIRD_PARTY.md](THIRD_PARTY.md) (§8), [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
+| **Audio weak-copyleft tools** (`FluidSynth`, `libsndfile`, `FFmpeg`) | https://github.com/FluidSynth/fluidsynth, https://github.com/libsndfile/libsndfile, https://github.com/FFmpeg/FFmpeg | LGPL-2.1 / LGPL-2.1-or-later (or GPL build) | `audio-dev`, `media-qa` | [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
+| **Audio permissive tools & SDKs** (`CLAP`, `clap-validator`, `sfizz`, `nih-plug`, `DPF`, `iPlug2`, `mido`) | https://github.com/free-audio/clap, https://github.com/free-audio/clap-validator, https://github.com/sfztools/sfizz, https://github.com/robbert-vdh/nih-plug, https://github.com/DISTRHO/DPF, https://github.com/iPlug2/iPlug2, https://github.com/mido/mido | MIT / BSD-2-Clause / ISC / zlib-style | `audio-dev` (`plugin-format-review`, `sfz-instrument-build`) | [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
+| **Open-weight music models** (`ACE Music V1 Flash`, `ACE-Step 1.5`, `YuE2`) | https://github.com/ACE-Music/ACE-Music-V1-Flash, https://github.com/ACE-Music/ACE-Step-1.5, https://github.com/multimodal-art-projection/YuE | Apache-2.0 / MIT code (model weight licences vary) | `music-model-colab-run`, `audio-licence-guard` | [tool-licences.md](skills/audio-licence-guard/references/tool-licences.md) |
 
 ### Pinned upstream link pointers (`third_party/upstream-links.md`, read on demand, never bundled)
 
@@ -314,4 +318,4 @@ Notice file: [third_party/upstream-links.md](third_party/upstream-links.md).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). All third-party notices and verbatim licences live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`.
+MIT, see [LICENSE](LICENSE). Verbatim licences for adapted material live in [THIRD_PARTY.md](THIRD_PARTY.md), [third_party/](third_party/), and each adapted skill's `NOTICE.md`; bridged, referenced, and link-only projects keep their full licence texts in their own repositories.
