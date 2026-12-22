@@ -98,7 +98,7 @@
       "description": "Headless engine QA (Godot/Unreal), 3D/game glossary and audits, lookdev, turnaround sheets, Blender CLI workflows, and Web3D VFX.",
       "default": false,
       "hosts": null,
-      "recommends": ["core", "verify-and-qa"],
+      "recommends": ["core", "verify-and-qa", "ops-and-platform"],
       "skills": [
         "game-headless-qa",
         "game-terms",
@@ -113,7 +113,7 @@
       "description": "Engine-neutral pixel-art character sprite sheets, 2:1 isometric scenes, and stepped pixel water with 2.5D depth layers.",
       "default": false,
       "hosts": null,
-      "recommends": ["core"],
+      "recommends": ["core", "ops-and-platform"],
       "skills": [
         "pixel-character-craft",
         "pixel-scene-craft",
@@ -124,7 +124,7 @@
       "description": "Specialized procedural Blender rigging pipelines (dual-mesh bird rig with critique sheets and audio-synced demo).",
       "default": false,
       "hosts": null,
-      "recommends": ["core", "game-3d", "verify-and-qa"],
+      "recommends": ["core", "game-3d", "verify-and-qa", "ops-and-platform"],
       "skills": [
         "bird-rig"
       ]
@@ -185,12 +185,13 @@
       ]
     },
     "game": {
-      "description": "Game development stack (core, game-3d, pixel-art, verify-and-qa); excludes audio-dev, mobile-and-store, and blender-rigs.",
+      "description": "Game development stack with its recommended packs (core, game-3d, pixel-art, verify-and-qa, ops-and-platform); excludes audio-dev, mobile-and-store, and blender-rigs.",
       "packs": [
         "core",
         "game-3d",
         "pixel-art",
-        "verify-and-qa"
+        "verify-and-qa",
+        "ops-and-platform"
       ]
     },
     "audio": {

@@ -182,6 +182,17 @@ class TestPackCountsAndListing(_TempRepo):
             self.assertNotIn(excluded, audio_skills, f"{excluded} must not leak into audio profile")
         self.assertEqual(paw_build.pack_recommend_warnings(data, "audio", host="claude-code"), [])
 
+        game_skills = set(paw_build.resolve_pack_skills(data, "game", host="claude-code"))
+        for expected in ("game-lookdev", "pixel-character-craft", "media-qa", "paid-spend", "heavy-run"):
+            self.assertIn(expected, game_skills, f"game profile must include {expected}")
+        for excluded in ("bird-rig", "audio-rt-safety", "store-console-ops"):
+            self.assertNotIn(excluded, game_skills, f"{excluded} must stay out of game profile")
+        self.assertEqual(paw_build.pack_recommend_warnings(data, "game", host="claude-code"), [])
+        for pack_name in ("pixel-art", "game-3d", "blender-rigs"):
+            self.assertIn("ops-and-platform", data["packs"][pack_name].get("recommends", []), pack_name)
+        pixel_warn = "\n".join(paw_build.pack_recommend_warnings(data, "pixel-art", host="claude-code"))
+        self.assertIn("paid-spend", pixel_warn)
+
         compat_skills = set(paw_build.resolve_pack_skills(data, "game-and-media", host="claude-code"))
         self.assertIn("game-terms", compat_skills)
         self.assertIn("pixel-character-craft", compat_skills)
@@ -193,16 +204,39 @@ class TestPackCountsAndListing(_TempRepo):
         self.assertIn("## Profiles", listed.stdout)
         self.assertIn("| `dev` |", listed.stdout)
 
-        # Invalid profile referencing unknown pack or colliding with a pack name fails fast.
+        # Invalid profile referencing unknown pack, empty/null profiles container, or non-string member fails cleanly.
         root = self.copy_repo()
         packs_path = root / "packs.json"
-        bad = json.loads(packs_path.read_text(encoding="utf-8"))
+        base_raw = json.loads(packs_path.read_text(encoding="utf-8"))
+
+        bad = json.loads(json.dumps(base_raw))
         bad["profiles"]["bad-prof"] = {"description": "bad", "packs": ["nonexistent"]}
         packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "nonexistent"):
             paw_build.load_packs(root)
-        bad = json.loads(packs_path.read_text(encoding="utf-8"))
-        del bad["profiles"]["bad-prof"]
+
+        for malformed_profiles in ([], None):
+            bad_container = json.loads(json.dumps(base_raw))
+            bad_container["profiles"] = malformed_profiles
+            packs_path.write_text(json.dumps(bad_container, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "profiles"):
+                paw_build.load_packs(root)
+            cli = _run(ROOT / "scripts" / "build.py", "--root", str(root), "--host", "codex", "--pack", "core", "--out", str(root / "dist"))
+            self.assertEqual(cli.returncode, 1)
+            self.assertIn("ERROR:", cli.stderr)
+            self.assertNotIn("Traceback", cli.stderr)
+
+        bad_member = json.loads(json.dumps(base_raw))
+        bad_member["profiles"]["nested-prof"] = {"description": "bad", "packs": [["core"]]}
+        packs_path.write_text(json.dumps(bad_member, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "nested-prof"):
+            paw_build.load_packs(root)
+        cli = _run(ROOT / "scripts" / "build.py", "--root", str(root), "--host", "codex", "--pack", "core", "--out", str(root / "dist"))
+        self.assertEqual(cli.returncode, 1)
+        self.assertIn("ERROR:", cli.stderr)
+        self.assertIn("nested-prof", cli.stderr)
+        self.assertNotIn("Traceback", cli.stderr)
+        bad = json.loads(json.dumps(base_raw))
         bad["profiles"]["core"] = {"description": "collide", "packs": ["core"]}
         packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "collides"):

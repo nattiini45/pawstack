@@ -272,17 +272,17 @@ def per_change_files(root: Path, rel: str) -> list[tuple[str, bytes]]:
 def load_packs(root: Path) -> dict[str, Any]:
     data = json.loads(read_utf8(root / "packs.json"))
     packs_map = data.get("packs") or {}
-    profiles = data.get("profiles") or {}
+    profiles = data.get("profiles", {})
     if not isinstance(profiles, dict):
         raise ValueError("packs.json: 'profiles' must be a JSON object")
     for pname, info in profiles.items():
         if pname == "all" or pname in packs_map:
             raise ValueError(f"packs.json: profile {pname!r} collides with a pack name")
-        members = (info or {}).get("packs") if isinstance(info, dict) else None
+        members = info.get("packs") if isinstance(info, dict) else None
         if not isinstance(members, list) or not members:
             raise ValueError(f"packs.json: profile {pname!r} must list one or more packs")
         for member in members:
-            if member not in packs_map:
+            if not isinstance(member, str) or member not in packs_map:
                 raise ValueError(f"packs.json: profile {pname!r} references unknown pack {member!r}")
     return data
 
@@ -1204,8 +1204,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     if args.pack:
-        for line in pack_recommend_warnings(load_packs(root), args.pack):
-            print(line, file=sys.stderr)
+        try:
+            for line in pack_recommend_warnings(load_packs(root), args.pack):
+                print(line, file=sys.stderr)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     all_issues: list[str] = []
     for host in hosts:
