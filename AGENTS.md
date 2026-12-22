@@ -12,7 +12,7 @@ Public repo: everything committed, pushed or written in a PR is published. No pe
 
 ## Commands (Python 3.10+, stdlib only)
 - Build: `python -B scripts/build.py --host all --pack all --write-repo-files`
-- Determinism check, only after a build on the current branch (without `dist/`, or after switching branches, every host reports DRIFT): `python -B scripts/build.py --host all --pack all --check`
+- Determinism check, only after a build on the current branch (without `dist/` every host reports DRIFT; switching branches may leave stale bundles): `python -B scripts/build.py --host all --pack all --check`
 - Budgets: `python -B scripts/check_budgets.py`
 - Changelog entries: `python -B scripts/changelog.py check`
 - Tests: `python -B -m unittest discover -s hooks/tests -v` (targeted module: `PYTHONPATH=hooks/tests python -B -m unittest <module> -v`; stage new files with `git add` before running `test_layout`, since `merge_sim.py` snapshots tracked files only)
