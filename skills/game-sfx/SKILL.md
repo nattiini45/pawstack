@@ -1,7 +1,6 @@
 ---
 name: game-sfx
 description: Load before making or placing game sound effects. Map the action beat by beat, source offline from Lumina SFX at a pinned commit, owner picks.
-pack: audio-dev
 ---
 <!-- Adapted from sonilo-skills (MIT), github.com/sonilo-ai/skills at d903cb4, its sfx-prompting.md reference (the action-map method, steps 1-2). Licence notice: NOTICE.md in this skill's folder. Lumina SFX is linked at a pinned commit and run from its own checkout; none of its text, code or sounds is copied. -->
 # Game SFX

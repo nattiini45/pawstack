@@ -1,7 +1,6 @@
 ---
 name: architect
 description: Load before non-trivial code where the shape matters. Trace the systems touched, sketch two designs, pick by state ownership and caller load.
-pack: design-and-plan
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Architect

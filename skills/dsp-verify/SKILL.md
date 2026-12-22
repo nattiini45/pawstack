@@ -1,7 +1,6 @@
 ---
 name: dsp-verify
 description: Load to measure a DSP change instead of asserting it. Aliasing, transfer curve, clicks, NaN, block-size invariance and latency null tests.
-pack: audio-dev
 ---
 <!-- Adapted from audio-dsp-skills (MIT), github.com/cwalo/audio-dsp-skills at f9adc73, skills/audio-dsp (workflow and gates condensed; scripts/dsp_harness.py modified and references/verification.md adapted). Licence notice: NOTICE.md in this skill's folder. -->
 # DSP verify

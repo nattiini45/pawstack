@@ -1,7 +1,6 @@
 ---
 name: memory-migration
 description: Load before migrating agent memory across profiles. Checksummed snapshot, idempotent dry-run, coverage ledger, fresh-session canary, restore test.
-pack: hermes-ops
 manual_only: true
 ---
 # Memory migration

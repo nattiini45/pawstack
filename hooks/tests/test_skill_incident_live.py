@@ -595,7 +595,7 @@ class TestIncidentLiveSkill(unittest.TestCase):
         self.assertNotIn("incident-live", packs["manual_only"])
         body = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
         fields = paw_build.parse_frontmatter(body, "incident-live")[0]
-        self.assertEqual(fields["pack"], "ops-and-platform")
+        self.assertNotIn("pack", fields)
         self.assertLessEqual(len(fields["description"]), 160)
         self.assertLessEqual(len(paw_build.description_lead(fields["description"])), 57)
         self.assertLessEqual(len(body.split("---", 2)[2].lstrip("\n").encode("utf-8")), 3072)

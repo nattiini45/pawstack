@@ -1,7 +1,6 @@
 ---
 name: test-value
 description: Load to judge whether a test earns its place. Which mistake fails it, does a valid refactor, what catches it already; add, reuse, merge or retire.
-pack: verify-and-qa
 ---
 <!-- Adapted from test-value (MIT), github.com/tt-a1i/archify at fdca69d, and the determinism gate of e2e (Apache-2.0), github.com/e2e-inc/e2e at ef4aa3a. Licence notices: NOTICE.md in this skill's folder. -->
 # Test value

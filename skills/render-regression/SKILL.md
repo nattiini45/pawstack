@@ -1,7 +1,6 @@
 ---
 name: render-regression
 description: Load before changing an instrument, plugin or mix render. Golden-file null tests with a dBFS tolerance, CI exit codes and reviewed golden updates.
-pack: audio-dev
 ---
 # Render regression
 

@@ -1,7 +1,6 @@
 ---
 name: fanout-and-swarm
 description: Load before running parallel agents or subagents. Own files disjointly, preflight models, canary first, gate every result yourself.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Fan-out and swarm

@@ -1,7 +1,6 @@
 ---
 name: pixel-character-craft
 description: Load to make pixel-art character sprite sheets. CC0 pose mannequins, any image generator, gated extraction, PNG plus JSON atlas for any engine.
-pack: game-and-media
 ---
 <!-- Adapted from Pixel Barista (MIT; CC0-1.0 art), github.com/cayden970207/nb3-pixel-character-craft at 519beae. Licence notice: NOTICE.md in this skill's folder. -->
 # Pixel character craft

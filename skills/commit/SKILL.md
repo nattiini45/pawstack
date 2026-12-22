@@ -1,7 +1,6 @@
 ---
 name: commit
 description: Load when asked to commit, push or open a PR. Sort the tree, stage by name, scan the diff, match repo style, run the local gate, read back.
-pack: core
 ---
 # Commit
 1. `git status`: sort every entry into this change, earlier work that belongs with it, and local-only. "Commit" means the whole change; ask only about the unclear entries.

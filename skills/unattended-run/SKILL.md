@@ -1,7 +1,6 @@
 ---
 name: unattended-run
 description: Load when a run continues without the owner watching. Falsifiable finish, real-mode preflight, canary, real wakes, ledger, catch-up.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Unattended run

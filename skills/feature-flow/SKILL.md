@@ -1,7 +1,6 @@
 ---
 name: feature-flow
 description: Load to take a feature from idea to reviewed code. Clarify, spec, test-first slices, two-axis review, retro, via pinned upstream skills or fallback.
-pack: engineering-flow
 ---
 <!-- pawstack's own wording. Routes to github.com/mattpocock/skills@5863806dd4e15c63174bee4e7515a4256792ecfa (MIT) without bundling it; see THIRD_PARTY.md. -->
 # Feature flow

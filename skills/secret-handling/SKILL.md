@@ -1,7 +1,6 @@
 ---
 name: secret-handling
 description: Load before handling credentials or privileged access. Vault not chat, least privilege tested, rotate on exposure, expire temporary access.
-pack: meta-and-specialized
 ---
 # Secret handling
 1. Never request, repeat, paste or log a secret in chat, prompts, command arguments, skill text or commits. Use the harness vault, an OAuth or device flow, or a protected secret file; config references the file, not the value.

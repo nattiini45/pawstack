@@ -1,7 +1,6 @@
 ---
 name: audio-rt-safety
 description: Load to review audio-thread code for real-time safety. Allocations, locks, syscalls, xruns and CPU spikes, each with file:line evidence and a fix.
-pack: audio-dev
 ---
 <!-- Adapted from sonic-skills (Unlicense, public domain), github.com/kunitoki/sonic-skills at 8b6dcfe, skills/audio-dsp-review and skills/audio-performance-debug. Credit: NOTICE.md in this skill's folder. -->
 # Audio real-time safety

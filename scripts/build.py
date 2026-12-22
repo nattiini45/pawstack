@@ -712,16 +712,26 @@ SUPPORT_FILE_KINDS = {("references", ".md"), ("scripts", ".py"), ("templates", "
 SUPPORT_DIRS = ("references/", "scripts/", "templates/")
 
 
-def render_skill_support_files(skill_dir: Path, dest_prefix: str, tokens: dict[str, str], source_label: str) -> dict[str, bytes]:
+def render_skill_support_files(
+    skill_dir: Path,
+    dest_prefix: str,
+    tokens: dict[str, str],
+    source_label: str,
+    shared_root: Path | None = None,
+) -> dict[str, bytes]:
     """Ship NOTICE.md, Markdown references, Python helpers and JSON/Markdown templates under the compiled skill.
 
     Markdown resolves layout tokens like SKILL.md; other files are copied with LF endings.
+    When a skill's `references/*.md` contain `<!-- embedded-file: ` blocks and the skill does not
+    provide its own `scripts/embedded_files.py`, the canonical `scripts/embedded_files.py` from
+    `shared_root` is bundled automatically so helper code has a single source of truth.
     Symlinks, files resolving outside the skill folder, and non-UTF-8 files are refused.
     """
     out: dict[str, bytes] = {}
     if skill_dir.is_symlink():
         raise ValueError(f"{source_label}: symlinks are not shipped")
     base = skill_dir.resolve()
+    needs_embedded = False
     for p in sorted(skill_dir.rglob("*")):
         path = p.relative_to(skill_dir)
         rel = path.as_posix()
@@ -739,7 +749,15 @@ def render_skill_support_files(skill_dir: Path, dest_prefix: str, tokens: dict[s
             raise ValueError(f"{source_label}/{rel}: support files must be UTF-8 text ({exc.reason})") from None
         if p.suffix == ".md":
             text = resolve_tokens(text, tokens, f"{source_label}/{rel}")
+            if path.parts[0] == "references" and "<!-- embedded-file: " in text:
+                needs_embedded = True
         out[f"{dest_prefix}/{rel}"] = text.encode("utf-8")
+    embedded_rel = f"{dest_prefix}/scripts/embedded_files.py"
+    if needs_embedded and embedded_rel not in out and shared_root is not None:
+        canonical = shared_root / "scripts" / "embedded_files.py"
+        if canonical.is_symlink() or not canonical.is_file() or not canonical.resolve().is_relative_to(shared_root.resolve()):
+            raise ValueError(f"{source_label}: missing canonical scripts/embedded_files.py for embedded-file references")
+        out[embedded_rel] = read_utf8(canonical).encode("utf-8")
     return out
 
 
@@ -868,6 +886,8 @@ def build_host_bundle(
             raise FileNotFoundError(f"Missing canonical skill file: {src}")
         raw = read_utf8(src)
         fields, order, body = parse_frontmatter(raw, f"skills/{skill}/SKILL.md")
+        if skill not in skill_dirs and "pack" in fields:
+            raise ValueError(f"skills/{skill}/SKILL.md: remove frontmatter 'pack'; pack membership lives in packs.json only")
         fm_out = transform_skill_frontmatter(
             fields, order, skill, manifest, manual_only_set, f"{host}:skills/{skill}/SKILL.md"
         )
@@ -875,7 +895,11 @@ def build_host_bundle(
         banner = f"<!-- AUTO-GENERATED from skills/{skill}/SKILL.md — do not edit directly -->\n"
         compiled_skill = fm_out + banner + body_resolved.rstrip("\n") + "\n"
         files[f"{skills_subdir}/{skill}/SKILL.md"] = compiled_skill.encode("utf-8")
-        files.update(render_skill_support_files(src.parent, f"{skills_subdir}/{skill}", tokens, f"{host}:skills/{skill}"))
+        files.update(
+            render_skill_support_files(
+                src.parent, f"{skills_subdir}/{skill}", tokens, f"{host}:skills/{skill}", shared_root=root
+            )
+        )
         if (skill in manual_only_set or bool(fields.get("manual_only", False))) and manifest["frontmatter"].get("manual_only_policy") == "codex":
             files[f"{skills_subdir}/{skill}/agents/openai.yaml"] = b"policy:\n  allow_implicit_invocation: false\n"
 

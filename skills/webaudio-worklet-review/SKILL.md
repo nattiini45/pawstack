@@ -1,7 +1,6 @@
 ---
 name: webaudio-worklet-review
 description: Load to review Web Audio or AudioWorklet code. No allocation in process(), batched messages, Atomics for shared memory, autoplay and graph rules.
-pack: audio-dev
 ---
 <!-- Adapted from sonic-skills (Unlicense, public domain), github.com/kunitoki/sonic-skills at 8b6dcfe, skills/webaudio-review. Credit: NOTICE.md in this skill's folder. -->
 # Web Audio and AudioWorklet review

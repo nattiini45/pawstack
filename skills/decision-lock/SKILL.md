@@ -1,7 +1,6 @@
 ---
 name: decision-lock
 description: Load before coding work with open owner calls. Settle what reads can answer, ask the rest one at a time, write decisions to the repo.
-pack: design-and-plan
 ---
 <!-- Adapted in part from gstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Decision lock

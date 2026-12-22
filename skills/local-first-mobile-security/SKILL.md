@@ -1,7 +1,6 @@
 ---
 name: local-first-mobile-security
 description: Load when changing local-first mobile trust boundaries. Deep links, files, restore, local storage and permissions, tested with hostile inputs.
-pack: mobile-and-store
 ---
 # Local-first mobile security
 1. Enumerate on-device boundaries: intents and deep links, shared files, backup and restore, database rows, provider output, calendar or cloud side effects, sync endpoints, the build pipeline.

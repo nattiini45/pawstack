@@ -94,7 +94,9 @@ class TestEvalBlind(unittest.TestCase):
 
         head = (self.SKILLS / "eval-blind" / "SKILL.md").read_text(encoding="utf-8")
         front = head.split("---", 2)[1]
-        self.assertIn("pack: meta-and-specialized", front)
+        self.assertNotIn("pack:", front)
+        packs = json.loads((self.ROOT / "packs.json").read_text(encoding="utf-8"))
+        self.assertIn("eval-blind", packs["packs"]["meta-and-specialized"]["skills"])
         self.assertIn("manual_only: true", front)
         for f in (self.SKILLS / "eval-blind").rglob("*"):
             if f.is_file() and f.suffix in (".py", ".md") and f.name != "NOTICE.md":

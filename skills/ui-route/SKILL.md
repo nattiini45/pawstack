@@ -1,7 +1,6 @@
 ---
 name: ui-route
 description: Load before web UI or design work. Routes platform, component and design questions to the right guide. Not for backend, infra or native apps.
-pack: web-ui
 ---
 <!-- pawstack's own wording. Routes to github.com/GoogleChrome/modern-web-guidance@4dd968349e54ca45a05dd5c818fb035c9054b022, github.com/vercel-labs/ui@c53df2f45c7502bebf0f52619dfe75007a309eb6 and github.com/pbakaus/impeccable@924bbd194d02e5e15a227e75b5901fb0d7a4ecad (all Apache-2.0) without bundling them; see THIRD_PARTY.md. -->
 # UI route

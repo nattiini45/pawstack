@@ -26,7 +26,7 @@ class TestFirstPrinciplesSkill(unittest.TestCase):
         self.assertNotIn("first-principles", packs["manual_only"])
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         front = text.split("---", 2)[1]
-        self.assertIn("pack: design-and-plan", front)
+        self.assertNotIn("pack:", front)
         self.assertNotIn("manual_only", front)
 
     def test_notice_matches_the_credit_file(self) -> None:

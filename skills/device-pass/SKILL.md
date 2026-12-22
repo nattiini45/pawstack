@@ -1,7 +1,6 @@
 ---
 name: device-pass
 description: Load before testing on a phone, tablet or emulator. Get the window, touch only the test package, compare A/B, leave the device clean.
-pack: verify-and-qa
 ---
 # Device pass
 1. Get the go and the window ("the phone is yours until ..."). A connected device is for what the latest message said, not for the last handoff's next step.

@@ -1,7 +1,6 @@
 ---
 name: verify-app
 description: Load to prove done on the real user path. Drive the shipped thing, check the check with a planted failure, keep it as a repo verify step.
-pack: verify-and-qa
 ---
 <!-- Adapted in part from pstack (MIT) and gstack (MIT). Licence notices: THIRD_PARTY.md at the repo root. -->
 # Verify app

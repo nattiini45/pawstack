@@ -1,7 +1,6 @@
 ---
 name: plugin-format-review
 description: Load to review or build a VST3, CLAP or AU plugin. Thread rules, buses, latency, bypass, stable parameter ids, versioned state and validators.
-pack: audio-dev
 ---
 <!-- Adapted from sonic-skills (Unlicense, public domain) at 8b6dcfe (vst3-review, clap-review, au-review), clap-ai-skills (MIT) at 8a3b576 and audio-skills (MIT) at 24d961b (audio-parameters). Licence notices: NOTICE.md in this skill's folder. -->
 # Plugin format review

@@ -1,7 +1,6 @@
 ---
 name: ui-gate
 description: Load before showing a web page for look review. Playwright gate at 3 widths and dark: states, motion, keyboard, copy, contrast, layout.
-pack: web-ui
 ---
 <!-- Adapted in part from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/frontend-rails. Licence notice: NOTICE.md in this skill's folder. -->
 # UI gate

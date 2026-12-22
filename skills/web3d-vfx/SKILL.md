@@ -1,7 +1,6 @@
 ---
 name: web3d-vfx
 description: Load before building combat or ability VFX in web 3D. Anticipation, impact and linger timing, one curve, pooling, budgets, proof in motion.
-pack: game-and-media
 ---
 <!-- Adapted from threejs-game-skills (MIT), github.com/majidmanzarpour/threejs-game-skills at def2d5b, skills/threejs-aaa-vfx-builder. Licence notice: NOTICE.md in this skill's folder. -->
 # Web 3D VFX

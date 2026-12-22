@@ -5889,14 +5889,16 @@ class TestPixelBaristaSkills(unittest.TestCase):
                     self.assertIn("NOTICE.md in this skill's folder", f.read_text(encoding="utf-8"), str(f))
 
     def test_embedded_engine_files_verify_and_an_edited_block_fails(self) -> None:
-        copies = {(self.ROOT / "skills" / s / "scripts" / "embedded_files.py").read_bytes() for s in self.SKILLS}
-        self.assertEqual(len(copies), 1, "embedded_files.py copies differ between the pixel skills")
+        tool = self.ROOT / "scripts" / "embedded_files.py"
+        self.assertTrue(tool.is_file(), "canonical scripts/embedded_files.py must exist")
+        for s in self.SKILLS:
+            self.assertFalse((self.ROOT / "skills" / s / "scripts" / "embedded_files.py").exists(), s)
         checked = []
         for skill in self.SKILLS:
             for md in sorted((self.ROOT / "skills" / skill / "references").glob("*.md")):
                 if "<!-- embedded-file: " not in md.read_text(encoding="utf-8"):
                     continue
-                r = self.run_skill(skill, "embedded_files.py", "check", str(md))
+                r = _run_py(tool, ["check", str(md)], cwd=str(self.tmp))
                 self.assertEqual(r.returncode, 0, f"{md}: {r.stderr}")
                 checked.append(md)
         self.assertGreater(len(checked), 0, "no embedded files found: the check tested nothing")
@@ -5905,11 +5907,11 @@ class TestPixelBaristaSkills(unittest.TestCase):
         body = text.index("\n", text.index("\n", marker) + 1) + 1
         tampered = self.tmp / "tampered.md"
         tampered.write_text(text[:body] + "x" + text[body:], encoding="utf-8")
-        r = self.run_skill("pixel-character-craft", "embedded_files.py", "check", str(tampered))
+        r = _run_py(tool, ["check", str(tampered)], cwd=str(self.tmp))
         self.assertEqual(r.returncode, 1, r.stderr)
         unsafe = self.tmp / "unsafe.md"
         unsafe.write_text("<!-- embedded-file: ../x.gd sha256=" + "0" * 64 + " -->\n```\nx\n```\n", encoding="utf-8")
-        r = self.run_skill("pixel-character-craft", "embedded_files.py", "extract", str(unsafe), "--out", str(self.tmp / "o"))
+        r = _run_py(tool, ["extract", str(unsafe), "--out", str(self.tmp / "o")], cwd=str(self.tmp))
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertFalse((self.tmp / "x.gd").exists())
 
@@ -8175,7 +8177,7 @@ class TestAudioDevSkills(unittest.TestCase):
         self.assertIsNone(packs["audio-dev"]["hosts"])
         for skill in packs["audio-dev"]["skills"]:
             head = (self.SKILLS / skill / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
-            self.assertIn("pack: audio-dev", head, skill)
+            self.assertNotIn("pack:", head, skill)
 
     def test_each_adapted_skill_carries_every_source_licence_and_names_its_commit(self) -> None:
         lic = self.licences()

@@ -1,7 +1,6 @@
 ---
 name: game-terms
 description: Load when a game or 3D term is unclear ("what's X?"). Offline glossary of 338 terms with aliases, symptoms, playable demos and the next workflow.
-pack: game-and-media
 ---
 <!-- Glossary meanings adapted from z-stack (MIT); see references/glossary.md and NOTICE.md in this skill's folder. -->
 # Game terms

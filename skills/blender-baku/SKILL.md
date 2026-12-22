@@ -1,7 +1,6 @@
 ---
 name: blender-baku
 description: Load for Blender scene work through Baku's ba CLI. Named session, snapshots, contact sheet, save to a new path; plain headless Blender when ba is missing.
-pack: game-and-media
 ---
 <!-- pawstack's own wording. Runs Baku (github.com/anomalyco/baku, GPL-3.0-or-later) as a separate program; none of its text, code or skill is copied. See THIRD_PARTY.md. -->
 # Blender with Baku

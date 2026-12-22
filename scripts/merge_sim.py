@@ -159,7 +159,6 @@ def register_in_packs(repo: Path, name: str, pack: str, manual: bool) -> None:
 
 def skill_files(repo: Path, name: str, pack: str, manual: bool) -> None:
     head = [f"name: {name}", f"description: Load to check {name.split('-')[1]} assets. Simulated skill for the merge test, never shipped."]
-    head.append(f"pack: {pack}")
     if manual:
         head.append("manual_only: true")
     write(repo, f"skills/{name}/SKILL.md", "---\n" + "\n".join(head) + f"\n---\n# {name}\n\n1. Read the asset.\n2. Report what fails.\n")

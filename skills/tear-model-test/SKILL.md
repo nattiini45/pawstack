@@ -1,7 +1,6 @@
 ---
 name: tear-model-test
 description: Load for stateful, concurrent or sync code. Model it with Tear, run seeded action orderings against invariants, shrink failures, keep the replay as a test.
-pack: verify-and-qa
 ---
 <!-- Upstream tool: https://github.com/anomalyco/tear (npm @anomaly/tear, MIT). Written for pawstack; no upstream text copied. -->
 # Tear model test

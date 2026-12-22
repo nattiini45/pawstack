@@ -1,7 +1,6 @@
 ---
 name: game-audit
 description: Load to audit a game against 308 craft terms. HAVE/PARTIAL/MISSING with file:line evidence, then a phased plan with switches, costs and checks.
-pack: game-and-media
 ---
 <!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-audit. Licence notice: NOTICE.md in this skill's folder. -->
 # Game audit

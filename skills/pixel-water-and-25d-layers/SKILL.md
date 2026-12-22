@@ -1,7 +1,6 @@
 ---
 name: pixel-water-and-25d-layers
 description: Load before animating water in a pixel-art scene. Stepped pixel water, walk SDF and 2.5D depth layers, reference renders and port checks for any engine.
-pack: game-and-media
 ---
 <!-- Adapted from Pixel Barista (MIT; CC0-1.0 art), github.com/cayden970207/pixel-water-and-25d-layers at d6106a2. Licence notice: NOTICE.md in this skill's folder. -->
 # Pixel water and 2.5D layers

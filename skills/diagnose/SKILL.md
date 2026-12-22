@@ -1,7 +1,6 @@
 ---
 name: diagnose
 description: Load for a bug, regression or repeated failure. Reproduce, baseline, one falsifiable hypothesis at a time, then fix the whole class with a guard.
-pack: verify-and-qa
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Diagnose

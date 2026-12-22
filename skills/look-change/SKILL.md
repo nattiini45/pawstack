@@ -1,7 +1,6 @@
 ---
 name: look-change
 description: Load before changing anything the owner sees or hears. Mix/master included. Variants first, real-build before/after, best-so-far ratchet, owner picks.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Look change

@@ -1,7 +1,6 @@
 ---
 name: prune
 description: Use to delete dead code, complexity or redundant tests. Pin behaviour, cut on a branch with before/after tables; tests mode needs an owner go.
-pack: verify-and-qa
 manual_only: true
 ---
 <!-- Adapted from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/prune-dead, skills/prune-complexity and skills/prune-tests (three modes; no fixed targets; branch, tables and owner gate added). Licence notice: NOTICE.md in this skill's folder. -->

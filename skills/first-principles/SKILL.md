@@ -1,7 +1,6 @@
 ---
 name: first-principles
 description: Load for a stuck or costly decision. Split facts from assumptions, break the load-bearing ones, build three options, test the best option's key assumption.
-pack: design-and-plan
 ---
 <!-- Adapted from sorrycc/skills (MIT), github.com/sorrycc/skills at 46dcafc, skills/first-principles (owner questions routed through the ask ladder, beliefs labelled with pawstack's evidence labels). Licence notice: NOTICE.md in this skill's folder. -->
 # First principles

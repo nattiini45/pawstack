@@ -1,7 +1,6 @@
 ---
 name: music-model-colab-run
 description: Load to generate songs with an open music model on Colab. Pick model and GPU tier, pin weights, seed, log time and cost, one provenance file per song.
-pack: audio-dev
 ---
 # Music model run on Colab
 

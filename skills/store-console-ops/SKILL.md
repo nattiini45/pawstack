@@ -1,7 +1,6 @@
 ---
 name: store-console-ops
 description: Load before app store console or release submission work. Declarations read from code, signed artifact proof, owner go before anything public.
-pack: mobile-and-store
 manual_only: true
 ---
 # Store console ops

@@ -87,7 +87,7 @@ class _TempRepo(unittest.TestCase):
 
     def add_skill(self, root: Path, name: str, pack: str, extra: str = "", manual: bool = False) -> None:
         _write(root / "skills" / name / "SKILL.md",
-               f"---\nname: {name}\ndescription: Load to check a fixture. Test skill only.\npack: {pack}\n{extra}---\n# {name}\n\n1. Check.\n")
+               f"---\nname: {name}\ndescription: Load to check a fixture. Test skill only.\n{extra}---\n# {name}\n\n1. Check.\n")
         packs_path = root / "packs.json"
         data = json.loads(packs_path.read_text(encoding="utf-8"))
         data["packs"][pack]["skills"].append(name)
@@ -106,6 +106,54 @@ class TestPackCountsAndListing(_TempRepo):
         self.assertTrue(set(data["manual_only"]) <= set(on_disk))
         self.assertIn("ship-deploy", data["manual_only"])
         self.assertNotIn("paid-spend", data["manual_only"])
+
+    def test_no_duplicate_helper_files_across_skills_and_shared_embedded_files_ships(self) -> None:
+        import hashlib
+
+        canonical = ROOT / "scripts" / "embedded_files.py"
+        self.assertTrue(canonical.is_file(), "canonical scripts/embedded_files.py must live at repo root")
+        seen: dict[str, str] = {}
+        dups: list[tuple[str, str]] = []
+        for p in sorted((ROOT / "skills").rglob("*")):
+            if not p.is_file() or p.name in ("SKILL.md", "NOTICE.md") or "__pycache__" in p.parts:
+                continue
+            rel = p.relative_to(ROOT / "skills").as_posix()
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            if digest in seen:
+                dups.append((seen[digest], rel))
+            else:
+                seen[digest] = rel
+        self.assertEqual(dups, [], f"duplicate support files across skills: {dups}")
+
+        bundle = paw_build.build_host_bundle(ROOT, "claude-code", "all")
+        expected_bytes = canonical.read_bytes().replace(b"\r\n", b"\n")
+        embedded_skills = [
+            d.name for d in sorted((ROOT / "skills").iterdir())
+            if (d / "references").is_dir()
+            and any("<!-- embedded-file: " in md.read_text(encoding="utf-8") for md in (d / "references").glob("*.md"))
+        ]
+        self.assertGreaterEqual(len(embedded_skills), 4)
+        for skill in embedded_skills:
+            self.assertFalse((ROOT / "skills" / skill / "scripts" / "embedded_files.py").exists(), skill)
+            self.assertEqual(bundle.get(f"skills/{skill}/scripts/embedded_files.py"), expected_bytes, skill)
+
+    def test_skills_have_no_stale_pack_frontmatter(self) -> None:
+        for sf in sorted((ROOT / "skills").glob("*/SKILL.md")):
+            fields, _, _ = paw_build.parse_frontmatter(sf.read_text(encoding="utf-8"), sf.parent.name)
+            self.assertNotIn("pack", fields, f"{sf.relative_to(ROOT)}: pack belongs in packs.json only")
+        root = self.copy_repo()
+        self.add_skill(root, "fixture-stale-pack", "core", extra="pack: core\n")
+        with self.assertRaisesRegex(ValueError, "pack.*packs\\.json"):
+            paw_build.build_host_bundle(root, "claude-code", "core")
+
+    def test_check_budgets_reports_codex_skill_listing_headroom(self) -> None:
+        r = _run(ROOT / "scripts" / "check_budgets.py", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertIn("codex_listing_tokens", report)
+        self.assertIn("codex_listing_budget", report)
+        self.assertIn("codex_listing_cap", report)
+        self.assertLessEqual(report["codex_listing_tokens"], report["codex_listing_cap"])
 
     def test_os_metadata_files_in_credit_and_rule_directories_are_ignored(self) -> None:
         for rel, call in (("third_party", lambda r: paw_build.build_host_bundle(r, "codex", "core")),

@@ -1,7 +1,6 @@
 ---
 name: media-qa
 description: Load before approving audio, video or animation. Lossless audio, real-fps video, seam, sync and level checks, never GIF or compressed proxies.
-pack: game-and-media
 ---
 # Media QA
 1. Get sign-off on the script, storyboard or cheap variants before spending generation credits. Read the free or subscription quota and name the API cost before switching to a paid route (`paid-spend`, ops-and-platform pack).

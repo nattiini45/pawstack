@@ -1,7 +1,6 @@
 ---
 name: browser-handoff
 description: Load when a browser step needs the owner. Login, 2FA, CAPTCHA, upload or download walls. Finish the rest, park the tab, hand over one action.
-pack: ops-and-platform
 ---
 # Browser handoff
 1. Stop on the first hard block: a permission prompt, an interrupted download with no path, a CAPTCHA or anti-bot gate, a 2FA or login wall, a missing DevTools port. Never loop, work around it, or solve a CAPTCHA.

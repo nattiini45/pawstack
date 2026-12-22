@@ -1,7 +1,6 @@
 ---
 name: review
 description: Load to review a diff or act on review findings. Prove findings by run, fix the real ones with failing tests, push once per round.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT) and gstack (MIT). Licence notices: THIRD_PARTY.md at the repo root. -->
 # Review

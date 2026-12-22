@@ -1,7 +1,6 @@
 ---
 name: game-lookdev
 description: Load before lighting, material or post work on a 3D scene. Pick only the tech the game needs, switch-gate it, three capture-and-critique rounds.
-pack: game-and-media
 ---
 <!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/game-cinematic. Licence notice: NOTICE.md in this skill's folder. -->
 # Game lookdev

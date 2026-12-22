@@ -1,7 +1,6 @@
 ---
 name: sfz-instrument-build
 description: Load to build an SFZ or Decent Sampler instrument. Naming, key and velocity maps, round robins, loop points, lint and a test render.
-pack: audio-dev
 ---
 # SFZ instrument build
 

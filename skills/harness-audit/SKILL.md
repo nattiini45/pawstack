@@ -1,7 +1,6 @@
 ---
 name: harness-audit
 description: Load before changing an adapter, hook or harness. Evidence checklists for long commands, compaction, context cost and orphan cleanup.
-pack: meta-and-specialized
 ---
 <!-- pawstack's own wording; adapted from mcode-stack (MIT), github.com/MiniMax-AI/mcode-stack at 0db1b4f, stacks/ronny. Licence notice: NOTICE.md in this skill's folder. -->
 # Harness audit

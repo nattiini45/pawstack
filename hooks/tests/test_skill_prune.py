@@ -26,7 +26,7 @@ class TestPruneSkill(unittest.TestCase):
         self.assertIn("prune", packs["manual_only"])
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         front = text.split("---", 2)[1]
-        self.assertIn("pack: verify-and-qa", front)
+        self.assertNotIn("pack:", front)
         self.assertIn("manual_only: true", front)
 
     def test_notice_matches_the_credit_file(self) -> None:

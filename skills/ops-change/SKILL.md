@@ -1,7 +1,6 @@
 ---
 name: ops-change
 description: Load before changing a service, server or config. Also user-level agent setup. Log, back up, prove the safety fact by run, read back.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Ops change

@@ -1,7 +1,6 @@
 ---
 name: pickup
 description: Load to resume work after a pause or compaction. Rebuild state from git, PRs, jobs and live systems, and verify inherited claims first.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Pickup

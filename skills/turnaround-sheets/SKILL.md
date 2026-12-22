@@ -1,7 +1,6 @@
 ---
 name: turnaround-sheets
 description: Load before making 4-view model or rig reference sheets. Anchor-first generation, pose rules per body type, pixel alignment and a drift check.
-pack: game-and-media
 ---
 <!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/tpose-turnaround and skills/bird (turnaround sets). Licence notice: NOTICE.md in this skill's folder. -->
 # Turnaround sheets

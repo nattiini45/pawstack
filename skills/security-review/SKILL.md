@@ -1,7 +1,6 @@
 ---
 name: security-review
 description: Load for a security review or a pre-ship threat model. Boundary and result per finding, pinned Cloudflare audit guidance or a fallback.
-pack: verify-and-qa
 ---
 <!-- pawstack's own wording. Routes to github.com/cloudflare/security-audit-skill@ff8913ca900023b4b50b7d0db54fb9c321d7d29f (MIT) without bundling it; the threat model is adapted from oh-my-hermes (MIT) at 9290cd3. Licence notices: NOTICE.md in this skill's folder. -->
 # Security review

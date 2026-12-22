@@ -1,7 +1,6 @@
 ---
 name: hand-off
 description: Load before stopping or passing work to another agent. Park jobs, land work in progress, write a handoff a cold-start agent can verify.
-pack: core
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Hand-off

@@ -1,7 +1,6 @@
 ---
 name: bird-rig
 description: Load before rigging a bird from two meshes. Dual-mesh Blender rig, 52 bones, six actions, audio sync, seven critique sheets, demo MP4.
-pack: game-and-media
 ---
 <!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: NOTICE.md in this skill's folder. -->
 # Bird rig

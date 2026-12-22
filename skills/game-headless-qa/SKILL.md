@@ -1,7 +1,6 @@
 ---
 name: game-headless-qa
 description: Load before headless engine tests, imports or perf work. Pinned engine, positive smoke markers, non-vacuous fixtures, OS parity, leak baselines.
-pack: game-and-media
 ---
 # Game headless QA
 1. Pin the engine version and verify the binary or package hash. Never silently substitute a newer engine.
