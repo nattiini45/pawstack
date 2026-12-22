@@ -1157,6 +1157,45 @@ class TestSharedDocs(unittest.TestCase):
             self.assertNotRegex(text, r"build\.py --host devin(?! --pack all)", name)
             self.assertIn("build.py --host all --pack all --write-repo-files", text, name)
 
+    def test_readme_credits_every_third_party_origin(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import upstream_refs
+        finally:
+            sys.path.pop(0)
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        repo_re = re.compile(r"github\.com/[\w.-]+/[\w.-]+")
+        expected_origins: dict[str, set[str]] = {}
+
+        def record(origin: str, source: str) -> None:
+            expected_origins.setdefault(origin.rstrip(".,;:)"), set()).add(source)
+
+        for match in repo_re.findall((ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")):
+            record(match, "THIRD_PARTY.md")
+        record("gamedev-atlas.pages.dev", "THIRD_PARTY.md")
+        record("github.com/anomalyco/tear", "skills/tear-model-test/SKILL.md")
+
+        credits = paw_build.per_change_files(ROOT, "third_party")
+        self.assertTrue(credits)
+        missing_credits: list[str] = []
+        for rel, raw in credits:
+            for match in repo_re.findall(raw.decode("utf-8")):
+                record(match, rel)
+            if not re.search(re.escape(rel) + r"(?![\w.-])", readme):
+                missing_credits.append(rel)
+
+        for family, pin in upstream_refs.PINS.items():
+            record(pin["url"].removeprefix("https://"), f"scripts/upstream_refs.py ({family})")
+
+        missing_origins = [
+            f"{origin} (from {', '.join(sorted(sources))})"
+            for origin, sources in sorted(expected_origins.items(), key=lambda kv: kv[0].lower())
+            if not re.search(re.escape(origin) + r"(?![\w.-])", readme)
+        ]
+        self.assertEqual(missing_credits, [], "README.md is missing credit file links:\n" + "\n".join(missing_credits))
+        self.assertEqual(missing_origins, [], "README.md is missing origins:\n" + "\n".join(missing_origins))
+
 
 class TestTwoSkillPullRequestsMerge(_TempRepo):
     def git_fixture(self) -> Path:
