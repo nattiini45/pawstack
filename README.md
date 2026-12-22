@@ -150,14 +150,17 @@ Because Devin reads the repository, the plugin files are committed: `.devin-plug
 
 ### Install in Antigravity
 
-Pawstack ships a self-contained native Antigravity plugin at `plugins/pawstack/` (`plugin.json`, root `hooks.json`, `rules/AGENTS.md`, every host-compatible skill pack, `hooks/`, `scripts/`, `templates/`, `LICENSE`, `THIRD_PARTY.md`, and `third_party/`).
+Pawstack ships modular native Antigravity plugins under `plugins/` so everyday sessions stay lean instead of loading every domain vertical at once:
 
-- **From this checkout (via `plugins.json`):** add `{"entries": [{"path": "<path-to-pawstack>/plugins"}]}` to `~/.gemini/config/plugins.json` (global) or `.agents/plugins.json` (workspace). Point `path` at the parent `plugins/` directory, since Antigravity scans each entry one level deep. The `SessionStart` hook injects the loaded `PAWSTACK_PLUGIN_ROOT` so `<PAWSTACK_PLUGIN_ROOT>` references in rules, worker briefs, and helper commands resolve directly inside this checkout with no separate global install.
-- **Copy into the global plugin folder (any pack selection):** run `python -B scripts/install.py --host antigravity --pack all` (default: `~/.gemini/config/plugins/pawstack`). For existing flat installs under `~/.gemini/config`, run `python -B scripts/install.py --host antigravity --uninstall --target-dir ~/.gemini/config` first so rules, skills, and hooks are not loaded twice.
+- **`plugins/pawstack/` (enabled by default):** always-on `rules/AGENTS.md`, root `hooks.json`, general engineering playbooks (`dev` profile: `core` + `design-and-plan`, `engineering-flow`, `web-ui`, `verify-and-qa` incl. `media-qa`, `ops-and-platform`, `meta-and-specialized`), `hooks/`, `scripts/`, `templates/`, and notices.
+- **Opt-in domain add-ons (`"disabled": true` in `plugin.json`, skills + notices only — no duplicate rules or hooks):** `plugins/pawstack-game/` (`game-3d`), `plugins/pawstack-pixel-art/` (`pixel-art`), `plugins/pawstack-audio/` (`audio-dev`), `plugins/pawstack-mobile/` (`mobile-and-store`), and `plugins/pawstack-rigs/` (`blender-rigs`).
+
+- **From this checkout (via `plugins.json`):** add `{"entries": [{"path": "<path-to-pawstack>/plugins"}]}` to `~/.gemini/config/plugins.json` (global) or `.agents/plugins.json` (workspace). Point `path` at the parent `plugins/` directory, since Antigravity scans each entry one level deep. Only `pawstack` loads automatically; the five domain add-ons appear in Antigravity's plugin list switched off until you toggle them on in Settings or via `agy plugin enable pawstack-audio` (or filter per workspace with `include_only`). The `SessionStart` hook injects the loaded `PAWSTACK_PLUGIN_ROOT` so `<PAWSTACK_PLUGIN_ROOT>` references in rules, worker briefs, and helper commands resolve directly inside this checkout with no separate global install.
+- **Copy into the global plugin folder (any pack or profile):** run `python -B scripts/install.py --host antigravity --pack dev` (default: `~/.gemini/config/plugins/pawstack`; pass `--pack core`, `--pack audio`, `--pack game`, or `--pack all` as needed). For existing flat installs under `~/.gemini/config`, run `python -B scripts/install.py --host antigravity --uninstall --target-dir ~/.gemini/config` first so rules, skills, and hooks are not loaded twice.
 
 `plugins/pawstack/hooks.json` uses relative `./hooks/shims/antigravity.py` paths (Antigravity runs plugin hooks with the plugin directory as cwd). Note that `python` must be on `PATH` when using the committed plugin directly; `hooks.json` covers `SessionStart`, `PreToolUse` (`run_command`, `write_file`/`edit_file`/`read_file`, `write_to_file`/`replace_file_content`/`view_file`, `swarm`, `invoke_subagent`, `run_workflow`), and `Stop`.
 
-Because `plugins/pawstack/` is committed, rebuild it after changing shared rules, skills, hooks, or `adapters/antigravity/`: run `python -B scripts/build.py --host all --pack all --write-repo-files` and commit the result; `build.py --host all --pack all --check` catches drift.
+Because `plugins/` is committed, rebuild it after changing shared rules, skills, hooks, or `adapters/antigravity/`: run `python -B scripts/build.py --host all --pack all --write-repo-files` and commit the result; `build.py --host all --pack all --check` catches drift.
 
 ### External pack sources
 

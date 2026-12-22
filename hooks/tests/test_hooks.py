@@ -9001,17 +9001,23 @@ class AntigravityRepoPluginTests(unittest.TestCase):
 
     def test_committed_plugin_bundle_matches_compiler(self) -> None:
         paw_build = self.build()
-        plugin_dir = self.ROOT / "plugins" / "pawstack"
+        plugins_root = self.ROOT / "plugins"
+        plugin_dir = plugins_root / "pawstack"
         manifest = json.loads((self.ROOT / "adapters" / "antigravity" / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["paths"]["rules_file"], "rules/AGENTS.md")
         self.assertEqual(manifest["install"]["default_target"], "~/.gemini/config/plugins/pawstack")
         self.assertEqual(manifest["install"].get("portable_root"), "<PAWSTACK_PLUGIN_ROOT>")
-        self.assertEqual(manifest["repo_files"]["pack"], "all")
-        self.assertNotIn("build-manifest.json", manifest["repo_files"]["map"])
-        self.assertNotIn("rules-table.md", manifest["repo_files"]["map"])
+
+        specs = manifest["repo_files"]
+        self.assertIsInstance(specs, list, "Antigravity repo_files should ship modular plugins")
+        for spec in specs:
+            self.assertNotIn("build-manifest.json", spec["map"])
+            self.assertNotIn("rules-table.md", spec["map"])
+        self.assertEqual(specs[0]["pack"], "dev")
 
         plugin_json = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin_json["name"], "pawstack")
+        self.assertFalse(plugin_json.get("disabled", False))
         for forbidden in ("apps", "mcpServers", "skills", "hooks"):
             self.assertNotIn(forbidden, plugin_json)
 
@@ -9028,16 +9034,82 @@ class AntigravityRepoPluginTests(unittest.TestCase):
         self.assertIn("<PAWSTACK_PLUGIN_ROOT>", rules)
         self.assertLessEqual(len(rules.encode("utf-8")), 7_500)
 
-        expected_skills = sorted(paw_build.resolve_pack_skills(paw_build.load_packs(self.ROOT), "all", host="antigravity"))
-        committed_skills = sorted(p.parent.name for p in (plugin_dir / "skills").glob("*/SKILL.md"))
-        self.assertEqual(committed_skills, expected_skills)
+        packs_data = paw_build.load_packs(self.ROOT)
+        dev_expected = sorted(paw_build.resolve_pack_skills(packs_data, "dev", host="antigravity"))
+        dev_committed = sorted(p.parent.name for p in (plugin_dir / "skills").glob("*/SKILL.md"))
+        self.assertEqual(dev_committed, dev_expected)
         for rel in ("hooks/shims/antigravity.py", "scripts/upstream_refs.py", "LICENSE", "THIRD_PARTY.md"):
             self.assertTrue((plugin_dir / rel).is_file(), f"missing plugins/pawstack/{rel}")
         self.assertTrue((plugin_dir / "third_party").is_dir(), "missing plugins/pawstack/third_party/")
 
+        # Modular domain add-on plugins: disabled by default, no duplicate rules/hooks, disjoint union == all host skills.
+        expected_addons = {
+            "pawstack-game": "game-3d",
+            "pawstack-pixel-art": "pixel-art",
+            "pawstack-audio": "audio-dev",
+            "pawstack-mobile": "mobile-and-store",
+            "pawstack-rigs": "blender-rigs",
+        }
+        seen_skills = list(dev_committed)
+        for dirname, pack_name in expected_addons.items():
+            adir = plugins_root / dirname
+            self.assertTrue(adir.is_dir(), f"missing modular plugin plugins/{dirname}")
+            apj = json.loads((adir / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(apj["name"], dirname)
+            self.assertIs(apj.get("disabled"), True, f"{dirname} must ship disabled by default")
+            for shared_key in ("author", "homepage", "repository"):
+                self.assertEqual(apj.get(shared_key), plugin_json.get(shared_key), f"{dirname}.{shared_key}")
+            for forbidden in ("apps", "mcpServers", "skills", "hooks"):
+                self.assertNotIn(forbidden, apj)
+            self.assertFalse((adir / "hooks.json").exists(), f"{dirname} must not duplicate hooks.json")
+            self.assertFalse((adir / "rules").exists(), f"{dirname} must not duplicate rules/")
+            for rel in ("LICENSE", "THIRD_PARTY.md"):
+                self.assertTrue((adir / rel).is_file(), f"missing plugins/{dirname}/{rel}")
+            self.assertTrue((adir / "third_party").is_dir(), f"missing plugins/{dirname}/third_party/")
+            addon_committed = sorted(p.parent.name for p in (adir / "skills").glob("*/SKILL.md"))
+            addon_expected = sorted(paw_build.resolve_pack_skills(packs_data, pack_name, host="antigravity"))
+            self.assertEqual(addon_committed, addon_expected, dirname)
+            seen_skills.extend(addon_committed)
+
+        self.assertEqual(len(seen_skills), len(set(seen_skills)), "modular plugins must partition skills disjointly")
+        self.assertEqual(
+            sorted(seen_skills),
+            sorted(paw_build.resolve_pack_skills(packs_data, "all", host="antigravity")),
+        )
+
         repo_files = paw_build.render_repo_files(self.ROOT, "antigravity")
         self.assertIsNotNone(repo_files)
         self.assertEqual(paw_build.check_repo_files(self.ROOT, "antigravity", repo_files), [])
+
+    def test_repo_files_rejects_duplicate_targets_and_bad_json_patch(self) -> None:
+        paw_build = self.build()
+        base_manifest, quirks = paw_build.load_adapter(self.ROOT, "antigravity")
+        fake_bundle = {
+            "plugin.json": b'{"name": "pawstack", "author": "pawstack contributors"}\n',
+            "skills/a/SKILL.md": b"---\nname: a\ndescription: x\n---\n",
+        }
+        cases = [
+            ("bad type", "not-a-list"),
+            ("missing map", [{"pack": "core"}]),
+            ("bad json_patch type", [{"pack": "core", "map": {"plugin.json": "p/plugin.json"}, "json_patch": []}]),
+            ("unknown json_patch key", [{"pack": "core", "map": {"plugin.json": "p/plugin.json"}, "json_patch": {"other.json": {}}}]),
+            ("dir json_patch", [{"pack": "core", "map": {"skills/": "p/skills/"}, "json_patch": {"skills/": {}}}]),
+            ("dir dest without slash", [{"pack": "core", "map": {"skills/": "p/skills"}}]),
+            ("preamble + json_patch", [{"pack": "core", "map": {"plugin.json": "p/plugin.json"}, "preamble": {"plugin.json": "//"}, "json_patch": {"plugin.json": {"name": "x"}}}]),
+            ("non-object json_patch value", [{"pack": "core", "map": {"plugin.json": "p/plugin.json"}, "json_patch": {"plugin.json": ["bad"]}}]),
+            ("duplicate target", [
+                {"pack": "core", "map": {"plugin.json": "p/plugin.json"}},
+                {"pack": "core", "map": {"plugin.json": "p/plugin.json"}},
+            ]),
+        ]
+        for label, bad_repo_files in cases:
+            m = dict(base_manifest, repo_files=bad_repo_files)
+            with (
+                mock.patch.object(paw_build, "load_adapter", return_value=(m, quirks)),
+                mock.patch.object(paw_build, "build_host_bundle", return_value=fake_bundle),
+                self.assertRaises(ValueError, msg=label),
+            ):
+                paw_build.render_repo_files(self.ROOT, "antigravity")
 
     def test_checkout_registration_resolves_resources_with_empty_global_dir(self) -> None:
         """F1: checkout-only plugin resolves worker/quirks/pre-pr/upstream_refs from loaded plugin root, even with empty global dir."""

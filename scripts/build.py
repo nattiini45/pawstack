@@ -1015,27 +1015,74 @@ def check_bundle(dest: Path, files: dict[str, bytes], host: str) -> list[str]:
     return issues
 
 
+def _repo_file_specs(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = manifest.get("repo_files")
+    if not raw:
+        return []
+    if isinstance(raw, dict):
+        specs = [raw]
+    elif isinstance(raw, list) and all(isinstance(item, dict) for item in raw):
+        specs = raw
+    else:
+        raise ValueError(f"adapters/{manifest.get('id')}/manifest.json: 'repo_files' must be an object or list of objects")
+    for spec in specs:
+        if not isinstance(spec.get("map"), dict):
+            raise ValueError(f"adapters/{manifest.get('id')}/manifest.json: each repo_files entry needs a 'map' object")
+        if "json_patch" in spec and not isinstance(spec["json_patch"], dict):
+            raise ValueError(f"adapters/{manifest.get('id')}/manifest.json: 'json_patch' must be an object")
+    return specs
+
+
 def render_repo_files(root: Path, host: str) -> dict[str, bytes] | None:
     """Files a host installs straight from this repository (manifest `repo_files`), keyed by repo-relative path."""
     manifest, _ = load_adapter(root, host)
-    spec = manifest.get("repo_files")
-    if not spec:
+    specs = _repo_file_specs(manifest)
+    if not specs:
         return None
-    bundle = build_host_bundle(root, host, spec.get("pack", "core"))
-    preamble = spec.get("preamble", {})
     out: dict[str, bytes] = {}
-    for src, dest in spec["map"].items():
-        if src.endswith("/"):
-            for rel in sorted(r for r in bundle if r.startswith(src)):
-                out[dest + rel[len(src):]] = bundle[rel]
-        else:
-            out[dest] = preamble.get(src, "").encode("utf-8") + bundle[src]
+    for spec in specs:
+        bundle = build_host_bundle(root, host, spec.get("pack", "core"))
+        preamble = spec.get("preamble", {})
+        json_patch = spec.get("json_patch", {})
+        unknown_patches = sorted(set(json_patch) - set(spec["map"]))
+        if unknown_patches:
+            raise ValueError(f"{host}: json_patch keys not present in map: {unknown_patches}")
+        for src, dest in spec["map"].items():
+            if src.endswith("/"):
+                if not dest.endswith("/"):
+                    raise ValueError(f"{host}: directory repo_files destination {dest!r} must end with '/'")
+                if src in json_patch:
+                    raise ValueError(f"{host}: json_patch target {src!r} must be a file, not a directory")
+                for rel in sorted(r for r in bundle if r.startswith(src)):
+                    target = dest + rel[len(src):]
+                    if target in out:
+                        raise ValueError(f"{host}: duplicate repo_files target {target!r}")
+                    out[target] = bundle[rel]
+            else:
+                if dest in out:
+                    raise ValueError(f"{host}: duplicate repo_files target {dest!r}")
+                if src in json_patch:
+                    if src in preamble:
+                        raise ValueError(f"{host}: {src!r} cannot set both preamble and json_patch")
+                    base_obj = json.loads(bundle[src].decode("utf-8"))
+                    if not isinstance(base_obj, dict) or not isinstance(json_patch[src], dict):
+                        raise ValueError(f"{host}: json_patch for {src!r} requires JSON objects")
+                    merged = dict(base_obj)
+                    merged.update(json_patch[src])
+                    out[dest] = (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                else:
+                    out[dest] = preamble.get(src, "").encode("utf-8") + bundle[src]
     return out
 
 
 def repo_file_dirs(root: Path, host: str) -> list[str]:
     manifest, _ = load_adapter(root, host)
-    return [dest for src, dest in manifest.get("repo_files", {}).get("map", {}).items() if src.endswith("/")]
+    dirs: list[str] = []
+    for spec in _repo_file_specs(manifest):
+        for src, dest in spec["map"].items():
+            if src.endswith("/") and dest not in dirs:
+                dirs.append(dest)
+    return dirs
 
 
 def check_repo_files(root: Path, host: str, files: dict[str, bytes]) -> list[str]:
