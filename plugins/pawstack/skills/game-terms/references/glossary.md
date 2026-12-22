@@ -394,7 +394,7 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Anti-aliasing and temporal
 
-*Next:* `game-lookdev` round 3 (motion); judge from real-fps video, never a still (`media-qa`).
+*Next:* `game-lookdev` round 3 (motion); judge from real-fps video, never a still (`media-qa`, verify-and-qa pack).
 
 - **TAA (temporal anti-aliasing)**: jitter and accumulate frames. *Check:* stable edges without blur. *Aka:* Temporal AA (TAA), taa, temporal aa. *Atlas:* [Temporal AA (TAA)](https://gamedev-atlas.pages.dev/worlds/3d-diorama/taa-temporal-anti-aliasing)
 - **TAAU / temporal upscaling**: TAA that also raises resolution. *Check:* detail at upscaled output vs native. *Aka:* TAAU Upscaling, taau, tsr, temporal upscaling. *Atlas:* [TAAU Upscaling](https://gamedev-atlas.pages.dev/worlds/3d-diorama/taau-temporal-upscaling)
@@ -411,7 +411,7 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Geometry and detail
 
-*Next:* `game-lookdev` pillar C; skinning and blend shapes: `bird-rig` critique sheets.
+*Next:* `game-lookdev` pillar C; skinning and blend shapes: `bird-rig` (blender-rigs pack) critique sheets.
 
 - **Virtualized geometry / meshlets**: tiny clusters streamed and culled on the GPU. *Check:* triangle density near one per pixel. *Aka:* Meshlets (Nanite), nanite, meshlets, cluster lod. *Atlas:* [Meshlets (Nanite)](https://gamedev-atlas.pages.dev/worlds/3d-diorama/virtualized-geometry-meshlets)
 - **Mesh shaders**: GPU stage that emits meshlets directly. *Check:* hardware support and fallback. *Atlas:* [Mesh Shaders](https://gamedev-atlas.pages.dev/worlds/3d-diorama/mesh-shaders)
@@ -440,7 +440,7 @@ Sections: [Game feel](#game-feel) Â· [Fun and motivation](#fun-and-motivation) Â
 
 ## Audio
 
-*Next:* `media-qa` (lossless audition, loudness and peaks); spatial behaviour checked in the running game.
+*Next:* `media-qa` (verify-and-qa pack; lossless audition, loudness and peaks); spatial behaviour checked in the running game.
 
 - **Spatial audio / HRTF**: 3D positioning, head-related transfer for headphones. *Check:* above/below and front/back distinguishable. *Aka:* hrtf, 3d audio, binaural. *Atlas:* [Spatial Audio (HRTF)](https://gamedev-atlas.pages.dev/worlds/audio/spatial-audio-hrtf)
 - **Occlusion / obstruction**: muffling by walls and objects. *Check:* low-pass through walls. *Aka:* audio occlusion, sound occlusion, muffled through walls. *Atlas:* [Audio Occlusion](https://gamedev-atlas.pages.dev/worlds/audio/occlusion-obstruction)

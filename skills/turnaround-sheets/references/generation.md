@@ -3,7 +3,7 @@
 
 ## 1. Brief and rights
 1. Parse `[<style>] <subject>`; style defaults to photorealistic. Presets: *photorealistic* (studio reference render, fine micro-detail, soft even daylight), *stylized / hand-painted* (simplified forms, painted PBR, readable silhouettes), *low-poly* (planar facets, flat colour blocks, even density), *anime / cel* (uniform ink lines, flat cel bands), *clay* (matte grey sculpt, no albedo), *voxel / pixel* (constant grid scale). A custom phrase is followed verbatim.
-   Game sprite sheets (walk cycles, 4 or 8 directions, NPC actions) are not turnarounds: use `pixel-character-craft`.
+   Game sprite sheets (walk cycles, 4 or 8 directions, NPC actions) are not turnarounds: use `pixel-character-craft` (pixel-art pack).
 2. Subject must be original or owner-authorised: never reproduce a named commercial character or feed reference images you have no right to use. A generator that costs money goes through `paid-spend` (ops-and-platform pack) first.
 3. Fix identity before generating: species or character, outfit or plumage, colours, markings, accessories, proportions. Ask only if genuinely ambiguous.
 

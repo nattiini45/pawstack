@@ -23,7 +23,7 @@ Beside this file: `references/glossary.md` (308 craft terms in 19 sections plus 
 3. **Not found** prints close spellings or says it is missing. Say so plainly; then answer from the engine's own documentation and label it `unverified` or with its source. Never invent a definition or a demo link.
 4. Reply in this shape: what it is (one sentence, plain words); why it matters or how a player notices it; how to check it in this game; the next step (the `Next:` workflow); the Atlas demo link when the entry has one ("toggle it on and off to feel the difference").
 
-Pixel-art craft words (block grid, 2:1 isometric, foot pivot, stepped water) live in `pixel-character-craft` and `pixel-scene-craft`.
+Pixel-art craft words (block grid, 2:1 isometric, foot pivot, stepped water) live in `pixel-character-craft` (pixel-art pack) and `pixel-scene-craft` (pixel-art pack).
 
 ## Tell neighbours apart by symptom
 `--symptom` returns the closest rows of the symptoms table: candidate terms plus the observation that separates them. A jump that "didn't register" is coyote time when pressed just after leaving a ledge, jump buffering when pressed just before landing; "stutter" is allocation when periodic, shader compilation on first use.

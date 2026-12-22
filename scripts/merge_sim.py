@@ -29,7 +29,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HAS_DATA_FILTER = hasattr(tarfile, "data_filter")
-PACKS = ("game-and-media", "verify-and-qa")
+PACKS = ("game-3d", "verify-and-qa")
 SKILL_STEMS = ("sim-alpha-check", "sim-beta-check")
 SIM_ENV = {
     "GIT_AUTHOR_NAME": "merge-sim", "GIT_AUTHOR_EMAIL": "merge-sim@example.invalid",

@@ -5,7 +5,7 @@ description: Load before rigging a bird from two meshes. Dual-mesh Blender rig, 
 <!-- AUTO-GENERATED from skills/bird-rig/SKILL.md — do not edit directly -->
 <!-- Adapted from z-stack (MIT), github.com/duolahypercho/z-stack at 61d2853, plugins/z-stack/skills/bird. Licence notice: NOTICE.md in this skill's folder. -->
 # Bird rig
-Two meshes of one bird share one skeleton: the open-wing T-pose mesh flies, the closed-wing mesh idles, walks and eats, and both bind to the same 52-bone `Bird_Rig`, so takeoff and touchdown are an instant mesh swap. Folding a single T-pose mesh tears the shoulders; get two meshes (`turnaround-sheets` makes the reference views).
+Two meshes of one bird share one skeleton: the open-wing T-pose mesh flies, the closed-wing mesh idles, walks and eats, and both bind to the same 52-bone `Bird_Rig`, so takeoff and touchdown are an instant mesh swap. Folding a single T-pose mesh tears the shoulders; get two meshes (`turnaround-sheets`, game-3d pack, makes the reference views).
 
 Run commands from this skill's folder. Run Blender steps as `blender -b --python-exit-code 1 --python <script> -- <flags>`: without the flag a crashed script exits 0. One heavy Blender job per machine (`heavy-run`, ops-and-platform pack). Every step in detail, with gotchas: `references/pipeline.md`.
 
@@ -15,7 +15,7 @@ Run commands from this skill's folder. Run Blender steps as `blender -b --python
 4. **Rig:** `scripts/rig_bird_blender.py` `-- --open-glb O --closed-glb C --out-dir D --slug S` (plus `--audio-json J --coo-audio A --flap-audio B`). Writes `S_rigged.blend`, `S_rig_report.json`, seven `critique_*.png`. Exit 2 with `ERROR:` is a failed check: fix the input, never loosen a threshold. Bones and weights: `references/rig-spec.md`; actions: `references/animation.md`.
 5. **Critique:** open all seven sheets, list every defect, fix with the knobs (`--eye-offset`, `--eye-scale`, `--lid-color`, `--rotate-open-z`, `--rotate-closed-z`, `--height`) or the mesh, re-run, re-open. What each sheet must show: `references/critique-sheets.md`.
 6. **Render:** `scripts/render_bird_demo.py` `-- --blend D/S_rigged.blend --out-mp4 D/S_demo.mp4` (1280x720, 24 fps, EEVEE, frames 1-396, contact sheet from the MP4). Open the contact sheet; `ffprobe` the MP4.
-7. **Hand off** the real-fps MP4 (never GIF) with lossless audio (`media-qa`).
+7. **Hand off** the real-fps MP4 (never GIF) with lossless audio (`media-qa`, verify-and-qa pack).
 
 ## Acceptance
 - `S_rig_report.json`: bones 52, deform_bones 47, unweighted 0 on both meshes, hijacked_by_head 0, six actions, seven sheets, fallbacks listed and explained.

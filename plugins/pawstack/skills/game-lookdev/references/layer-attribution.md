@@ -54,7 +54,7 @@ python3 scripts/lookdev_check.py sunsky shots/clay-lit.png --lit 0.10,0.60,0.30,
 It reports the ratio in EV and whether the shade is cooler than the lit side (sky-filled shade is bluer outdoors). The default band of 1 to 5 EV only catches broken frames: under it the scene reads overcast or over-filled, over it the shade gets no sky or bounce. Set `--min-ev` and `--max-ev` from the mood; on a tone-mapped PNG the result is the displayed ratio, not the scene's.
 
 ## 6. Motion round: camera-move suite
-Some faults exist only between frames. Render each move as a scripted camera path with fixed seeds, fixed time step and fixed exposure (or adaptation on, logged), at the shipping resolution and frame rate. Keep two outputs: PNG frames for the tools and a real-fps MP4 for watching (`media-qa`: never GIF).
+Some faults exist only between frames. Render each move as a scripted camera path with fixed seeds, fixed time step and fixed exposure (or adaptation on, logged), at the shipping resolution and frame rate. Keep two outputs: PNG frames for the tools and a real-fps MP4 for watching (`media-qa`, verify-and-qa pack: never GIF).
 
 | Move | What it exposes |
 |---|---|

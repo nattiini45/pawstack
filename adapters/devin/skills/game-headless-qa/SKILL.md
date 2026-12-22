@@ -16,6 +16,6 @@ description: Load before headless engine tests, imports or perf work. Pinned eng
 10. Captures carry a manifest (engine, build, resolution, frame rate). Any rebuild invalidates earlier verdicts.
 11. Godot: read `references/godot.md` first and gate runs, saved scenes and linters with `scripts/godot_gate.py`. Godot exits 0 on script errors, dropped nodes and checks that never ran.
 12. Unreal: read `references/unreal.md` first. Check the pin and open editors and gate every run with `scripts/unreal_gate.py`; never touch an editor or play session you did not start.
-13. The pixel skills' Godot and WebGL ports (`pixel-character-craft`, `pixel-water-and-25d-layers`) follow steps 1, 3 and 4.
+13. The pixel skills' Godot and WebGL ports (`pixel-character-craft` (pixel-art pack), `pixel-water-and-25d-layers` (pixel-art pack)) follow steps 1, 3 and 4.
 
 **Reply:** engine hash, import and smoke markers, fixture canary result, suite parity, performance margin, leak delta, open failures.

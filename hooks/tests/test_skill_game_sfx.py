@@ -124,7 +124,7 @@ class TestGameSfxPointer(unittest.TestCase):
         body = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn(self.LUMINA_PIN, body)
         for needle in ("npx skills add", "recipes/", "sources/recordings.json", "`look-change`", "`paid-spend` (ops-and-platform pack)",
-                       "`media-qa` (game-and-media pack)", "scripts/action_map.py"):
+                       "`media-qa` (verify-and-qa pack)", "scripts/action_map.py"):
             self.assertIn(needle, body, needle)
         shipped = sorted(p.relative_to(self.SKILL).as_posix() for p in self.SKILL.rglob("*") if p.is_file())
         self.assertEqual(shipped, ["NOTICE.md", "SKILL.md", "scripts/action_map.py"])

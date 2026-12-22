@@ -4062,17 +4062,18 @@ class TestSkillSupportFiles(unittest.TestCase):
         root = _HOOKS_ROOT.parent
         packs = _paw_build().load_packs(root)["packs"]
         home = {s: name for name, pack in packs.items() for s in pack["skills"]}
-        shipped = set(packs["core"]["skills"]) | set(packs["game-and-media"]["skills"])
         missing = []
-        for skill in packs["game-and-media"]["skills"]:
-            for f in sorted((root / "skills" / skill).rglob("*.md")):
-                text = f.read_text(encoding="utf-8")
-                for name, pack in home.items():
-                    if name in shipped:
-                        continue
-                    for m in re.finditer(r"`" + re.escape(name) + r"`", text):
-                        if not re.match(r"(?: \(|, )" + re.escape(pack) + r" pack", text[m.end():]):
-                            missing.append(f"{f.relative_to(root)}: `{name}` needs '({pack} pack)'")
+        for target_pack in ("game-3d", "pixel-art", "blender-rigs"):
+            shipped = set(packs["core"]["skills"]) | set(packs[target_pack]["skills"])
+            for skill in packs[target_pack]["skills"]:
+                for f in sorted((root / "skills" / skill).rglob("*.md")):
+                    text = f.read_text(encoding="utf-8")
+                    for name, pack in home.items():
+                        if name in shipped:
+                            continue
+                        for m in re.finditer(r"`" + re.escape(name) + r"`", text):
+                            if not re.match(r"(?: \(|, )" + re.escape(pack) + r" pack", text[m.end():]):
+                                missing.append(f"{f.relative_to(root)}: `{name}` needs '({pack} pack)'")
         self.assertEqual(missing, [])
 
     def test_every_support_path_a_skill_names_is_in_the_bundle(self) -> None:
@@ -8730,9 +8731,9 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
             for rec in info.get("recommends", []):
                 self.assertIn(rec, packs, f"{name} recommends unknown pack {rec}")
         audio = packs["audio-dev"]
-        self.assertEqual(set(audio["recommends"]), {"core", "game-and-media", "ops-and-platform"})
+        self.assertEqual(set(audio["recommends"]), {"core", "verify-and-qa", "ops-and-platform"})
         readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("--pack core,audio-dev,game-and-media,ops-and-platform", readme)
+        self.assertIn("--pack audio", readme)
         with tempfile.TemporaryDirectory() as tmp:
             r = _run_py(self.ROOT / "scripts" / "install.py",
                         ["--host", "claude-code", "--pack", "audio-dev", "--target-dir", str(Path(tmp) / "t"), "--dry-run"],
@@ -8742,7 +8743,7 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
             for missing in ("media-qa", "paid-spend", "look-change"):
                 self.assertIn(missing, r.stderr)
             full = _run_py(self.ROOT / "scripts" / "install.py",
-                           ["--host", "claude-code", "--pack", "core,audio-dev,game-and-media,ops-and-platform",
+                           ["--host", "claude-code", "--pack", "audio",
                             "--target-dir", str(Path(tmp) / "t2"), "--dry-run"], cwd=str(self.ROOT))
             self.assertEqual(full.returncode, 0, full.stderr)
             self.assertNotIn("recommends", full.stderr)

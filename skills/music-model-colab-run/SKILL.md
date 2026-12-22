@@ -20,7 +20,7 @@ Every generated song must be reproducible and licensable: weights, revision, see
 3. **Pin everything**: the weights revision as a commit sha from the model page (never `main`), the code commit, the package versions, an integer seed and every sampling parameter.
 4. **Run**: record `nvidia-smi` output, the start time with zone, and the wall time of the generation itself. Save the lossless output (WAV or FLAC) and the model's plan or parameter file; download both before the runtime ends.
 5. **Provenance**: `python3 scripts/provenance.py init /abs/song/provenance.json`, fill every TODO (`hash` prints the sha256 of the outputs and the prompt file), then `python3 scripts/provenance.py check /abs/song/provenance.json`. It fails on an unpinned revision, a missing seed, licence or URL, a changed output file, or commercial use without that classification or of non-commercial weights. Exit 0 valid, 1 failed, 2 usage error.
-6. **Measure**: loudness, true peak and clipping on the lossless file (`media-qa`, game-and-media pack); master separately and keep the raw output.
+6. **Measure**: loudness, true peak and clipping on the lossless file (`media-qa`, verify-and-qa pack); master separately and keep the raw output.
 7. **Compare models or tiers** on the same prompts and seeds only; `check` over all manifests prints one table (GPU, tier, seconds, cost, seed, licence).
 
 ## Rules

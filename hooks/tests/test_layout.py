@@ -155,6 +155,59 @@ class TestPackCountsAndListing(_TempRepo):
         self.assertIn("codex_listing_cap", report)
         self.assertLessEqual(report["codex_listing_tokens"], report["codex_listing_cap"])
 
+    def test_profiles_expand_cleanly_and_keep_verticals_out_of_dev(self) -> None:
+        data = paw_build.load_packs(ROOT)
+        self.assertIn("profiles", data)
+        self.assertIn("media-qa", data["packs"]["verify-and-qa"]["skills"])
+        self.assertIn("bird-rig", data["packs"]["blender-rigs"]["skills"])
+        self.assertNotIn("bird-rig", data["packs"]["game-3d"]["skills"])
+        self.assertEqual(
+            sorted(data["packs"]["pixel-art"]["skills"]),
+            ["pixel-character-craft", "pixel-scene-craft", "pixel-water-and-25d-layers"],
+        )
+
+        dev_skills = set(paw_build.resolve_pack_skills(data, "dev", host="antigravity"))
+        self.assertIn("pickup", dev_skills)
+        self.assertIn("media-qa", dev_skills)
+        self.assertIn("ui-gate", dev_skills)
+        for excluded in ("bird-rig", "game-lookdev", "pixel-character-craft", "audio-rt-safety", "store-console-ops", "memory-migration"):
+            self.assertNotIn(excluded, dev_skills, f"{excluded} must stay out of dev profile")
+
+        audio_skills = set(paw_build.resolve_pack_skills(data, "audio", host="claude-code"))
+        self.assertIn("audio-rt-safety", audio_skills)
+        self.assertIn("media-qa", audio_skills)
+        self.assertIn("paid-spend", audio_skills)
+        self.assertIn("look-change", audio_skills)
+        for excluded in ("bird-rig", "game-lookdev", "pixel-character-craft"):
+            self.assertNotIn(excluded, audio_skills, f"{excluded} must not leak into audio profile")
+        self.assertEqual(paw_build.pack_recommend_warnings(data, "audio", host="claude-code"), [])
+
+        compat_skills = set(paw_build.resolve_pack_skills(data, "game-and-media", host="claude-code"))
+        self.assertIn("game-terms", compat_skills)
+        self.assertIn("pixel-character-craft", compat_skills)
+        self.assertIn("media-qa", compat_skills)
+        self.assertNotIn("bird-rig", compat_skills)
+
+        listed = _run(ROOT / "scripts" / "build.py", "--list-packs")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("## Profiles", listed.stdout)
+        self.assertIn("| `dev` |", listed.stdout)
+
+        # Invalid profile referencing unknown pack or colliding with a pack name fails fast.
+        root = self.copy_repo()
+        packs_path = root / "packs.json"
+        bad = json.loads(packs_path.read_text(encoding="utf-8"))
+        bad["profiles"]["bad-prof"] = {"description": "bad", "packs": ["nonexistent"]}
+        packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "nonexistent"):
+            paw_build.load_packs(root)
+        bad = json.loads(packs_path.read_text(encoding="utf-8"))
+        del bad["profiles"]["bad-prof"]
+        bad["profiles"]["core"] = {"description": "collide", "packs": ["core"]}
+        packs_path.write_text(json.dumps(bad, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "collides"):
+            paw_build.load_packs(root)
+
     def test_os_metadata_files_in_credit_and_rule_directories_are_ignored(self) -> None:
         for rel, call in (("third_party", lambda r: paw_build.build_host_bundle(r, "codex", "core")),
                           ("core/rules.d", paw_build.render_rules_table)):

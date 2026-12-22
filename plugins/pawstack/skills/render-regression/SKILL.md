@@ -17,13 +17,13 @@ A DSP or instrument change that "should not change the sound" is proven by a nul
 1. Re-render every case with the same inputs.
 2. Run `python3 scripts/null_check.py suite /abs/regress.json --json /abs/out/regress.json`. Exit 0 pass, 1 a case failed, 2 usage or I/O error. Put this in CI after the render step.
 3. A failure names the case, the peak and RMS residual, a length, rate or channel mismatch, NaN/Inf, or a golden that changed without `bless`.
-4. **Intended sound change**: render, have the owner listen to old and new losslessly (`media-qa`, game-and-media pack), then `bless` with a reason that names the change; the diff shows the new sidecar.
+4. **Intended sound change**: render, have the owner listen to old and new losslessly (`media-qa`, verify-and-qa pack), then `bless` with a reason that names the change; the diff shows the new sidecar.
 
 ## Tolerances
 - Same build, deterministic code: residual -120 dBFS or lower (float rounding only).
 - Different compiler or CPU (SIMD, fused multiply-add): about -100 to -90 dBFS; write the chosen value and the reason in the manifest.
 - Report latency explicitly with `lag` (frames the render is late); never search for the best lag to make a case pass.
-- Loudness targets are not a null test: check those with `media-qa` (game-and-media pack).
+- Loudness targets are not a null test: check those with `media-qa` (verify-and-qa pack).
 
 ## Rules
 - Never loosen a tolerance or re-bless to make CI green; find out what moved first (`dsp-artifacts`).
