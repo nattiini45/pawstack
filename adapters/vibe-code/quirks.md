@@ -1,6 +1,5 @@
 # Vibe Code quirks
 
+- Installs user-level `AGENTS.md` and `skills/` under `$VIBE_HOME` (`~/.vibe` by default), so every session loads them; project `AGENTS.md` files take precedence.
 - Advisory only (no pre-tool hooks): run `cli_gate.py pre-pr` before PRs; git hooks/CI enforce.
-- Reads repo `AGENTS.md`: install per-repo with `--target-dir <repo>` (markers preserve text).
-- Default `~/.vibe/pawstack` is a convention; override with `--target-dir`.
-- Skills load via the `skill` tool; no native scheduler, use cron plus a fresh session.
+- No native scheduler; use cron plus a fresh session. Run `/reload` after skill changes in a live session.
