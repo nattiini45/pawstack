@@ -64,7 +64,7 @@ python -B scripts/install.py --host capy --pack core --target-dir <drive>   # Ca
 python -B scripts/install.py --host workbuddy --pack dev                    # default: $WORKBUDDY_CONFIG_DIR / ~/.workbuddy-ai
 python -B scripts/install.py --host mcode --pack dev                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
-python3 -B scripts/install.py --host vibe-code --pack core                  # default: ~/.vibe/pawstack; per-repo: --target-dir <repo>
+python3 -B scripts/install.py --host vibe-code --pack core                  # default: $VIBE_HOME / ~/.vibe (user-level AGENTS.md + skills)
 python -B scripts/install.py --host stepcode --pack dev                     # default: ~/.agents
 python -B scripts/install.py --host claude-code --pack audio                # audio work (core + audio-dev + verify-and-qa + ops-and-platform)
 # Devin installs from the repository itself (every host-compatible pack); see "Install in Devin" below
@@ -80,7 +80,7 @@ Harness notes:
 - **MiniMax Code:** compiles a local Plugin V1 package (`.minimax-plugin/plugin.json`, `hooks/hooks.json`, MIT paw icons). Portable builds use `${PLUGIN_ROOT}`; installed builds carry concrete quoted paths, so PowerShell never expands a POSIX variable.
 - **Manual-only skills** (`manual_only` in `packs.json`): Claude Code and WorkBuddy get `disable-model-invocation: true`, Qoder too (docs.qoder.com/cli/sdk/skills), Codex an `agents/openai.yaml` explicit-only policy, Devin `triggers: [user]`. Capy, Antigravity, Hermes, ZCode, MiniMax Code, Hark, Vibe Code and StepCode document no such field, so their descriptions start with `Manual-only.`
 - **Hark:** the always-on core compiles to `project-skill.md` (the Hark *project skill*); playbooks become Hark custom skills. `dist/hark/hark-skills.json` carries both as `skill create` payloads. Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR. Register after each install: in Hark, run `skill create` once with `project_skill` and once per entry in `custom_skills` (game and audio skills included). The installer copies each playbook's `references/`, `scripts/` and `templates/` to `/workspace/pawstack/skills/<name>/` (or `$HARK_WORKSPACE/pawstack/skills/<name>/`); a custom skill with helpers lists them under `files`, and its content names that folder so relative paths resolve. Re-run `skill create` after an update.
-- **Vibe Code:** advisory only (no pre-tool hook API); run `cli_gate.py pre-pr` before each PR. Vibe Code reads repo-level `AGENTS.md`, so per-repo rules install with `--target-dir <repo>` (marker merge preserves existing text); the default `~/.vibe/pawstack` target is a convention to confirm against the host's config dir.
+- **Vibe Code:** installs user-level `AGENTS.md` and `skills/` in `$VIBE_HOME` (`~/.vibe` by default), so new sessions load Pawstack globally; run `/reload` after skill changes in a live session. Project `AGENTS.md` files take precedence. Advisory only (no pre-tool hook API): run `cli_gate.py pre-pr` before each PR. Use `--target-dir <repo>` for a repo-only install (marker merge preserves existing text). If upgrading from the earlier `~/.vibe/pawstack` layout, uninstall that target first with `python -B scripts/install.py --host vibe-code --uninstall --target-dir ~/.vibe/pawstack`.
 - **StepCode:** discovers personal skills from `~/.agents/skills`; restart StepCode or start a new session after install or update. The default `~/.agents` target keeps skill references concrete, and the ledger installer preserves existing same-root skills. Hooks are advisory only; run `cli_gate.py pre-pr` explicitly before publishing.
 
 ### Session-start line
@@ -100,7 +100,7 @@ Every session opens with `Don't settle for functional when exceptional is an opt
 | `codex` | hook: plugin `SessionStart` `additionalContext`, once per `session_id`, ahead of the compiled rules | plugin `hooks/hooks.json` wires only `SessionStart` |
 | `devin` | file: first line of the always-on rule (`rules/pawstack-core.md`, `trigger: always_on`) | no Devin hooks (`hooks.mode: advisory`) |
 | `qoder` | file: first line of the always-on `AGENTS.md` block | manifest wires no `SessionStart` (first wired hook is per prompt) |
-| `vibe-code` | file: first line of the always-on `AGENTS.md` block | hooks advisory, none wired |
+| `vibe-code` | file: user-level `$VIBE_HOME/AGENTS.md` | Vibe loads it in every session; hooks advisory, none wired |
 | `stepcode` | file: first line of the always-on `AGENTS.md` block | hooks advisory, none wired |
 
 Hook hosts keep the line out of their rules file, so no host gets it twice. File hosts add 60 B of always-on text.
