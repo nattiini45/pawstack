@@ -1,0 +1,60 @@
+{
+  "id": "stepcode",
+  "display_name": "StepCode",
+  "tier": "experimental",
+  "bundle_notices": true,
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "advisory",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "AGENTS.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/stepcode.md",
+    "skills_subdir": "skills",
+    "scratch": "<repo>/.pawstack-tmp/<run>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "manual_only_policy": "description",
+    "keep_fields": ["name", "description"],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "session_start": "rules",
+  "hooks": {
+    "mode": "advisory",
+    "shim": "cli_gate.py",
+    "config_file": null,
+    "events": []
+  },
+  "install": {
+    "default_target": "~/.agents",
+    "python": "python",
+    "post_install_note": "Restart StepCode or start a new session so it rediscovers ~/.agents/skills."
+  },
+  "tokens": {
+    "LEAD": "StepCode agent",
+    "TOOL:ask": "clarify_user when a user-owned decision blocks progress, otherwise one numbered question block in chat",
+    "TOOL:shell": "run_command",
+    "TOOL:read": "read_file",
+    "TOOL:edit": "edit_file or apply_patch",
+    "TOOL:write": "write_file or apply_patch",
+    "TOOL:spawn": "subagent only when the user, project instructions, or a skill authorizes delegation",
+    "TOOL:message": "agent_send for an existing authorized background lane",
+    "TOOL:schedule": "cron_create only when the user explicitly requests scheduled work",
+    "PATH:worker": "~/.agents/worker.md",
+    "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
+    "PATH:quirks": "~/.agents/bindings/stepcode.md",
+    "PATH:skills": "~/.agents/skills",
+    "PATH:rules": "~/.agents/AGENTS.md",
+    "PRE_PR_GATE": "python -B \"~/.agents/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"~/.agents/scripts/upstream_refs.py\"",
+    "CAPABILITY:safety_banner": "> **Safety Advisory (StepCode):** Pawstack hooks are not auto-wired in StepCode; `/careful` and `/freeze` are advisory. Run the pre-PR gate explicitly.",
+    "CAPABILITY:hook_runtime": "Advisory rules and on-demand skills; no native StepCode hook integration."
+  }
+}
