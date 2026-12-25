@@ -32,10 +32,15 @@
     "events": []
   },
   "install": {
-    "default_target": "~/.vibe/pawstack",
-    "portable_root": "$HOME/.vibe/pawstack",
+    "default_target": "~/.vibe",
+    "portable_root": "$HOME/.vibe",
+    "target_env": [
+      {
+        "var": "VIBE_HOME"
+      }
+    ],
     "python": "python3",
-    "post_install_note": "Vibe Code reads repo-level AGENTS.md; for per-repo rules reinstall with --target-dir <repo>. Confirm the default target against the host's real config dir."
+    "post_install_note": "User-level AGENTS.md and skills/ load in every Vibe session; start a new session or run /reload after changes."
   },
   "tokens": {
     "LEAD": "lead agent",
@@ -47,13 +52,13 @@
     "TOOL:spawn": "the subagent task tool",
     "TOOL:message": "the subagent messaging tool",
     "TOOL:schedule": "an external scheduler (cron driving a fresh session)",
-    "PATH:worker": "$HOME/.vibe/pawstack/worker.md",
+    "PATH:worker": "$HOME/.vibe/worker.md",
     "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
-    "PATH:quirks": "$HOME/.vibe/pawstack/bindings/vibe-code.md",
-    "PATH:skills": "$HOME/.vibe/pawstack/skills",
-    "PATH:rules": "$HOME/.vibe/pawstack/AGENTS.md",
-    "PRE_PR_GATE": "python3 -B \"$HOME/.vibe/pawstack/hooks/shims/cli_gate.py\" pre-pr",
-    "UPSTREAM_REFS": "python3 -B \"$HOME/.vibe/pawstack/scripts/upstream_refs.py\"",
+    "PATH:quirks": "$HOME/.vibe/bindings/vibe-code.md",
+    "PATH:skills": "$HOME/.vibe/skills",
+    "PATH:rules": "$HOME/.vibe/AGENTS.md",
+    "PRE_PR_GATE": "python3 -B \"$HOME/.vibe/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python3 -B \"$HOME/.vibe/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Advisory (Vibe Code):** no pre-tool hook API; `/careful` and `/freeze` are advisory. Run `cli_gate.py pre-pr` before every PR and rely on per-repo git hooks and CI.",
     "CAPABILITY:hook_runtime": "Advisory rules + per-repo git hooks + explicit `cli_gate.py pre-pr`; no pre-tool interception."
   }
