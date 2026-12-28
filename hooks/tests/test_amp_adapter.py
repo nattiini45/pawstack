@@ -300,8 +300,13 @@ class TestAmpPlugin(AmpBundleCase):
     def test_an_edit_too_large_to_send_is_still_tracked(self) -> None:
         target = self.repo / "big.txt"
         target.write_text("x", encoding="utf-8")
-        body = "x" * (17 * 1024 * 1024)
-        write = {"toolUseID": "w", "tool": "create_file", "input": {"path": str(target), "content": body}, "status": "done", "output": "ok"}
+        # The second body only exceeds the limit together with the output, whose control characters grow sixfold in JSON.
+        for size, output in ((17 * 1024 * 1024, "ok"), (16 * 1024 * 1024 - 300_000, "\x1b" * 64_000)):
+            with self.subTest(size=size):
+                self.check_oversized_edit(target, "x" * size, output)
+
+    def check_oversized_edit(self, target: Path, body: str, output: str) -> None:
+        write = {"toolUseID": "w", "tool": "create_file", "input": {"path": str(target), "content": body}, "status": "done", "output": output}
         done = {"message": "go", "status": "done", "messages": [{"role": "assistant", "content": [{"type": "text", "text": "Done."}]}]}
         out = self.play(("tool.result", write), ("agent.end", done))["results"]
         self.assertIn("too large to check", out[0]["output"])
@@ -357,10 +362,11 @@ class TestAmpPlugin(AmpBundleCase):
             return ("agent.end", {"message": "go", "status": "done", "messages": messages})
 
         call = {"code": "import { set_schedule } from 'amp'\ntext(await set_schedule({}))"}
+        subscribed = "- **Subscription ID:** S-1\n- **Thread:** T-1\n- **Enabled:** true\n"
         subscribe = {"code": "await create_github_subscription({})"}
         task = {"prompt": "x", "mode": "async"}
         started = json.dumps({"id": "TU-1", "status": "running"})
-        schedule = "- **Target thread ID:** {}\n- **Enabled:** {}\n- **Next run at:** 2026-12-28T18:08:00.000Z\n"
+        schedule = "- **Target thread ID:** {}\n- **Enabled:** {}\n- **Next run at:** 2999-01-01T00:00:00.000Z\n"
         pause = {"code": "text(await update_schedule({ enabled: false }))"}
         armed_call = ("code_exec", call, schedule.format("T-1", "true"))
         for label, event, armed in (
@@ -373,6 +379,8 @@ class TestAmpPlugin(AmpBundleCase):
             ("deleted again", end("code_exec", {"code": call["code"] + "\nawait clear_schedule({})"}, schedule.format("T-1", "true")), False),
             ("paused by a later call", end(*armed_call, then=("code_exec", pause, schedule.format("T-1", "false"), "done")), False),
             ("paused by a call that then failed", end(*armed_call, then=("code_exec", pause, "", "error")), False),
+            ("one-time schedule that already ran", end("code_exec", call, schedule.format("T-1", "true").replace("2999", "2020")), False),
+            ("subscription that already reported", end("code_exec", subscribe, subscribed, later="Subscription S-1: CI for abc"), False),
             ("no next run", end("code_exec", call, "- **Target thread ID:** T-1\n- **Enabled:** true\n"), False),
             ("stopped subagent", end("Task", task, started, then=("subagent_stop", {"id": "TU-1"}, "stopped", "done")), False),
             ("rescheduled by a later call", end(*armed_call, then=("code_exec", pause, schedule.format("T-1", "true"), "done")), True),
@@ -380,7 +388,7 @@ class TestAmpPlugin(AmpBundleCase):
             ("message sent", end("send_thread_message", {"thread": "T-2"}, "sent"), False),
             ("blocking Task", end("Task", {"prompt": "x"}, "done"), False),
             ("schedule", end("code_exec", call, schedule.format("T-1", "true")), True),
-            ("subscription", end("code_exec", subscribe, "- **Thread:** T-1\n- **Enabled:** true\n"), True),
+            ("subscription", end("code_exec", subscribe, subscribed), True),
             ("async Task", end("Task", task, started), True),
             ("async Task that already ended", end("Task", task, started, later="A subagent has ended.\nID: TU-1\nResult: ok"), False),
         ):

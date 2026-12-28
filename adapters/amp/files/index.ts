@@ -102,12 +102,17 @@ function pendingWakes(messages: ThreadMessage[], threadID: string): number {
 				const id = /"id":\s*"([^"]+)"/.exec(result)?.[1]
 				if (id && /"status":\s*"running"/.test(result) && !userText.includes(`ID: ${id}`)) subagents.add(id)
 			}
+			// A one-time schedule that ran has a past next run; a subscription that reported is named in a user message and may have ended.
+			const nextRuns = [...result.matchAll(/\*\*Next run at:\*\* ([\dTZ:.+-]+)/g)].map((match) => Date.parse(match[1]!))
+			const scheduled = nextRuns.length > 0 && nextRuns.every((time) => time > Date.now())
+			const subscriptions = [...result.matchAll(/\*\*Subscription ID:\*\* ([\w-]+)/g)].map((match) => match[1]!)
+			const subscribed = subscriptions.length > 0 && !subscriptions.some((id) => userText.includes(id))
 			if (
 				!/(clear|delete)_\w*(schedule|subscription)/.test(code) &&
 				/\b(set_schedule|update_schedule|(create|update)_\w+_subscription)\s*\(/.test(code) &&
 				/\*\*Enabled:\*\* true/.test(result) &&
 				!/\*\*Enabled:\*\* false/.test(result) &&
-				((result.includes(`**Target thread ID:** ${threadID}`) && /\*\*Next run at:\*\* \d/.test(result)) || result.includes(`**Thread:** ${threadID}`))
+				((scheduled && result.includes(`**Target thread ID:** ${threadID}`)) || (subscribed && result.includes(`**Thread:** ${threadID}`)))
 			) {
 				armed += 1
 			}
@@ -117,7 +122,7 @@ function pendingWakes(messages: ThreadMessage[], threadID: string): number {
 }
 
 const MAX_REVIEW_CHARS = 2_000
-const MAX_SHIM_CHARS = 16 * 1024 * 1024 // _MAX_STDIN in hooks/shims/amp.py; the margin below covers the other fields.
+const MAX_SHIM_CHARS = 16 * 1024 * 1024 // _MAX_STDIN in hooks/shims/amp.py; the margin below covers the paths `hook` adds.
 const SECRET_FIELD = /token|secret|passw|key|credential|auth|connection|url|dsn/i
 
 /** The complete action as Markdown for the approval dialog, or undefined when a person could not see all of it. */
@@ -283,9 +288,10 @@ export default async function (amp: PluginAPI) {
 			const output = event.output as any
 			const text = typeof output === 'string' ? output : typeof output?.output === 'string' ? output.output : ''
 			// Without the body the edit is still recorded for the end-of-turn check, and its file is read from disk.
-			const oversized = JSON.stringify(call).length > MAX_SHIM_CHARS - 200_000
+			const payload = { ...call, response: text.slice(-64_000), session_id: event.thread.id }
+			const oversized = JSON.stringify(payload).length > MAX_SHIM_CHARS - 50_000
 			if (oversized) collected.push('[pawstack] This call is too large to check its text for changed gates or thresholds. Review it yourself.')
-			const reply = await hook('PostToolUse', { ...(oversized ? preflight(call) : call), response: text.slice(-64_000), session_id: event.thread.id }, 10_000)
+			const reply = await hook('PostToolUse', oversized ? { ...payload, ...preflight(call), response: '' } : payload, 10_000)
 			if (reply.error) collected.push(await guardsDown(event.thread.id, reply.error, (message) => ctx.ui.notify(message)))
 			collected.push(reply.note)
 		}
