@@ -34,6 +34,9 @@ sources.json
 *.log
 *.err
 
+# Amp orb portal URLs
+.amp/portals/*
+
 # OS artifacts
 .DS_Store
 Thumbs.db

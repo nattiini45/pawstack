@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Prepares a fresh Amp orb. Pawstack itself is standard-library Python; this installs what the test
+# suite otherwise skips for: NumPy, Pillow, and Playwright (Python and Node) with its Chromium.
+# The ui-gate self-test takes about 15 minutes, so it stays opt-in. To run it:
+#   UI_GATE_NODE_MODULES=~/.cache/pawstack-orb/node_modules PYTHONPATH=hooks/tests python3 -B -m unittest test_skill_ui_gate
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+step() { printf '[setup %3ss] %s\n' "$SECONDS" "$*"; }
+
+# The ui-gate reference is the only place that pins Playwright.
+playwright_version="$(sed -n 's/^ *"playwright": "\([0-9.]*\)",\{0,1\}$/\1/p' skills/ui-gate/references/gate-runner.md | sort -u)"
+[[ "$playwright_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no single Playwright pin in gate-runner.md" >&2; exit 1; }
+
+step "Python packages"
+python3 -m pip install --user --break-system-packages --disable-pip-version-check --quiet \
+  numpy==2.5.5 pillow==13.0.0 "playwright==$playwright_version"
+
+step "Node Playwright $playwright_version"
+node_dir="$HOME/.cache/pawstack-orb"
+installed="$(node -p 'require(process.argv[1]).version' "$node_dir/node_modules/playwright/package.json" 2>/dev/null || true)"
+if [[ "$installed" != "$playwright_version" ]]; then
+  mkdir -p "$node_dir"
+  npm install --prefix "$node_dir" --no-audit --no-fund --silent "playwright@$playwright_version"
+fi
+
+step "Fonts"
+# Without Liberation, pages fall back to the wider DejaVu and the ui-gate self-test misses rule B02.
+if ! dpkg -s fonts-liberation >/dev/null 2>&1; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq --no-install-recommends fonts-liberation >/dev/null
+fi
+
+step "Chromium"
+# Install system libraries only when the browser cannot start; that needs apt.
+chromium_starts() {
+  python3 -c 'from playwright.sync_api import sync_playwright as p
+with p() as pw: pw.chromium.launch().close()' >/dev/null 2>&1
+}
+python3 -m playwright install --only-shell chromium
+if ! chromium_starts; then
+  python3 -m playwright install-deps chromium
+  chromium_starts
+fi
+
+step "done"

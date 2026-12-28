@@ -1,0 +1,1 @@
+- **Amp orb setup (`.agents/setup`)**: fresh orbs start with NumPy, Pillow, Liberation fonts and the Playwright version `ui-gate` pins (Python, Node and headless Chromium), so the image and browser tests run instead of being skipped; the 15-minute `ui-gate` self-test stays opt-in.
