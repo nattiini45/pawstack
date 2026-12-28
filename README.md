@@ -167,18 +167,22 @@ Start a new thread, or run **Reload Configuration** in an open one. To limit Paw
 **Everywhere you use Amp, including orbs:** publish the portable bundle to your personal plugin repository. Pushing publishes it to all your new threads.
 
 ```sh
-python3 -B scripts/build.py --host amp --pack dev
-amp clone user-plugins <plugins-checkout>
-rm -rf <plugins-checkout>/pawstack && cp -R dist/amp <plugins-checkout>/pawstack
+amp clone user-plugins <plugins-checkout>   # first time only
+
+# Each step runs only if the one before it worked, and the old copy is replaced only by a verified new one.
+changes="$(git -C <plugins-checkout> status --porcelain)" && test -z "$changes" &&
+python3 -B scripts/build.py --host amp --pack dev &&
+rm -rf <plugins-checkout>.new && cp -R dist/amp <plugins-checkout>.new && diff -r dist/amp <plugins-checkout>.new &&
+rm -rf <plugins-checkout>/pawstack && mv <plugins-checkout>.new <plugins-checkout>/pawstack &&
 git -C <plugins-checkout> add pawstack && git -C <plugins-checkout> commit -m "Update pawstack" && git -C <plugins-checkout> push
 ```
 
-Rebuild and copy again to update. Every pack selection fits Amp's hosted limits (500 files and 25 MiB per plugin). If both copies exist, Amp uses the one installed on the machine.
+Run the second block again to update. It stops without changing anything if the checkout has uncommitted changes. Every pack selection fits Amp's hosted limits (500 files and 25 MiB per plugin). If both copies exist, Amp uses the one installed on the machine.
 
 | Amp event | What Pawstack does |
 |---|---|
 | `agent.start` | injects the rules and session context; flags a re-sent prompt or a short question |
-| `tool.call` | blocks denied calls, asks you about risky ones, and rejects those when nobody can answer |
+| `tool.call` | blocks denied calls, asks you about risky ones, showing the whole command or SQL, and rejects those when nobody can answer or the dialog cannot show all of it |
 | `tool.result` | appends warnings, encoding and gate-edit notes to the result |
 | `agent.end` | continues once for uncommitted or unpushed work, or a promise to wait that nothing will wake |
 | `changes.prompt` | adds the pre-PR gate to the Ship and Push to Branch prompts |
@@ -187,6 +191,7 @@ What Amp cannot enforce:
 
 - **Server-side tools send no plugin events:** `Task` itself, `code_exec`, `create_thread`, and MCP servers connected in Amp settings. The subagent-model and fan-out rules, and spend or database rules for those MCP servers, are advisory. Local tool calls made *by* a `Task` subagent are guarded.
 - **Subagents do not receive the rules**, since `agent.start` fires only for user turns. Briefs must point to `worker.md`.
+- **Amp does not say which calls come from a subagent**, so `git stash` is denied for the main thread too.
 - **`/freeze` covers edit tools and in-place `sed`**, not other shell writes.
 - **If Python is missing or a guard fails or times out, the call goes ahead.** The plugin notifies you once per thread and tells the agent with each unguarded result.
 - **Amp has no compaction event**, so rules return on the next user turn after a compaction, without the pre-compaction ledger other hosts write.

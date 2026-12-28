@@ -1,10 +1,9 @@
 // Pawstack native Amp plugin: registers the compiled skills, injects the always-on rules and
 // routes Amp's plugin events through the Python hook engine (hooks/shims/amp.py).
-import type { PluginAPI, ToolCall, ToolResultEvent, ToolResultResult } from '@ampcode/plugin'
+import type { PluginAPI, ThreadMessage, ToolCall, ToolResultEvent, ToolResultResult } from '@ampcode/plugin'
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const description = 'Pawstack: failure-driven working rules, on-demand playbooks, and safety guards for Amp.'
@@ -73,18 +72,92 @@ function annotate(event: ToolResultEvent, note: string): ToolResultResult {
 	return undefined
 }
 
-/** True when this turn armed something that wakes the thread later, so a promise to check back is honest. */
-function armsWake(name: string, input: Record<string, unknown>): boolean {
-	if (name === 'Task') return input.mode === 'async'
-	if (name === 'code_exec') return /\b(set_schedule|update_schedule|create_\w+_subscription)\b/.test(String(input.code))
-	return name === 'create_thread' || name === 'send_thread_message'
+/** Counts what this turn verifiably armed to wake this thread: an async subagent that is still running, or an enabled schedule or subscription. */
+function pendingWakes(messages: ThreadMessage[], threadID: string): number {
+	const results = new Map<string, string>()
+	let userText = ''
+	for (const message of messages) {
+		if (message.role !== 'user') continue
+		for (const block of message.content) {
+			if (block.type === 'text') userText += `${block.text}\n`
+			if (block.type !== 'tool_result' || block.status !== 'done') continue
+			const output = block.output ?? ''
+			results.set(block.toolUseID, typeof output === 'string' ? output : output.map((b) => (b.type === 'text' ? b.text : '')).join('\n'))
+		}
+	}
+	let armed = 0
+	for (const message of messages) {
+		if (message.role !== 'assistant') continue
+		for (const block of message.content) {
+			const result = block.type === 'tool_use' ? results.get(block.id) : undefined
+			if (block.type !== 'tool_use' || result === undefined) continue
+			if (block.name === 'Task' && block.input.mode === 'async') {
+				// Amp reports a subagent that ended during the turn in a user message naming its ID.
+				const id = /"id":\s*"([^"]+)"/.exec(result)?.[1]
+				if (id && /"status":\s*"running"/.test(result) && !userText.includes(`ID: ${id}`)) armed += 1
+			}
+			if (block.name !== 'code_exec') continue
+			const code = String(block.input.code)
+			if (/\b(clear_schedule|delete_\w+_subscription)\s*\(/.test(code)) armed = 0
+			else if (
+				/\b(set_schedule|update_schedule|create_\w+_subscription)\s*\(/.test(code) &&
+				/\*\*Enabled:\*\* true/.test(result) &&
+				(result.includes(`**Target thread ID:** ${threadID}`) || result.includes(`**Thread:** ${threadID}`))
+			) {
+				armed += 1
+			}
+		}
+	}
+	return armed
+}
+
+const MAX_REVIEW_CHARS = 2_000
+const SECRET_FIELD = /token|secret|passw|key|credential|auth|connection|url|dsn/i
+
+/** The complete action as Markdown for the approval dialog, or undefined when a person could not see all of it. */
+function reviewText(call: { tool: string; input: Record<string, unknown>; command?: string; cwd: string }): string | undefined {
+	const show = (value: unknown) =>
+		(typeof value === 'string' ? value : JSON.stringify(value))
+			// Hidden characters could make the dialog show something other than what runs.
+			.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (c === '\n' || c === '\t' ? c : `\\u{${c.codePointAt(0)!.toString(16)}}`))
+	let lines: string[]
+	if (call.command) {
+		lines = [`Directory: ${show(call.cwd || 'unknown')}`, '', show(call.command)]
+	} else if ([call.input.query, call.input.sql].some((sql) => typeof sql === 'string' && sql)) {
+		lines = [`Tool: ${show(call.tool)}`]
+		for (const [name, value] of Object.entries(call.input)) {
+			lines.push(`${show(name)}: ${SECRET_FIELD.test(name) ? '(set, not shown)' : show(value)}`)
+		}
+	} else {
+		return undefined
+	}
+	const text = lines.join('\n')
+	if (text.length > MAX_REVIEW_CHARS) return undefined
+	const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((run) => run[0].length + 1)))
+	return `${fence}\n${text}\n${fence}`
+}
+
+/** The packaged rules block, or undefined when rules.md is unreadable, malformed or over the 24 KiB the shim accepts. */
+function packagedRules(): string | undefined {
+	try {
+		const parts = readFileSync(join(pluginRoot, 'rules.md'), 'utf8').split(/^<!-- PAWSTACK:(?:START|END) -->\r?$/m)
+		const block = `<!-- PAWSTACK:START -->${parts[1]}<!-- PAWSTACK:END -->`
+		return parts.length === 3 && parts[1]?.trim() && Buffer.byteLength(block) <= 24_576 ? block : undefined
+	} catch {
+		return undefined
+	}
+}
+
+function quoteForShell(value: string): string {
+	return /^(ps51|pwsh)$/i.test(process.env.PAWSTACK_SHELL ?? '') ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", `'\\''`)}'`
 }
 
 export default async function (amp: PluginAPI) {
-	const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : homedir()
+	// Empty without a workspace: the home directory is not a project, so its files must not become context or policy.
+	const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : ''
 	const notes = new Map<string, string>() // Warnings from tool.call, shown with that call's result.
 	const warned = new Set<string>() // Threads already told that guards are down.
-	const injectedWithoutPython = new Set<string>()
+	const injectedWithoutPython = new Map<string, string>() // Thread to the first message visible at that time.
 	let python: Promise<string> | undefined
 
 	// A failed lookup is retried on the next call, so one slow probe does not leave the guards off.
@@ -95,10 +168,14 @@ export default async function (amp: PluginAPI) {
 		}))
 
 	const hook = async (event: string, payload: Record<string, unknown>, timeoutMs: number): Promise<HookReply> => {
+		let interpreter: Promise<string> | undefined
 		try {
-			const { stdout } = await run(await getPython(), ['-B', shim, event], JSON.stringify({ root, cwd: root, ...payload }), timeoutMs)
+			interpreter = getPython()
+			const { stdout } = await run(await interpreter, ['-B', shim, event], JSON.stringify({ root, cwd: root, ...payload }), timeoutMs)
 			return JSON.parse(stdout) as HookReply
 		} catch (error) {
+			// Only a failed launch has a code. The interpreter is gone, so the next call looks for another.
+			if ((error as NodeJS.ErrnoException).code && python === interpreter) python = undefined
 			return { error: error instanceof Error ? error.message : String(error) }
 		}
 	}
@@ -108,7 +185,7 @@ export default async function (amp: PluginAPI) {
 		amp.logger.log(message)
 		if (!warned.has(threadID)) {
 			warned.add(threadID)
-			await notify(message).catch(() => {})
+			await notify(message).catch(() => warned.delete(threadID))
 		}
 		return message
 	}
@@ -119,9 +196,16 @@ export default async function (amp: PluginAPI) {
 			tool: event.tool,
 			input: event.input,
 			command: shell?.command,
-			cwd: resolve(root, shell?.dir ?? '.'),
+			cwd: root ? resolve(root, shell?.dir ?? '.') : shell?.dir && isAbsolute(shell.dir) ? shell.dir : '',
 			files: amp.helpers.filesModifiedByToolCall(event)?.map((uri) => amp.helpers.filePathFromURI(uri)) ?? [],
 		}
+	}
+	/** What the guards need before an edit: its targets. File bodies could push the payload over the shim's limit. */
+	const preflight = (call: ReturnType<typeof describe>) => {
+		if (call.command || !(call.files.length || ['create_file', 'edit_file', 'apply_patch'].includes(call.tool))) return call
+		if (call.tool !== 'apply_patch') return { ...call, input: { path: call.input.path } }
+		const patch = Object.values(call.input).filter((value) => typeof value === 'string').join('\n')
+		return { ...call, input: { patchText: patch.split('\n').filter((line) => line.startsWith('*** ')).join('\n') } }
 	}
 	const guarded = (call: ReturnType<typeof describe>) =>
 		Boolean(call.command) ||
@@ -137,24 +221,23 @@ export default async function (amp: PluginAPI) {
 	amp.on('agent.start', async (event, ctx) => {
 		// Amp has no compaction event, but compaction changes the first message the model sees.
 		const visible = await ctx.thread.messages({ from: 'start', limit: 1 }).catch(() => [])
-		const reply = await hook(
-			'UserPromptSubmit',
-			{ session_id: event.thread.id, prompt: event.message, context_id: String(visible[0]?.id ?? '') },
-			15_000,
-		)
+		const contextID = String(visible[0]?.id ?? '')
+		const reply = await hook('UserPromptSubmit', { session_id: event.thread.id, prompt: event.message, context_id: contextID }, 15_000)
 		if (!reply.error) return reply.context ? { message: { content: reply.context } } : {}
 
 		const warning = await guardsDown(event.thread.id, reply.error, (message) => ctx.ui.notify(message))
-		if (injectedWithoutPython.has(event.thread.id)) return {}
-		injectedWithoutPython.add(event.thread.id)
-		const rules = readFileSync(join(pluginRoot, 'rules.md'), 'utf8')
+		const seen = injectedWithoutPython.get(event.thread.id)
+		if (seen !== undefined && (!contextID || contextID === seen)) return {}
+		const rules = packagedRules()
+		if (!rules) return { message: { content: `${warning}\n\n[pawstack] The packaged rules could not be loaded either.` } }
+		injectedWithoutPython.set(event.thread.id, contextID)
 		return { message: { content: `${warning}\n\nPAWSTACK_PLUGIN_ROOT=${pluginRoot}\n\n${rules}` } }
 	})
 
 	amp.on('tool.call', async (event, ctx) => {
 		const call = describe(event)
 		if (!guarded(call)) return { action: 'allow' }
-		const reply = await hook('PreToolUse', { ...call, session_id: event.thread.id }, 10_000)
+		const reply = await hook('PreToolUse', { ...preflight(call), session_id: event.thread.id }, 10_000)
 		const message = reply.message ?? ''
 
 		if (reply.error) {
@@ -162,11 +245,17 @@ export default async function (amp: PluginAPI) {
 		} else if (reply.decision === 'deny') {
 			return { action: 'reject-and-continue', message }
 		} else if (reply.decision === 'ask') {
-			const subject = (call.command ?? call.files.join('\n')) || call.tool
+			const review = reviewText(call)
+			if (!review) {
+				return {
+					action: 'reject-and-continue',
+					message: `This needs the user's approval, but the approval dialog cannot show all of it. Split it into smaller calls, with the risky step on its own. ${message}`,
+				}
+			}
 			try {
 				const approved = await ctx.ui.confirm({
 					title: 'Pawstack: allow this action?',
-					message: `${subject.slice(0, 2_000)}\n\n${message}`,
+					message: `${review}\n\n${message}`,
 					confirmButtonText: 'Allow',
 				})
 				if (!approved) return { action: 'reject-and-continue', message: `The user declined. ${message}` }
@@ -188,24 +277,19 @@ export default async function (amp: PluginAPI) {
 			const output = event.output as any
 			const text = typeof output === 'string' ? output : typeof output?.output === 'string' ? output.output : ''
 			const reply = await hook('PostToolUse', { ...call, response: text.slice(-64_000), session_id: event.thread.id }, 10_000)
-			if (reply.error) await guardsDown(event.thread.id, reply.error, (message) => ctx.ui.notify(message))
+			if (reply.error) collected.push(await guardsDown(event.thread.id, reply.error, (message) => ctx.ui.notify(message)))
 			collected.push(reply.note)
 		}
-		const note = collected.filter(Boolean).join('\n')
+		const note = [...new Set(collected.filter(Boolean))].join('\n')
 		return note ? annotate(event, note) : undefined
 	})
 
 	amp.on('agent.end', async (event, ctx) => {
 		if (event.status !== 'done') return
 		let lastText = ''
-		let armed = 0
 		for (const message of event.messages) {
 			if (message.role !== 'assistant') continue
-			const texts: string[] = []
-			for (const block of message.content) {
-				if (block.type === 'text') texts.push(block.text)
-				if (block.type === 'tool_use' && armsWake(block.name, block.input)) armed += 1
-			}
+			const texts = message.content.flatMap((block) => (block.type === 'text' ? [block.text] : []))
 			if (texts.length) lastText = texts.join('\n')
 		}
 		const reply = await hook(
@@ -214,7 +298,7 @@ export default async function (amp: PluginAPI) {
 				session_id: event.thread.id,
 				prompt: event.message,
 				last_assistant_message: lastText,
-				session_crons: Array(armed).fill('amp'),
+				session_crons: Array(pendingWakes(event.messages, event.thread.id)).fill('amp'),
 			},
 			15_000,
 		)
@@ -224,6 +308,7 @@ export default async function (amp: PluginAPI) {
 
 	amp.on('changes.prompt', async () => {
 		const command = await getPython().catch(() => 'python3')
-		return { append: `Before pushing, run the Pawstack gate and fix what it reports: \`"${command}" -B "${gate}" pre-pr\`` }
+		const call = /^(ps51|pwsh)$/i.test(process.env.PAWSTACK_SHELL ?? '') ? '& ' : ''
+		return { append: `Before pushing, run the Pawstack gate and fix what it reports: \`${call}${quoteForShell(command)} -B ${quoteForShell(gate)} pre-pr\`` }
 	})
 }
