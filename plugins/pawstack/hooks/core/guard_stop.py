@@ -11,14 +11,16 @@ from typing import Any, Callable
 from .types import Verdict, allow, block_once
 
 # Matches present/future wait promises — deliberately excludes past-tense retrospectives
-# ("were still running", "stopped waiting", "was waiting").
+# ("were still running", "stopped waiting", "was waiting") and other subjects ("work it is waiting on").
 _TIMED_WAIT_PROMISE = re.compile(
-    r"(?<!stopped\s)(?<!was\s)(?<!were\s)"
-    r"\b(?:"
+    # "waiting on/for" promises something only from the writer, or where a clause leaves the subject out; quoted words do not.
+    # A bare line break is no clause start: it may only wrap "I was / waiting for CI".
+    r"(?:\A|\n\n|[^\w\s]\n|[^\w\s\"'`“”‘’]|\band\b|\b(?:I|we)(?:\s+(?:am|are|will\s+be)|['’](?:m|re|ll\s+be))\b)\s*"
+    r"(?:(?:still|now|currently|just|also|actively)\s+)*waiting\s+(?:on|for)\b"
+    r"|\b(?:"
     r"(?:I(?:'ll| will)|we(?:'ll| will))\s+(?:wait|check\s+back|report(?:\s+back)?|update(?:\s+you)?|let\s+you\s+know)"
     r"(?:\s+(?:in|after)\s+(?:\d+|a\s+(?:few|couple(?:\s+of)?)|several|one|two|three|five|ten)\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?))?"
     r"|(?:check\s+back|re-?check|poll\s+again)\s+in\s+(?:\d+|a\s+(?:few|couple(?:\s+of)?)|several)\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?)"
-    r"|(?:I(?:'m| am)\s+)?waiting\s+(?:on|for)\b"
     r"|once\s+it\s+(?:finishes|returns|completes)\b"
     r"|when\s+it\s+(?:finishes|completes)\b"
     r")",
@@ -169,6 +171,8 @@ def _read_last_turn_from_transcript(transcript_path: str, max_tail_bytes: int = 
 def _claims_waiting(text: str) -> bool:
     if not text:
         return False
+    # Long whitespace runs would make the patterns backtrack for minutes, past the hook timeout.
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(" ".join(line.split()) for line in text.splitlines()))
     if _TIMED_WAIT_PROMISE.search(text):
         return True
     if _PRESENT_STILL_RUNNING.search(text) and not _PAST_TENSE_STILL_RUNNING.search(text):
