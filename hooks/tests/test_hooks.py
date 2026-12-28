@@ -185,6 +185,13 @@ class TestAll29PRDefectRegressions(unittest.TestCase):
         self.assertEqual(v.decision, Decision.DENY)
         self.assertIn("ps51-chaining", v.rule_id)
 
+    def test_long_unbroken_token_does_not_stall_the_shell_guard(self):
+        """The heredoc pattern was cubic: 3,000 characters outlasted hook timeouts, so the call ran unchecked."""
+        code = "from core.guard_shell import check_shell; check_shell('echo ' + 'x' * 20000 + ' && git push', tool_name='Bash')"
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).resolve().parents[1], check=True, timeout=10)
+        body = "\n".join(["x = 1"] * 41)
+        self.assertIn("E19:inline-script", check_shell(f"true\n  python3 - <<'EOF'\n{body}\nEOF\n", tool_name="Bash").rule_id)
+
     def test_reg_03_pr1_quoted_git_commands_no_false_positive(self) -> None:
         ctx = GitContext(cwd=tempfile.gettempdir())
         self.assertEqual(check_git_command('echo "foo; git add -A; bar"', ctx).decision, Decision.ALLOW)
@@ -3480,6 +3487,7 @@ class TestSessionStartLine(unittest.TestCase):
         "mcode": "mcode.py",
         "antigravity": "antigravity.py",
         "codex": "codex_session_start.py",
+        "amp": "amp.py",
     }
     RULES_HOSTS = ("capy", "devin", "hark", "qoder", "stepcode", "vibe-code", "zcode")
 
@@ -8705,7 +8713,7 @@ class TestSkillDiscoveryFixes(unittest.TestCase):
     """Skill discovery review: packs reach the agent, cross-links land, explicit-only metadata matches each host."""
 
     ROOT = _HOOKS_ROOT.parent
-    NO_NATIVE_MANUAL_ONLY = ("capy", "antigravity", "hermes", "zcode", "mcode", "hark", "stepcode", "vibe-code")
+    NO_NATIVE_MANUAL_ONLY = ("amp", "capy", "antigravity", "hermes", "zcode", "mcode", "hark", "stepcode", "vibe-code")
 
     @classmethod
     def build(cls):
