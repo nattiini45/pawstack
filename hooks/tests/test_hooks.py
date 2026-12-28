@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -560,6 +561,8 @@ class TestAll29PRDefectRegressions(unittest.TestCase):
             "The hook lists threads waiting for a reply.",
             'E18 matched the words "waiting on" in my report.',
             "I was waiting for CI, which has now passed.",
+            "I was\nwaiting for CI, which has now passed.",
+            "I'm not waiting for CI.",
         ):
             with self.subTest(text):
                 self.assertEqual(check_stop({"last_assistant_message": text}).decision, Decision.ALLOW)
@@ -572,9 +575,20 @@ class TestAll29PRDefectRegressions(unittest.TestCase):
             "PR opened, waiting on CI.",
             "Pushed and waiting for the build.",
             "I'll be waiting for the result.",
+            "I'm also waiting for CI.",
+            "I am actively waiting on the review.",
+            "Summary\n\nWaiting for CI",
+            "Pushed `abc1234`\nWaiting for CI",
         ):
             with self.subTest(text):
                 self.assertIn("unarmed-wait-promise", check_stop({"last_assistant_message": text}).rule_id or "")
+
+    def test_long_whitespace_does_not_stall_the_wait_check(self) -> None:
+        for gap in ("\n" * 20_000, " " * 20_000, ".\n" * 10_000, ("\n" + " " * 20) * 1_000):
+            start = time.monotonic()
+            self.assertEqual(check_stop({"last_assistant_message": f"Done.{gap}All good."}).decision, Decision.ALLOW)
+            self.assertIn("unarmed-wait-promise", check_stop({"last_assistant_message": f"Done.{gap}Waiting for CI."}).rule_id or "")
+            self.assertLess(time.monotonic() - start, 5)
 
     def test_reg_29_pr7_rule_budget_scans_agents_rules_and_actual_shell_allows_bash_and_and(self) -> None:
         # 1. Rule budget scans `.agents/rules/*.md` AND `~/.gemini/antigravity/*.md`.
