@@ -176,7 +176,9 @@ changes="$(git -C <plugins-checkout> status --porcelain &&
 python3 -B scripts/build.py --host amp --pack dev &&
 pawstack_new="$(mktemp -d)" && cp -R dist/amp "$pawstack_new/pawstack" && diff -r dist/amp "$pawstack_new/pawstack" &&
 rm -rf <plugins-checkout>/pawstack && mv "$pawstack_new/pawstack" <plugins-checkout>/pawstack &&
-git -C <plugins-checkout> add pawstack && git -C <plugins-checkout> commit -m "Update pawstack" && git -C <plugins-checkout> push
+git -C <plugins-checkout> add pawstack &&
+{ git -C <plugins-checkout> diff --cached --quiet || git -C <plugins-checkout> commit -m "Update pawstack"; } &&
+git -C <plugins-checkout> push && echo "Published" || echo "Not published; fix the problem above and run this again"
 rm -rf "$pawstack_new"
 ```
 

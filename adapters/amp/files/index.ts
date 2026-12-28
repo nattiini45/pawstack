@@ -72,53 +72,61 @@ function annotate(event: ToolResultEvent, note: string): ToolResultResult {
 	return undefined
 }
 
-/** Counts what this turn verifiably armed to wake this thread: an async subagent that is still running, or an enabled schedule or subscription. */
+/** Amp's own record of one call made inside code_exec. Printed text could be about anything, so it is never consulted. */
+interface AmpCall {
+	type?: string
+	toolName?: string
+	status?: string
+	args?: Record<string, unknown>
+	result?: Record<string, unknown>
+}
+
+/** Counts what this turn armed that will still wake this thread: a running async subagent, or an enabled schedule or subscription. */
 function pendingWakes(messages: ThreadMessage[], threadID: string): number {
-	const results = new Map<string, string>()
+	const results = new Map<string, any>()
 	let userText = ''
 	for (const message of messages) {
 		if (message.role !== 'user') continue
 		for (const block of message.content) {
 			if (block.type === 'text') userText += `${block.text}\n`
 			if (block.type !== 'tool_result' || block.status !== 'done') continue
-			const output = block.output ?? ''
-			results.set(block.toolUseID, typeof output === 'string' ? output : output.map((b) => (b.type === 'text' ? b.text : '')).join('\n'))
+			try {
+				results.set(block.toolUseID, typeof block.output === 'string' ? JSON.parse(block.output) : block.output)
+			} catch {} // Plain text confirms nothing.
 		}
 	}
-	const subagents = new Set<string>()
-	let armed = 0
+	const wakes = new Set<string>()
 	for (const message of messages) {
 		if (message.role !== 'assistant') continue
 		for (const block of message.content) {
 			if (block.type !== 'tool_use') continue
-			// Anything that may cancel a wake discards the earlier ones, even if that call then failed.
-			const code = block.name === 'code_exec' ? String(block.input.code) : ''
-			if (/(clear|delete|update)_\w*(schedule|subscription)/.test(code)) armed = 0
-			if (block.name === 'subagent_stop') subagents.delete(String(block.input.id))
 			const result = results.get(block.id)
-			if (result === undefined) continue
-			if (block.name === 'Task' && block.input.mode === 'async') {
-				// Amp reports a subagent that ended during the turn in a user message naming its ID.
-				const id = /"id":\s*"([^"]+)"/.exec(result)?.[1]
-				if (id && /"status":\s*"running"/.test(result) && !userText.includes(`ID: ${id}`)) subagents.add(id)
+			if (block.name === 'subagent_stop') wakes.delete(String(block.input.id))
+			// Amp reports a subagent that ended, or an event that arrived, in a user message naming its ID.
+			if (block.name === 'Task' && block.input.mode === 'async' && result?.id && result.status === 'running' && !userText.includes(result.id)) {
+				wakes.add(result.id)
 			}
-			// A one-time schedule that ran has a past next run; a subscription that reported is named in a user message and may have ended.
-			const nextRuns = [...result.matchAll(/\*\*Next run at:\*\* ([\dTZ:.+-]+)/g)].map((match) => Date.parse(match[1]!))
-			const scheduled = nextRuns.length > 0 && nextRuns.every((time) => time > Date.now())
-			const subscriptions = [...result.matchAll(/\*\*Subscription ID:\*\* ([\w-]+)/g)].map((match) => match[1]!)
-			const subscribed = subscriptions.length > 0 && !subscriptions.some((id) => userText.includes(id))
-			if (
-				!/(clear|delete)_\w*(schedule|subscription)/.test(code) &&
-				/\b(set_schedule|update_schedule|(create|update)_\w+_subscription)\s*\(/.test(code) &&
-				/\*\*Enabled:\*\* true/.test(result) &&
-				!/\*\*Enabled:\*\* false/.test(result) &&
-				((scheduled && result.includes(`**Target thread ID:** ${threadID}`)) || (subscribed && result.includes(`**Thread:** ${threadID}`)))
-			) {
-				armed += 1
+			if (block.name !== 'code_exec') continue
+			const calls: AmpCall[] = Array.isArray(result) ? result.filter((item) => item?.type === 'amp_builtin_call') : []
+			// The script may have cancelled something before it failed, so without records nothing stays confirmed.
+			if (!calls.length && /(clear|delete|update)_\w*(schedule|subscription)/.test(String(block.input.code))) wakes.clear()
+			for (const { toolName = '', status, args, result: wake } of calls) {
+				if (!/^(set|create|update|clear|delete)_(schedule|\w+_subscription)$/.test(toolName)) continue
+				if (/^(update|clear|delete)_/.test(toolName)) {
+					const target = args?.schedule_id ?? args?.subscription_id
+					if (target) wakes.delete(String(target))
+					else wakes.clear()
+				}
+				const id = String(wake?.id ?? wake?.subscription_id ?? '')
+				if (status !== 'done' || !wake || !id) continue
+				const pending = toolName.endsWith('_schedule')
+					? wake.targetThreadID === threadID && wake.runMode === 'existing' && Date.parse(String(wake.nextRunAt)) > Date.now()
+					: wake.thread === threadID && !wake.blocked_reason && !wake.waiting_for_reopen && !userText.includes(id)
+				if (wake.enabled === true && pending) wakes.add(id)
 			}
 		}
 	}
-	return armed + subagents.size
+	return wakes.size
 }
 
 const MAX_REVIEW_CHARS = 2_000

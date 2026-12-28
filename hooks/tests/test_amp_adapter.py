@@ -347,56 +347,73 @@ class TestAmpPlugin(AmpBundleCase):
         self.assertIsNone(out[2])
 
     def test_agent_end_counts_only_confirmed_wakes_of_this_thread(self) -> None:
-        def end(name: str, tool_input: dict, output: str, status: str = "done", later: str = "", then: tuple[str, dict, str, str] | None = None) -> tuple[str, dict]:
-            messages = [
-                {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": name, "input": tool_input}]},
-                {"role": "user", "content": [{"type": "tool_result", "toolUseID": "x", "status": status, "output": [{"type": "text", "text": output}]}]},
+        def record(tool: str, args: dict | None = None, status: str = "done", **result: object) -> dict:
+            return {"type": "amp_builtin_call", "toolName": tool, "args": args or {}, "status": status, "result": result}
+
+        def schedule(tool: str = "set_schedule", args: dict | None = None, **changes: object) -> dict:
+            fields = {"id": "S-1", "targetThreadID": "T-1", "runMode": "existing", "enabled": True, "nextRunAt": "2999-01-01T00:00:00.000Z"}
+            return record(tool, args, **(fields | changes))
+
+        def subscription(**changes: object) -> dict:
+            return record("create_github_subscription", **({"subscription_id": "G-1", "thread": "T-1", "enabled": True} | changes))
+
+        def script(*records: dict, code: str = "", status: str = "done") -> tuple[str, dict, object, str]:
+            return ("code_exec", {"code": code}, [{"type": "text", "text": "ok"}, *records], status)
+
+        def task(**result: object) -> tuple[str, dict, object, str]:
+            return ("Task", {"prompt": "x", "mode": "async"}, {"id": "TU-1", "status": "running"} | result, "done")
+
+        printed = "- **Target thread ID:** T-1\\n- **Enabled:** true\\n- **Next run at:** 2999-01-01T00:00:00.000Z"
+        one = {"schedule_id": "S-1"}
+        for label, calls, armed, later in (
+            ("no wake tool", [("shell_command", {"command": "ls"}, "ok", "done")], False, ""),
+            ("import only", [script(code="import { set_schedule } from 'amp'")], False, ""),
+            ("only printed as text", [("code_exec", {"code": "set_schedule()"}, [{"type": "text", "text": printed}], "done")], False, ""),
+            ("failed schedule", [script(record("set_schedule", status="error"))], False, ""),
+            ("errored script", [script(schedule(), status="error")], False, ""),
+            ("paused schedule", [script(schedule(enabled=False))], False, ""),
+            ("schedule that starts fresh threads", [script(schedule(runMode="fresh"))], False, ""),
+            ("one-time schedule that already ran", [script(schedule(nextRunAt="2020-01-01T00:00:00.000Z"))], False, ""),
+            ("schedule without a next run", [script(schedule(nextRunAt=None))], False, ""),
+            ("another thread", [script(schedule(targetThreadID="T-2", prompt=printed))], False, ""),
+            ("paused here, active elsewhere", [script(schedule(enabled=False), schedule(id="S-2", targetThreadID="T-2"))], False, ""),
+            ("paused by a later call", [script(schedule()), script(schedule("update_schedule", one, enabled=False))], False, ""),
+            ("cleared by a later call", [script(schedule()), script(record("clear_schedule"))], False, ""),
+            ("cleared in the same script", [script(schedule(), record("clear_schedule", one))], False, ""),
+            ("cancelled by a script that then failed", [script(schedule()), script(code="clear_schedule()", status="error")], False, ""),
+            ("subscription for another thread", [script(subscription(thread="T-2"))], False, ""),
+            ("subscription that already reported", [script(subscription())], False, "Subscription G-1: CI for abc"),
+            ("deleted subscription", [script(subscription()), script(record("delete_github_subscription", {"subscription_id": "G-1"}, deleted=True))], False, ""),
+            ("message sent", [("send_thread_message", {"thread": "T-2"}, "sent", "done")], False, ""),
+            ("blocking Task", [("Task", {"prompt": "x"}, "done", "done")], False, ""),
+            ("subagent that already ended", [task()], False, "A subagent has ended.\nID: TU-1\nResult: ok"),
+            ("stopped subagent", [task(), ("subagent_stop", {"id": "TU-1"}, "stopped", "done")], False, ""),
+            ("schedule", [script(schedule())], True, ""),
+            ("schedule next to a paused one", [script(schedule(), schedule(id="S-2", enabled=False))], True, ""),
+            ("another schedule cleared", [script(schedule()), script(record("clear_schedule", {"schedule_id": "S-2"}))], True, ""),
+            ("rescheduled by a later call", [script(schedule()), script(schedule("update_schedule", one))], True, ""),
+            ("unrelated later call", [script(schedule()), script(code="text(1)")], True, ""),
+            ("subscription", [script(subscription())], True, ""),
+            ("async Task", [task()], True, ""),
+        ):
+            messages: list[dict] = []
+            for n, (name, tool_input, output, status) in enumerate(calls):
+                # Amp hands plugins structured results as JSON text.
+                text = output if isinstance(output, str) else json.dumps(output)
+                messages += [
+                    {"role": "assistant", "content": [{"type": "tool_use", "id": f"x{n}", "name": name, "input": tool_input}]},
+                    {"role": "user", "content": [{"type": "tool_result", "toolUseID": f"x{n}", "status": status, "output": text}]},
+                ]
+            messages += [
                 {"role": "user", "content": [{"type": "text", "text": later}]},
                 {"role": "assistant", "content": [{"type": "text", "text": "I will check back in 3 minutes."}]},
             ]
-            if then:
-                messages[2:2] = [
-                    {"role": "assistant", "content": [{"type": "tool_use", "id": "y", "name": then[0], "input": then[1]}]},
-                    {"role": "user", "content": [{"type": "tool_result", "toolUseID": "y", "status": then[3], "output": then[2]}]},
-                ]
-            return ("agent.end", {"message": "go", "status": "done", "messages": messages})
-
-        call = {"code": "import { set_schedule } from 'amp'\ntext(await set_schedule({}))"}
-        subscribed = "- **Subscription ID:** S-1\n- **Thread:** T-1\n- **Enabled:** true\n"
-        subscribe = {"code": "await create_github_subscription({})"}
-        task = {"prompt": "x", "mode": "async"}
-        started = json.dumps({"id": "TU-1", "status": "running"})
-        schedule = "- **Target thread ID:** {}\n- **Enabled:** {}\n- **Next run at:** 2999-01-01T00:00:00.000Z\n"
-        pause = {"code": "text(await update_schedule({ enabled: false }))"}
-        armed_call = ("code_exec", call, schedule.format("T-1", "true"))
-        for label, event, armed in (
-            ("no wake tool", end("shell_command", {"command": "ls"}, "ok"), False),
-            ("import only", end("code_exec", {"code": "import { set_schedule } from 'amp'"}, "ok"), False),
-            ("failed schedule", end("code_exec", call, "set_schedule failed: bad rule"), False),
-            ("errored call", end("code_exec", call, schedule.format("T-1", "true"), "error"), False),
-            ("paused schedule", end("code_exec", call, schedule.format("T-1", "false")), False),
-            ("another thread", end("code_exec", call, schedule.format("T-2", "true")), False),
-            ("deleted again", end("code_exec", {"code": call["code"] + "\nawait clear_schedule({})"}, schedule.format("T-1", "true")), False),
-            ("paused by a later call", end(*armed_call, then=("code_exec", pause, schedule.format("T-1", "false"), "done")), False),
-            ("paused by a call that then failed", end(*armed_call, then=("code_exec", pause, "", "error")), False),
-            ("one-time schedule that already ran", end("code_exec", call, schedule.format("T-1", "true").replace("2999", "2020")), False),
-            ("subscription that already reported", end("code_exec", subscribe, subscribed, later="Subscription S-1: CI for abc"), False),
-            ("no next run", end("code_exec", call, "- **Target thread ID:** T-1\n- **Enabled:** true\n"), False),
-            ("stopped subagent", end("Task", task, started, then=("subagent_stop", {"id": "TU-1"}, "stopped", "done")), False),
-            ("rescheduled by a later call", end(*armed_call, then=("code_exec", pause, schedule.format("T-1", "true"), "done")), True),
-            ("unrelated later call", end(*armed_call, then=("code_exec", {"code": "text(1)"}, "1", "done")), True),
-            ("message sent", end("send_thread_message", {"thread": "T-2"}, "sent"), False),
-            ("blocking Task", end("Task", {"prompt": "x"}, "done"), False),
-            ("schedule", end("code_exec", call, schedule.format("T-1", "true")), True),
-            ("subscription", end("code_exec", subscribe, subscribed), True),
-            ("async Task", end("Task", task, started), True),
-            ("async Task that already ended", end("Task", task, started, later="A subagent has ended.\nID: TU-1\nResult: ok"), False),
-        ):
             with self.subTest(label):
-                result = self.play(event)["results"][0]
+                result = self.play(("agent.end", {"message": "go", "status": "done", "messages": messages}))["results"][0]
                 if armed:
                     self.assertIsNone(result)
                 else:
+                    self.assertIsNotNone(result, "nothing will wake the thread, so the turn must continue")
                     self.assertEqual((result["action"], result["maxContinuations"]), ("continue", 1))
 
     def test_missing_guards_are_announced_and_rules_still_load(self) -> None:
