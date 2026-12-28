@@ -1,0 +1,1 @@
+- **Amp orb setup checks (`.agents/setup`)**: setup now fails with a reason when Node.js is older than 20 or Node Playwright cannot start Chromium, reinstalls a cached Playwright that no longer loads, and refuses version ranges. Covered by `test_orb_setup`.
