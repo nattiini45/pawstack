@@ -10,8 +10,9 @@ step() { printf '[setup %3ss] %s\n' "$SECONDS" "$*"; }
 
 node -e 'process.exit(process.versions.node.split(".")[0] < 20 ? 1 : 0)' || { echo "the ui-gate self-test needs Node.js 20 or newer on PATH" >&2; exit 1; }
 
-# The ui-gate reference is the only place that pins Playwright. Ranges are read too, so they are refused below.
-playwright_version="$(sed -n 's/.*"playwright" *: *"\([~^]\{0,1\}[0-9][^"]*\)".*/\1/p' skills/ui-gate/references/gate-runner.md | sort -u)"
+# The ui-gate reference is the only place that pins Playwright. Every value is read except the CLI's
+# file name, so a range or a second version is refused below.
+playwright_version="$(sed -n '/"cli\.js"/d; s/.*"playwright" *: *"\([^"]*\)".*/\1/p' skills/ui-gate/references/gate-runner.md | sort -u)"
 [[ "$playwright_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no single Playwright pin in gate-runner.md" >&2; exit 1; }
 
 step "Python packages"

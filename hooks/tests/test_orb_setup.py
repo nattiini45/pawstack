@@ -15,11 +15,12 @@ ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = Path("skills/ui-gate/references/gate-runner.md")
 STUB = """#!/bin/sh
 echo "${0##*/} $*" >> "$STUB_LOG"
+if [ "${0##*/}" = npm ] && [ -e "$HOME/.cache/pawstack-orb/node_modules" ]; then echo "npm found an old cache" >> "$STUB_LOG"; fi
 [ "${0##*/}" = node ] || exit 0
 case "$*" in
   *versions.node*) exit "${STUB_NODE_OLD:-0}" ;;
   *chromium.launch*) exit "${STUB_NO_LAUNCH:-0}" ;;
-  *) exit 1 ;;
+  *) exec "${STUB_REAL_NODE:-false}" "$@" ;;
 esac
 """
 
@@ -71,12 +72,33 @@ class TestOrbSetup(unittest.TestCase):
             ("missing", self.reference.replace(pin, '"other": "1.0.0"')),
             ("conflicting", self.reference.replace(pin, '"playwright": "1.2.3"', 1)),
             ("one is a range", self.reference.replace(pin, f'"playwright": "^{self.pin}"', 1)),
+            ("one is a compact comparator", self.reference.replace(pin, f'"playwright":">={self.pin}"', 1)),
+            ("both are ranges", self.reference.replace(pin, f'"playwright": ">={self.pin}"')),
         ):
             with self.subTest(label):
                 r, calls = self.setup_script(reference)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("no single Playwright pin", r.stderr)
                 self.assertNotIn("install", calls)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to load the cached package")
+    def test_only_a_cache_that_loads_is_reused(self) -> None:
+        modules = self.tmp / "home" / ".cache" / "pawstack-orb" / "node_modules"
+        for label, core, version, reused in (
+            ("healthy", True, self.pin, True), ("without playwright-core", False, self.pin, False), ("older version", True, "1.0.0", False),
+        ):
+            with self.subTest(label):
+                shutil.rmtree(modules, ignore_errors=True)
+                (modules / "playwright").mkdir(parents=True)
+                (modules / "playwright" / "package.json").write_text(json.dumps({"name": "playwright", "version": version}), encoding="utf-8")
+                (modules / "playwright" / "index.js").write_text("module.exports = require('playwright-core')", encoding="utf-8")
+                if core:
+                    (modules / "playwright-core").mkdir()
+                    (modules / "playwright-core" / "index.js").write_text("module.exports = {}", encoding="utf-8")
+                r, calls = self.setup_script(self.reference, STUB_REAL_NODE=str(shutil.which("node")))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual("npm install" not in calls, reused)
+                self.assertNotIn("old cache", calls)
 
     def test_setup_fails_when_node_cannot_run_the_self_test(self) -> None:
         for env, message in (({"STUB_NODE_OLD": "1"}, "Node.js 20 or newer"), ({"STUB_NO_LAUNCH": "1"}, "cannot start Chromium")):
