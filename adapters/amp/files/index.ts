@@ -83,46 +83,48 @@ interface AmpCall {
 
 /** Counts what this turn armed that will still wake this thread: a running async subagent, or an enabled schedule or subscription. */
 function pendingWakes(messages: ThreadMessage[], threadID: string): number {
-	const results = new Map<string, any>()
-	let userText = ''
-	for (const message of messages) {
-		if (message.role !== 'user') continue
-		for (const block of message.content) {
-			if (block.type === 'text') userText += `${block.text}\n`
-			if (block.type !== 'tool_result' || block.status !== 'done') continue
-			try {
-				results.set(block.toolUseID, typeof block.output === 'string' ? JSON.parse(block.output) : block.output)
-			} catch {} // Plain text confirms nothing.
-		}
+	const uses = new Map<string, { name: string; input: Record<string, unknown> }>()
+	const wakes = new Map<string, string>()
+	const forget = (kind: string) => {
+		for (const [id, armed] of wakes) if (armed === kind) wakes.delete(id)
 	}
-	const wakes = new Set<string>()
 	for (const message of messages) {
-		if (message.role !== 'assistant') continue
 		for (const block of message.content) {
-			if (block.type !== 'tool_use') continue
-			const result = results.get(block.id)
-			if (block.name === 'subagent_stop') wakes.delete(String(block.input.id))
-			// Amp reports a subagent that ended, or an event that arrived, in a user message naming its ID.
-			if (block.name === 'Task' && block.input.mode === 'async' && result?.id && result.status === 'running' && !userText.includes(result.id)) {
-				wakes.add(result.id)
+			if (block.type === 'tool_use') uses.set(block.id, block)
+			// Amp reports a subagent that ended, or an event that arrived, in a user message with the ID on its own line.
+			if (message.role === 'user' && block.type === 'text') {
+				for (const [, subagent, subscription] of block.text.matchAll(/^(?:ID: (\S+)|Subscription (\S+):.*)$/gm)) wakes.delete(subagent ?? subscription)
 			}
-			if (block.name !== 'code_exec') continue
+			if (block.type !== 'tool_result') continue
+			const use = uses.get(block.toolUseID)
+			let result: any
+			try {
+				if (block.status === 'done') result = typeof block.output === 'string' ? JSON.parse(block.output) : block.output
+			} catch {} // Plain text confirms nothing.
+			if (use?.name === 'subagent_stop' && block.status === 'done') wakes.delete(String(use.input.id))
+			if (use?.name === 'Task' && use.input.mode === 'async' && result?.id && result.status === 'running') wakes.set(result.id, 'subagent')
+			if (use?.name !== 'code_exec') continue
 			const calls: AmpCall[] = Array.isArray(result) ? result.filter((item) => item?.type === 'amp_builtin_call') : []
-			// The script may have cancelled something before it failed, so without records nothing stays confirmed.
-			if (!calls.length && /(clear|delete|update)_\w*(schedule|subscription)/.test(String(block.input.code))) wakes.clear()
+			// The script may have cancelled something before it failed, so without records nothing of that kind stays confirmed.
+			if (!calls.length) {
+				for (const [, kind] of String(use.input.code).matchAll(/(?:clear|delete|update)_\w*(schedule|subscription)/g)) forget(kind)
+			}
 			for (const { toolName = '', status, args, result: wake } of calls) {
-				if (!/^(set|create|update|clear|delete)_(schedule|\w+_subscription)$/.test(toolName)) continue
-				if (/^(update|clear|delete)_/.test(toolName)) {
+				const [, action, kind] = /^(set|create|update|clear|delete)_(?:\w+_)?(schedule|subscription)$/.exec(toolName) ?? []
+				// A rejected call changed nothing.
+				if (!action || status !== 'done') continue
+				if (/update|clear|delete/.test(action)) {
 					const target = args?.schedule_id ?? args?.subscription_id
 					if (target) wakes.delete(String(target))
-					else wakes.clear()
+					else if (!args?.thread || String(args.thread).includes(threadID)) forget(kind)
 				}
 				const id = String(wake?.id ?? wake?.subscription_id ?? '')
-				if (status !== 'done' || !wake || !id) continue
-				const pending = toolName.endsWith('_schedule')
-					? wake.targetThreadID === threadID && wake.runMode === 'existing' && Date.parse(String(wake.nextRunAt)) > Date.now()
-					: wake.thread === threadID && !wake.blocked_reason && !wake.waiting_for_reopen && !userText.includes(id)
-				if (wake.enabled === true && pending) wakes.add(id)
+				if (!wake || !id) continue
+				const pending =
+					kind === 'schedule'
+						? wake.targetThreadID === threadID && wake.runMode === 'existing' && Date.parse(String(wake.nextRunAt)) > Date.now()
+						: wake.thread === threadID && !wake.blocked_reason && !wake.waiting_for_reopen
+				if (wake.enabled === true && pending) wakes.set(id, kind)
 			}
 		}
 	}

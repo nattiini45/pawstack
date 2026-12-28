@@ -11,18 +11,19 @@ from typing import Any, Callable
 from .types import Verdict, allow, block_once
 
 # Matches present/future wait promises — deliberately excludes past-tense retrospectives
-# ("were still running", "stopped waiting", "was waiting").
+# ("were still running", "stopped waiting", "was waiting") and other subjects ("work it is waiting on").
 _TIMED_WAIT_PROMISE = re.compile(
-    r"(?<!stopped\s)(?<!was\s)(?<!were\s)"
-    r"\b(?:"
+    # "waiting on/for" promises something only from the writer, or where a clause leaves the subject out; quoted words do not.
+    r"(?:^|[^\w\s\"'`“”‘’]|\band\b|\b(?:I|we)(?:\s+(?:am|are|will\s+be)|['’](?:m|re|ll\s+be))\b)\s*"
+    r"(?:(?:still|now|currently|just)\s+)*waiting\s+(?:on|for)\b"
+    r"|\b(?:"
     r"(?:I(?:'ll| will)|we(?:'ll| will))\s+(?:wait|check\s+back|report(?:\s+back)?|update(?:\s+you)?|let\s+you\s+know)"
     r"(?:\s+(?:in|after)\s+(?:\d+|a\s+(?:few|couple(?:\s+of)?)|several|one|two|three|five|ten)\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?))?"
     r"|(?:check\s+back|re-?check|poll\s+again)\s+in\s+(?:\d+|a\s+(?:few|couple(?:\s+of)?)|several)\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?)"
-    r"|(?:I(?:'m| am)\s+)?waiting\s+(?:on|for)\b"
     r"|once\s+it\s+(?:finishes|returns|completes)\b"
     r"|when\s+it\s+(?:finishes|completes)\b"
     r")",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 
 _PAST_TENSE_STILL_RUNNING = re.compile(r"\b(?:was|were|had\s+been)\s+still\s+running\b", re.IGNORECASE)

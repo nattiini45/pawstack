@@ -553,6 +553,29 @@ class TestAll29PRDefectRegressions(unittest.TestCase):
         self.assertEqual(v.decision, Decision.BLOCK_ONCE)
         self.assertIn("unarmed-wait-promise", v.rule_id)
 
+    def test_stop_tells_a_wait_promise_from_a_description_of_waiting(self) -> None:
+        for text in (
+            "They concern how the adapter tracks background work it is waiting on, such as schedules and subagents.",
+            "The job is still waiting for a free runner, so CI has not started.",
+            "The hook lists threads waiting for a reply.",
+            'E18 matched the words "waiting on" in my report.',
+            "I was waiting for CI, which has now passed.",
+        ):
+            with self.subTest(text):
+                self.assertEqual(check_stop({"last_assistant_message": text}).decision, Decision.ALLOW)
+        for text in (
+            "Waiting for CI.",
+            "Pushed the fix.\n- **Waiting on the review**",
+            "I'm waiting for CI.",
+            "I\u2019m still waiting on the review.",
+            "The branch is pushed and we are now waiting for CI.",
+            "PR opened, waiting on CI.",
+            "Pushed and waiting for the build.",
+            "I'll be waiting for the result.",
+        ):
+            with self.subTest(text):
+                self.assertIn("unarmed-wait-promise", check_stop({"last_assistant_message": text}).rule_id or "")
+
     def test_reg_29_pr7_rule_budget_scans_agents_rules_and_actual_shell_allows_bash_and_and(self) -> None:
         # 1. Rule budget scans `.agents/rules/*.md` AND `~/.gemini/antigravity/*.md`.
         with tempfile.TemporaryDirectory() as tmp:
