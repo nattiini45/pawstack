@@ -1,0 +1,1 @@
+- **Amp thread links (`.amp/settings.json`)**: commits agents make in this public repository no longer carry an `Amp-Thread-ID` trailer.
