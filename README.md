@@ -170,11 +170,13 @@ Start a new thread, or run **Reload Configuration** in an open one. To limit Paw
 amp clone user-plugins <plugins-checkout>   # first time only
 
 # Each step runs only if the one before it worked, and the old copy is replaced only by a verified new one.
+pawstack_new=""
 changes="$(git -C <plugins-checkout> status --porcelain)" && test -z "$changes" &&
 python3 -B scripts/build.py --host amp --pack dev &&
-rm -rf <plugins-checkout>.new && cp -R dist/amp <plugins-checkout>.new && diff -r dist/amp <plugins-checkout>.new &&
-rm -rf <plugins-checkout>/pawstack && mv <plugins-checkout>.new <plugins-checkout>/pawstack &&
+pawstack_new="$(mktemp -d)" && cp -R dist/amp "$pawstack_new/pawstack" && diff -r dist/amp "$pawstack_new/pawstack" &&
+rm -rf <plugins-checkout>/pawstack && mv "$pawstack_new/pawstack" <plugins-checkout>/pawstack &&
 git -C <plugins-checkout> add pawstack && git -C <plugins-checkout> commit -m "Update pawstack" && git -C <plugins-checkout> push
+rm -rf "$pawstack_new"
 ```
 
 Run the second block again to update. It stops without changing anything if the checkout has uncommitted changes. Every pack selection fits Amp's hosted limits (500 files and 25 MiB per plugin). If both copies exist, Amp uses the one installed on the machine.

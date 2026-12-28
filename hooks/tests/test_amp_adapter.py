@@ -265,17 +265,17 @@ class TestAmpPlugin(AmpBundleCase):
                 self.assertIn("git push origin main", out["confirms"][0]["message"])
 
     def test_approval_shows_the_whole_action_or_is_refused(self) -> None:
-        def sql(**fields: str) -> tuple[str, dict]:
+        def sql(**fields: object) -> tuple[str, dict]:
             return ("tool.call", {"toolUseID": "q", "tool": "mcp__db__execute_sql", "input": fields})
 
         def push(prefix: str) -> tuple[str, dict]:
             command = f"{prefix}git push origin main"
             return ("tool.call", {"toolUseID": "p", "tool": "shell_command", "input": {"command": command, "workdir": "sub"}})
 
-        out = self.play(sql(query="UPDATE users SET plan = 'free'", project_id="prod-1", access_token="s3cret"), push("echo '```' && "))
+        out = self.play(sql(query="UPDATE users SET plan = 'free'", project_id="prod-1", access_token="s3cret", options={"db": "main", "pools": [{"password": "s3cret"}]}), push("echo '```' && "))
         self.assertEqual([r["action"] for r in out["results"]], ["allow", "allow"])
         shown = out["confirms"][0]["message"]
-        for text in ("UPDATE users SET plan = 'free'", "project_id: prod-1", "mcp__db__execute_sql"):
+        for text in ("UPDATE users SET plan = 'free'", "project_id: prod-1", '"db":"main"', "mcp__db__execute_sql"):
             self.assertIn(text, shown)
         self.assertNotIn("s3cret", shown)
         self.assertIn(f"Directory: {self.repo / 'sub'}", out["confirms"][1]["message"])
@@ -296,6 +296,17 @@ class TestAmpPlugin(AmpBundleCase):
         out = self.play(("tool.call", write), ("tool.call", patch), ("tool.call", inside))["results"]
         self.assertEqual([r["action"] for r in out], ["reject-and-continue", "reject-and-continue", "allow"])
         self.assertIn("E12:freeze-outside-boundary", out[0]["message"])
+
+    def test_an_edit_too_large_to_send_is_still_tracked(self) -> None:
+        target = self.repo / "big.txt"
+        target.write_text("x", encoding="utf-8")
+        body = "x" * (17 * 1024 * 1024)
+        write = {"toolUseID": "w", "tool": "create_file", "input": {"path": str(target), "content": body}, "status": "done", "output": "ok"}
+        done = {"message": "go", "status": "done", "messages": [{"role": "assistant", "content": [{"type": "text", "text": "Done."}]}]}
+        out = self.play(("tool.result", write), ("agent.end", done))["results"]
+        self.assertIn("too large to check", out[0]["output"])
+        self.assertNotIn("did NOT run", out[0]["output"])
+        self.assertIn("E9:uncommitted-edits", out[1]["userMessage"])
 
     def test_no_workspace_does_not_fall_back_to_the_home_directory(self) -> None:
         home = self.tmp / "home"
@@ -331,20 +342,27 @@ class TestAmpPlugin(AmpBundleCase):
         self.assertIsNone(out[2])
 
     def test_agent_end_counts_only_confirmed_wakes_of_this_thread(self) -> None:
-        def end(name: str, tool_input: dict, output: str, status: str = "done", later: str = "") -> tuple[str, dict]:
+        def end(name: str, tool_input: dict, output: str, status: str = "done", later: str = "", then: tuple[str, dict, str, str] | None = None) -> tuple[str, dict]:
             messages = [
                 {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": name, "input": tool_input}]},
                 {"role": "user", "content": [{"type": "tool_result", "toolUseID": "x", "status": status, "output": [{"type": "text", "text": output}]}]},
                 {"role": "user", "content": [{"type": "text", "text": later}]},
                 {"role": "assistant", "content": [{"type": "text", "text": "I will check back in 3 minutes."}]},
             ]
+            if then:
+                messages[2:2] = [
+                    {"role": "assistant", "content": [{"type": "tool_use", "id": "y", "name": then[0], "input": then[1]}]},
+                    {"role": "user", "content": [{"type": "tool_result", "toolUseID": "y", "status": then[3], "output": then[2]}]},
+                ]
             return ("agent.end", {"message": "go", "status": "done", "messages": messages})
 
         call = {"code": "import { set_schedule } from 'amp'\ntext(await set_schedule({}))"}
         subscribe = {"code": "await create_github_subscription({})"}
         task = {"prompt": "x", "mode": "async"}
         started = json.dumps({"id": "TU-1", "status": "running"})
-        schedule = "- **Target thread ID:** {}\n- **Enabled:** {}\n"
+        schedule = "- **Target thread ID:** {}\n- **Enabled:** {}\n- **Next run at:** 2026-12-28T18:08:00.000Z\n"
+        pause = {"code": "text(await update_schedule({ enabled: false }))"}
+        armed_call = ("code_exec", call, schedule.format("T-1", "true"))
         for label, event, armed in (
             ("no wake tool", end("shell_command", {"command": "ls"}, "ok"), False),
             ("import only", end("code_exec", {"code": "import { set_schedule } from 'amp'"}, "ok"), False),
@@ -353,6 +371,12 @@ class TestAmpPlugin(AmpBundleCase):
             ("paused schedule", end("code_exec", call, schedule.format("T-1", "false")), False),
             ("another thread", end("code_exec", call, schedule.format("T-2", "true")), False),
             ("deleted again", end("code_exec", {"code": call["code"] + "\nawait clear_schedule({})"}, schedule.format("T-1", "true")), False),
+            ("paused by a later call", end(*armed_call, then=("code_exec", pause, schedule.format("T-1", "false"), "done")), False),
+            ("paused by a call that then failed", end(*armed_call, then=("code_exec", pause, "", "error")), False),
+            ("no next run", end("code_exec", call, "- **Target thread ID:** T-1\n- **Enabled:** true\n"), False),
+            ("stopped subagent", end("Task", task, started, then=("subagent_stop", {"id": "TU-1"}, "stopped", "done")), False),
+            ("rescheduled by a later call", end(*armed_call, then=("code_exec", pause, schedule.format("T-1", "true"), "done")), True),
+            ("unrelated later call", end(*armed_call, then=("code_exec", {"code": "text(1)"}, "1", "done")), True),
             ("message sent", end("send_thread_message", {"thread": "T-2"}, "sent"), False),
             ("blocking Task", end("Task", {"prompt": "x"}, "done"), False),
             ("schedule", end("code_exec", call, schedule.format("T-1", "true")), True),

@@ -85,39 +85,45 @@ function pendingWakes(messages: ThreadMessage[], threadID: string): number {
 			results.set(block.toolUseID, typeof output === 'string' ? output : output.map((b) => (b.type === 'text' ? b.text : '')).join('\n'))
 		}
 	}
+	const subagents = new Set<string>()
 	let armed = 0
 	for (const message of messages) {
 		if (message.role !== 'assistant') continue
 		for (const block of message.content) {
-			const result = block.type === 'tool_use' ? results.get(block.id) : undefined
-			if (block.type !== 'tool_use' || result === undefined) continue
+			if (block.type !== 'tool_use') continue
+			// Anything that may cancel a wake discards the earlier ones, even if that call then failed.
+			const code = block.name === 'code_exec' ? String(block.input.code) : ''
+			if (/(clear|delete|update)_\w*(schedule|subscription)/.test(code)) armed = 0
+			if (block.name === 'subagent_stop') subagents.delete(String(block.input.id))
+			const result = results.get(block.id)
+			if (result === undefined) continue
 			if (block.name === 'Task' && block.input.mode === 'async') {
 				// Amp reports a subagent that ended during the turn in a user message naming its ID.
 				const id = /"id":\s*"([^"]+)"/.exec(result)?.[1]
-				if (id && /"status":\s*"running"/.test(result) && !userText.includes(`ID: ${id}`)) armed += 1
+				if (id && /"status":\s*"running"/.test(result) && !userText.includes(`ID: ${id}`)) subagents.add(id)
 			}
-			if (block.name !== 'code_exec') continue
-			const code = String(block.input.code)
-			if (/\b(clear_schedule|delete_\w+_subscription)\s*\(/.test(code)) armed = 0
-			else if (
-				/\b(set_schedule|update_schedule|create_\w+_subscription)\s*\(/.test(code) &&
+			if (
+				!/(clear|delete)_\w*(schedule|subscription)/.test(code) &&
+				/\b(set_schedule|update_schedule|(create|update)_\w+_subscription)\s*\(/.test(code) &&
 				/\*\*Enabled:\*\* true/.test(result) &&
-				(result.includes(`**Target thread ID:** ${threadID}`) || result.includes(`**Thread:** ${threadID}`))
+				!/\*\*Enabled:\*\* false/.test(result) &&
+				((result.includes(`**Target thread ID:** ${threadID}`) && /\*\*Next run at:\*\* \d/.test(result)) || result.includes(`**Thread:** ${threadID}`))
 			) {
 				armed += 1
 			}
 		}
 	}
-	return armed
+	return armed + subagents.size
 }
 
 const MAX_REVIEW_CHARS = 2_000
+const MAX_SHIM_CHARS = 16 * 1024 * 1024 // _MAX_STDIN in hooks/shims/amp.py; the margin below covers the other fields.
 const SECRET_FIELD = /token|secret|passw|key|credential|auth|connection|url|dsn/i
 
 /** The complete action as Markdown for the approval dialog, or undefined when a person could not see all of it. */
 function reviewText(call: { tool: string; input: Record<string, unknown>; command?: string; cwd: string }): string | undefined {
 	const show = (value: unknown) =>
-		(typeof value === 'string' ? value : JSON.stringify(value))
+		(typeof value === 'string' ? value : JSON.stringify(value, (key, nested) => (SECRET_FIELD.test(key) ? '(set, not shown)' : nested)))
 			// Hidden characters could make the dialog show something other than what runs.
 			.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (c === '\n' || c === '\t' ? c : `\\u{${c.codePointAt(0)!.toString(16)}}`))
 	let lines: string[]
@@ -276,7 +282,10 @@ export default async function (amp: PluginAPI) {
 		if (event.status === 'done' && guarded(call)) {
 			const output = event.output as any
 			const text = typeof output === 'string' ? output : typeof output?.output === 'string' ? output.output : ''
-			const reply = await hook('PostToolUse', { ...call, response: text.slice(-64_000), session_id: event.thread.id }, 10_000)
+			// Without the body the edit is still recorded for the end-of-turn check, and its file is read from disk.
+			const oversized = JSON.stringify(call).length > MAX_SHIM_CHARS - 200_000
+			if (oversized) collected.push('[pawstack] This call is too large to check its text for changed gates or thresholds. Review it yourself.')
+			const reply = await hook('PostToolUse', { ...(oversized ? preflight(call) : call), response: text.slice(-64_000), session_id: event.thread.id }, 10_000)
 			if (reply.error) collected.push(await guardsDown(event.thread.id, reply.error, (message) => ctx.ui.notify(message)))
 			collected.push(reply.note)
 		}
