@@ -1,6 +1,6 @@
 # pawstack
 
-Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **supported harnesses**: **Codex**, **Devin**, **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, **Hark**, **Vibe Code**, and **StepCode**.
+Failure-driven working rules, on-demand playbooks, and zero-dependency Python 3.10+ enforcement hooks for AI coding agents working for one owner across **supported harnesses**: **Codex**, **Devin**, **Capy.ai**, **Antigravity**, **Hermes**, **Claude Code**, **Qoder**, **ZCode**, **WorkBuddy AI**, **MiniMax Code (MCode)**, **Hark**, **Vibe Code**, **StepCode**, and **Amp**.
 
 Single canonical source (`core/`, `skills/`, `hooks/`, `adapters/`, `templates/`, `packs.json`) compiled into lean, token-budgeted per-harness bundles under gitignored `dist/<harness>/`. Harnesses are discovered from `adapters/*/manifest.json`; adding one never requires editing `scripts/`.
 
@@ -32,7 +32,7 @@ Pawstack is modeled after `pstack` by Lauren Tan (`poteto`) and `gstack` by Garr
     - `audio-dev` (all compiled hosts): audio plugin, DSP and music-model work, with licence notices in each skill folder; loudness checks stay in `media-qa` (`verify-and-qa`).
     - `hermes-ops` (`hermes` only): gateway lifecycle, provider failover, review automation, memory migration.
 - `hooks/` — Zero-dependency Python 3.10+ stdlib 3-layer engine: pure `hooks/core/`, portable `hooks/git/`, thin per-harness `hooks/shims/` (including `cli_gate.py`, `hermes_plugin/` and the opt-in `pawlearn.py` loop, see `hooks/LEARN.md`; its scratch cleanup is report-only and deletes nothing, deletion is deferred), and `hooks/tests/test_hooks.py`.
-- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, `codex`, `devin`, `vibe-code`, and `stepcode`.
+- `adapters/<harness>/` — Declarative `manifest.json` (tool tokens, frontmatter policy, `hooks.wiring`, `install` target/merge metadata) + <= 500 B `quirks.md` + optional `files/` templates and `assets/`, for `capy`, `antigravity`, `hermes`, `claude-code`, `qoder`, `zcode`, `hark`, `mcode`, `workbuddy`, `codex`, `devin`, `vibe-code`, `stepcode`, and `amp`.
 - `templates/` — Reusable `handoff.md`, `run-receipt.json`, `deletion-manifest.md`, and `rules-manifest.json`.
 - `scripts/` — Zero-dependency Python compiler (`build.py`), idempotent SHA-256 ledger installer (`install.py`), CI context-bill gate (`check_budgets.py`), anti-reward-hacking diff scanner (`gate_diff.py`), shared embedded-file verifier (`embedded_files.py`), cross-platform worktree/scratch auditor (`worktree_audit.py`), and formula-safe TSV decision logger (`decision_log.py`).
 - `dist/` — Gitignored compiled per-harness bundles.
@@ -66,6 +66,7 @@ python -B scripts/install.py --host mcode --pack dev                        # de
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
 python3 -B scripts/install.py --host vibe-code --pack core                  # default: $VIBE_HOME / ~/.vibe (user-level AGENTS.md + skills)
 python -B scripts/install.py --host stepcode --pack dev                     # default: ~/.agents
+python3 -B scripts/install.py --host amp --pack dev                         # default: $XDG_CONFIG_HOME/amp/plugins/pawstack / ~/.config/amp/plugins/pawstack
 python -B scripts/install.py --host claude-code --pack audio                # audio work (core + audio-dev + verify-and-qa + ops-and-platform)
 # Devin installs from the repository itself (every host-compatible pack); see "Install in Devin" below
 ```
@@ -78,7 +79,7 @@ Harness notes:
 
 - **WorkBuddy AI:** Claude-Code-compatible hooks merged into `settings.json`; approve the five pawstack entries in `/hooks`. Hooks run under Git Bash on Windows, so the installer pins an absolute, quoted interpreter (`sys.executable`, never a `WindowsApps` stub; override with `PAWSTACK_PYTHON`). Portable `dist/` keeps bare `python`.
 - **MiniMax Code:** compiles a local Plugin V1 package (`.minimax-plugin/plugin.json`, `hooks/hooks.json`, MIT paw icons). Portable builds use `${PLUGIN_ROOT}`; installed builds carry concrete quoted paths, so PowerShell never expands a POSIX variable.
-- **Manual-only skills** (`manual_only` in `packs.json`): Claude Code and WorkBuddy get `disable-model-invocation: true`, Qoder too (docs.qoder.com/cli/sdk/skills), Codex an `agents/openai.yaml` explicit-only policy, Devin `triggers: [user]`. Capy, Antigravity, Hermes, ZCode, MiniMax Code, Hark, Vibe Code and StepCode document no such field, so their descriptions start with `Manual-only.`
+- **Manual-only skills** (`manual_only` in `packs.json`): Claude Code and WorkBuddy get `disable-model-invocation: true`, Qoder too (docs.qoder.com/cli/sdk/skills), Codex an `agents/openai.yaml` explicit-only policy, Devin `triggers: [user]`. Capy, Antigravity, Hermes, ZCode, MiniMax Code, Hark, Vibe Code, StepCode and Amp document no such field, so their descriptions start with `Manual-only.`
 - **Hark:** the always-on core compiles to `project-skill.md` (the Hark *project skill*); playbooks become Hark custom skills. `dist/hark/hark-skills.json` carries both as `skill create` payloads. Hark has no pre-tool hooks, so `/careful`/`/freeze` are advisory and `cli_gate.py pre-pr` runs in the sandbox before each PR. Register after each install: in Hark, run `skill create` once with `project_skill` and once per entry in `custom_skills` (game and audio skills included). The installer copies each playbook's `references/`, `scripts/` and `templates/` to `/workspace/pawstack/skills/<name>/` (or `$HARK_WORKSPACE/pawstack/skills/<name>/`); a custom skill with helpers lists them under `files`, and its content names that folder so relative paths resolve. Re-run `skill create` after an update.
 - **Vibe Code:** installs user-level `AGENTS.md` and `skills/` in `$VIBE_HOME` (`~/.vibe` by default), so new sessions load Pawstack globally; run `/reload` after skill changes in a live session. Project `AGENTS.md` files take precedence. Advisory only (no pre-tool hook API): run `cli_gate.py pre-pr` before each PR. Use `--target-dir <repo>` for a repo-only install (marker merge preserves existing text). If upgrading from the earlier `~/.vibe/pawstack` layout, uninstall that target first with `python -B scripts/install.py --host vibe-code --uninstall --target-dir ~/.vibe/pawstack`.
 - **StepCode:** discovers personal skills from `~/.agents/skills`; restart StepCode or start a new session after install or update. The default `~/.agents` target keeps skill references concrete, and the ledger installer preserves existing same-root skills. Hooks are advisory only; run `cli_gate.py pre-pr` explicitly before publishing.
@@ -102,6 +103,7 @@ Every session opens with `Don't settle for functional when exceptional is an opt
 | `qoder` | file: first line of the always-on `AGENTS.md` block | manifest wires no `SessionStart` (first wired hook is per prompt) |
 | `vibe-code` | file: user-level `$VIBE_HOME/AGENTS.md` | Vibe loads it in every session; hooks advisory, none wired |
 | `stepcode` | file: first line of the always-on `AGENTS.md` block | hooks advisory, none wired |
+| `amp` | hook: `agent.start` message, once per thread, ahead of the compiled rules | `index.ts` handles `agent.start`; the shim records each thread it has injected |
 
 Hook hosts keep the line out of their rules file, so no host gets it twice. File hosts add 60 B of always-on text.
 
@@ -148,6 +150,47 @@ python -B scripts/install.py --host stepcode --pack dev
 ```
 
 Restart StepCode or start a new session after installing or updating. The installer writes the always-on rules to `~/.agents/AGENTS.md`, preserves existing skills under `~/.agents/skills`, and records every Pawstack-owned file in `~/.agents/.pawstack-manifest.json`. Pawstack hooks are advisory in StepCode; run `python -B "~/.agents/hooks/shims/cli_gate.py" pre-pr` explicitly before publishing.
+
+### Install in Amp
+
+Pawstack compiles to a native Amp directory plugin: `index.ts` registers the selected skills as `pawstack:<name>`, adds the always-on rules to a thread's first turn (and again after compaction), and runs the Python guards on Amp's plugin events. Python 3.10+ must be on PATH, or set `PAWSTACK_PYTHON`.
+
+**On one machine, for every project:**
+
+```sh
+python3 -B scripts/install.py --host amp --pack dev
+amp plugins list     # pawstack should be active
+```
+
+Start a new thread, or run **Reload Configuration** in an open one. To limit Pawstack to one project, add `--target-dir <repo>/.amp/plugins/pawstack`.
+
+**Everywhere you use Amp, including orbs:** publish the portable bundle to your personal plugin repository. Pushing publishes it to all your new threads.
+
+```sh
+python3 -B scripts/build.py --host amp --pack dev
+amp clone user-plugins <plugins-checkout>
+rm -rf <plugins-checkout>/pawstack && cp -R dist/amp <plugins-checkout>/pawstack
+git -C <plugins-checkout> add pawstack && git -C <plugins-checkout> commit -m "Update pawstack" && git -C <plugins-checkout> push
+```
+
+Rebuild and copy again to update. Every pack selection fits Amp's hosted limits (500 files and 25 MiB per plugin). If both copies exist, Amp uses the one installed on the machine.
+
+| Amp event | What Pawstack does |
+|---|---|
+| `agent.start` | injects the rules and session context; flags a re-sent prompt or a short question |
+| `tool.call` | blocks denied calls, asks you about risky ones, and rejects those when nobody can answer |
+| `tool.result` | appends warnings, encoding and gate-edit notes to the result |
+| `agent.end` | continues once for uncommitted or unpushed work, or a promise to wait that nothing will wake |
+| `changes.prompt` | adds the pre-PR gate to the Ship and Push to Branch prompts |
+
+What Amp cannot enforce:
+
+- **Server-side tools send no plugin events:** `Task` itself, `code_exec`, `create_thread`, and MCP servers connected in Amp settings. The subagent-model and fan-out rules, and spend or database rules for those MCP servers, are advisory. Local tool calls made *by* a `Task` subagent are guarded.
+- **Subagents do not receive the rules**, since `agent.start` fires only for user turns. Briefs must point to `worker.md`.
+- **`/freeze` covers edit tools and in-place `sed`**, not other shell writes.
+- **If Python is missing or a guard fails or times out, the call goes ahead.** The plugin notifies you once per thread and tells the agent with each unguarded result.
+- **Amp has no compaction event**, so rules return on the next user turn after a compaction, without the pre-compaction ledger other hosts write.
+- **Commands are checked as Bash.** On Windows, set `PAWSTACK_SHELL=ps51` or `pwsh` if Amp runs PowerShell there.
 
 ### Install in Devin
 

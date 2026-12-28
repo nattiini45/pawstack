@@ -1,0 +1,64 @@
+{
+  "id": "amp",
+  "bundle_notices": true,
+  "display_name": "Amp",
+  "tier": "full",
+  "capabilities": {
+    "tool_execution": true,
+    "questions": "native",
+    "delegation": true,
+    "safety_hooks": "enforced",
+    "git_hooks_bypassed_by_pr_tool": false
+  },
+  "paths": {
+    "rules_file": "rules.md",
+    "worker_file": "worker.md",
+    "quirks_file": "bindings/amp.md",
+    "skills_subdir": "skills",
+    "scratch": "<repo>/.pawstack-tmp/<run>/"
+  },
+  "frontmatter": {
+    "mode": "allowlist",
+    "manual_only_policy": "description",
+    "keep_fields": ["name", "description"],
+    "description_limit": 160,
+    "description_lead_limit": null,
+    "name_matches_directory": true
+  },
+  "session_start": "hook",
+  "hooks": {
+    "mode": null,
+    "shim": "amp.py",
+    "config_file": "index.ts",
+    "events": ["agent.start", "tool.call", "tool.result", "agent.end", "changes.prompt"]
+  },
+  "install": {
+    "default_target": "~/.config/amp/plugins/pawstack",
+    "portable_root": "<PAWSTACK_PLUGIN_ROOT>",
+    "target_env": [
+      {"var": "XDG_CONFIG_HOME", "suffix": "amp/plugins/pawstack"}
+    ],
+    "python": "python3",
+    "post_install_note": "Start a new Amp thread, or run Reload Configuration in an open one; `amp plugins list` should show pawstack as active."
+  },
+  "tokens": {
+    "LEAD": "the main Amp thread",
+    "TOOL:ask": "ask_user_choice",
+    "TOOL:shell": "shell_command",
+    "TOOL:read": "Read (or a bounded shell read)",
+    "TOOL:edit": "edit_file or apply_patch",
+    "TOOL:write": "create_file or apply_patch",
+    "TOOL:spawn": "Task",
+    "TOOL:message": "send_thread_message",
+    "TOOL:schedule": "an Amp schedule",
+    "PATH:worker": "<PAWSTACK_PLUGIN_ROOT>/worker.md",
+    "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
+    "PATH:quirks": "<PAWSTACK_PLUGIN_ROOT>/bindings/amp.md",
+    "PATH:skills": "<PAWSTACK_PLUGIN_ROOT>/skills",
+    "PATH:rules": "<PAWSTACK_PLUGIN_ROOT>/rules.md",
+    "PRE_PR_GATE": "python3 -B \"<PAWSTACK_PLUGIN_ROOT>/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python3 -B \"<PAWSTACK_PLUGIN_ROOT>/scripts/upstream_refs.py\"",
+    "CAPABILITY:safety_banner": "> **Safety Enforced for local tools only (Amp):** the plugin checks `shell_command`, `create_file`, `edit_file`, `apply_patch`, `Read` and locally configured MCP tools, including calls made by `Task` subagents. **Not enforced:** tools on Amp's servers (`Task` itself, `code_exec`, `create_thread`, MCP servers from Amp settings), so subagent-model, fan-out, and remote MCP spend or database rules are advisory. Guards need Python 3.10+; if they cannot run, the call proceeds and the plugin says so.",
+    "CAPABILITY:hook_runtime": "Native Amp directory plugin (`index.ts` on `agent.start`, `tool.call`, `tool.result`, `agent.end`, `changes.prompt`) calling `hooks/shims/amp.py`, plus per-repo git hooks and `cli_gate.py`."
+  }
+}
