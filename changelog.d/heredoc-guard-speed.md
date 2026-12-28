@@ -1,0 +1,1 @@
+- **Shell guard speed (all hosts)**: a long unbroken token, such as inline base64, no longer makes the shared heredoc pattern take minutes, which outlasted hook timeouts and let the command run unchecked. Covered by `test_long_unbroken_token_does_not_stall_the_shell_guard`.

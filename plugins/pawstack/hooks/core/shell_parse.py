@@ -15,7 +15,9 @@ from typing import Mapping, Sequence
 # `<<EOF`, `<<-'EOF'`, but NOT `<<<` here-strings.
 _HEREDOC_START = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _HEREDOC_FULL = re.compile(
-    r"(\S+)[^\n]*?(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*\n([\s\S]*?)\n\s*\3\s*(?:\n|$)"
+    # Anchored to line starts: trying every offset made a long unbroken token take minutes.
+    r"^[^\S\n]*\S[^\n]*?(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n([\s\S]*?)\n\s*\2\s*(?:\n|\Z)",
+    re.MULTILINE,
 )
 _PS_HERESTRING = re.compile(r"@\"[\s\S]*?\r?\n\"@|@'[\s\S]*?\r?\n'@")
 
@@ -165,7 +167,7 @@ def heredoc_bodies(cmd: str) -> list[dict[str, str]]:
     """Extract POSIX heredoc heads and bodies (ignoring `<<<` here-strings)."""
     res: list[dict[str, str]] = []
     for m in _HEREDOC_FULL.finditer(cmd):
-        res.append({"head": m.group(0).split("\n", 1)[0], "body": m.group(4)})
+        res.append({"head": m.group(0).split("\n", 1)[0], "body": m.group(3)})
     return res
 
 
