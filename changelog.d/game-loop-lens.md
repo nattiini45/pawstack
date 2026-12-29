@@ -1,0 +1,1 @@
+- Added manual-only `game-loop-lens` skill to the opt-in `game-3d` pack for evidence-backed game-loop, pacing, and retention audits with genre and anti-dark-pattern filters.

@@ -103,6 +103,7 @@
         "game-headless-qa",
         "game-terms",
         "game-audit",
+        "game-loop-lens",
         "game-lookdev",
         "turnaround-sheets",
         "blender-baku",
@@ -223,6 +224,7 @@
     "store-console-ops",
     "gateway-lifecycle-safety",
     "memory-migration",
-    "prune"
+    "prune",
+    "game-loop-lens"
   ]
 }
