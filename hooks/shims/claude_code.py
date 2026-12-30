@@ -81,7 +81,6 @@ def handle_payload(
         agent_ctx = AgentContext(
             cwd=hi.cwd,
             session_id=hi.session_id,
-            fanout_limit=int(os.environ.get("PAWSTACK_FANOUT_LIMIT") or 10),
             state_dir=state_dir,
             platform=hi.platform,
         )

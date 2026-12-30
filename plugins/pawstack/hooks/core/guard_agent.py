@@ -1,4 +1,4 @@
-"""E3/E17/E23/E25 subagent-model, fan-out, hosted DB, paid-spend, and GIF media guards."""
+"""E3/E17/E23/E25 subagent-model, hosted DB, paid-spend, and GIF media guards."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import re
 from typing import Any, Callable, Mapping
 
 from .shell_parse import detect_shell, has_flag, is_powershell, segments
-from .state import load_spend_ledger, update_state
-from .types import Verdict, allow, ask, deny, strongest, warn
+from .state import load_spend_ledger
+from .types import Verdict, allow, ask, deny, warn
 
 DEFAULT_PAID_TOOL_PATTERN = r"(?:generate|model_run|text_to_|image_to_|creative_generate)"
 _SQL_STRIP = re.compile(r"'(?:''|[^'])*'|--[^\n]*|/\*[\s\S]*?\*/")
@@ -52,25 +52,15 @@ def _profile_pins_model(subagent_type: str, cwd: str, home_dir: str | Path | Non
     return False
 
 
-def _crossed_exceeding(after: int, step: int, limit: int) -> bool:
-    """True when count crosses `limit + 1`, `2*limit + 1`, ... (matches 'Over 10 agents')."""
-    if limit <= 0:
-        return True
-    before = after - step
-    return ((after - 1) // limit) > ((before - 1) // limit) if after > limit else False
-
-
 @dataclass
 class AgentContext:
     cwd: str
     session_id: str = "unknown"
-    fanout_limit: int = 10
     paid_tool_pattern: str = DEFAULT_PAID_TOOL_PATTERN
     state_dir: str | Path | None = None
     home_dir: str | Path | None = None
     config_dir: str | Path | None = None
     profile_pins_model: Callable[[str], bool] | None = None
-    bump_agents: Callable[[int], int] | None = None
     env: Mapping[str, str] | None = None
     platform: str = "win32" if os.name == "nt" else "posix"
 
@@ -162,9 +152,8 @@ def check_model_policy(tool_name: str, tool_input: dict[str, Any], ctx: AgentCon
 
 
 def check_agent_spawn(tool_name: str, tool_input: dict[str, Any], ctx: AgentContext) -> Verdict:
-    """E1/E3/E17: guard `Agent`, legacy `Task`, `swarm`, and `Workflow` spawns for model policy, explicit model, and fan-out."""
+    """E1/E3: guard `Agent`, legacy `Task`, `swarm`, and `Workflow` spawns for model policy and explicit model."""
     ti = tool_input if isinstance(tool_input, dict) else {}
-    hits: list[Verdict] = []
 
     policy_v = check_model_policy(tool_name, ti, ctx)
     if not policy_v.is_allow:
@@ -175,35 +164,7 @@ def check_agent_spawn(tool_name: str, tool_input: dict[str, Any], ctx: AgentCont
             return ctx.profile_pins_model(stype)
         return _profile_pins_model(stype, ctx.cwd, home_dir=ctx.home_dir)
 
-    def _bump(delta: int) -> int:
-        if ctx.bump_agents is not None:
-            return ctx.bump_agents(delta)
-        st = update_state(
-            ctx.session_id,
-            lambda s: s.__setitem__("agents", int(s.get("agents", 0)) + delta),
-            namespace="session",
-            base_dir=ctx.state_dir,
-        )
-        return int(st.get("agents", delta))
-
-    if tool_name == "delegate_task":
-        # Hermes `delegate_task` uses the configured delegation model (no per-call `model` param).
-        # Skip non-spawn management actions (`list`, `status`, `wait`, `cancel`, ...).
-        action = str(ti.get("action") or "spawn").strip().lower()
-        if action and action != "spawn":
-            return allow()
-        tasks = ti.get("tasks")
-        batch = len(tasks) if isinstance(tasks, list) and tasks else 1
-        after = _bump(batch)
-        if _crossed_exceeding(after, batch, ctx.fanout_limit):
-            hits.append(
-                ask(
-                    "E17:fan-out",
-                    f"This session has exceeded {ctx.fanout_limit} spawned agents (attempt #{after}).",
-                    "State `agents × model` and confirm the owner's fan-out cap before spawning more.",
-                )
-            )
-    elif tool_name in ("Agent", "Task", "invoke_subagent"):
+    if tool_name in ("Agent", "Task", "invoke_subagent"):
         stype = str(ti.get("subagent_type") or ti.get("SubagentType") or ti.get("name") or "general-purpose")
         model = ti.get("model") or ti.get("Model")
         if stype != "fork" and not model and not _pins(stype):
@@ -211,15 +172,6 @@ def check_agent_spawn(tool_name: str, tool_input: dict[str, Any], ctx: AgentCont
                 "E3:subagent-model",
                 f"Subagent `{stype}` ({tool_name}) omitted an explicit `model`.",
                 "Specify `model` from the project's `MODELS.md` table (or pin `model:` in `.claude/agents/<type>.md`).",
-            )
-        after = _bump(1)
-        if _crossed_exceeding(after, 1, ctx.fanout_limit):
-            hits.append(
-                ask(
-                    "E17:fan-out",
-                    f"This session has exceeded {ctx.fanout_limit} spawned agents (attempt #{after}).",
-                    "State `agents × model` and confirm the owner's fan-out cap before spawning more.",
-                )
             )
 
     if tool_name in ("Workflow", "run_workflow"):
@@ -237,18 +189,8 @@ def check_agent_spawn(tool_name: str, tool_input: dict[str, Any], ctx: AgentCont
                 'Workflow uses `type_name="self"`, which deadlocks under plan-execute turns.',
                 'Use `type_name="research"` for read-only fan-outs or a custom write-enabled subagent type.',
             )
-        if calls:
-            after = _bump(calls)
-            if _crossed_exceeding(after, calls, ctx.fanout_limit):
-                hits.append(
-                    ask(
-                        "E17:fan-out",
-                        f"Workflow pushes session total to {after} agents (limit > {ctx.fanout_limit}).",
-                        "State `agents × rounds × model` and get the owner's go.",
-                    )
-                )
 
-    return strongest(hits)
+    return allow()
 
 
 def check_mcp_and_media(

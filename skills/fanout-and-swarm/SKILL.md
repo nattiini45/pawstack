@@ -4,7 +4,7 @@ description: Load before running parallel agents or subagents. Own files disjoin
 ---
 <!-- Adapted in part from pstack (MIT). Licence notice: THIRD_PARTY.md at the repo root. -->
 # Fan-out and swarm
-1. State the agent count, the model per role (from `MODELS.md`) and the quota estimate before launch. More than ten agents asks the owner (`paid-spend`).
+1. State the agent count, the model per role (from `MODELS.md`) and the quota estimate before launch.
 2. Partition file ownership first. Each writer gets its own worktree cut from a base whose checks pass; writers that share files run in sequence. No `git stash` across worktrees; park work on a branch.
 3. Preflight each role: it exists in the host's roster, its model resolves, its reasoning level and tools fit, a concurrency slot is free. Spawn with {{TOOL:spawn}}, set model and effort explicitly, read them back. Fresh subagents by default; never inherit the lead's execution turn into children.
 4. Every brief follows `the-brief`: line one is `Read {{PATH:worker}} before anything else.`, then scope, a done check that can fail, a turn or time budget, and the report contract (`VERDICT:` first, under 150 words, full report in a file). Reviewers and verifiers are read-only. Lint the launch for literal placeholders.
