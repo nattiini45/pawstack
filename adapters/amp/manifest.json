@@ -58,7 +58,7 @@
     "PATH:rules": "<PAWSTACK_PLUGIN_ROOT>/rules.md",
     "PRE_PR_GATE": "python3 -B \"<PAWSTACK_PLUGIN_ROOT>/hooks/shims/cli_gate.py\" pre-pr",
     "UPSTREAM_REFS": "python3 -B \"<PAWSTACK_PLUGIN_ROOT>/scripts/upstream_refs.py\"",
-    "CAPABILITY:safety_banner": "> **Safety Enforced for local tools only (Amp):** the plugin checks `shell_command`, `create_file`, `edit_file`, `apply_patch`, `Read` and locally configured MCP tools, including calls made by `Task` subagents. **Not enforced:** tools on Amp's servers (`Task` itself, `code_exec`, `create_thread`, MCP servers from Amp settings), so subagent-model, fan-out, and remote MCP spend or database rules are advisory. Guards need Python 3.10+; if they cannot run, the call proceeds and the plugin says so.",
+    "CAPABILITY:safety_banner": "> **Safety Enforced for local tools only (Amp):** the plugin checks `shell_command`, `create_file`, `edit_file`, `apply_patch`, `Read` and locally configured MCP tools, including calls made by `Task` subagents. **Not enforced:** tools on Amp's servers (`Task` itself, `code_exec`, `create_thread`, MCP servers from Amp settings), so subagent-model and remote MCP spend or database rules are advisory. Guards need Python 3.10+; if they cannot run, the call proceeds and the plugin says so.",
     "CAPABILITY:hook_runtime": "Native Amp directory plugin (`index.ts` on `agent.start`, `tool.call`, `tool.result`, `agent.end`, `changes.prompt`) calling `hooks/shims/amp.py`, plus per-repo git hooks and `cli_gate.py`."
   }
 }

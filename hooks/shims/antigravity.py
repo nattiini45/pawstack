@@ -77,7 +77,6 @@ def handle_payload(payload: dict[str, Any], event_arg: str = "") -> tuple[int, d
             agent_ctx = AgentContext(
                 cwd=hi.cwd,
                 session_id=hi.session_id,
-                fanout_limit=int(os.environ.get("PAWSTACK_FANOUT_LIMIT") or 10),
                 config_dir=_HOOKS_ROOT.parent,
                 platform=hi.platform,
             )

@@ -1,0 +1,1 @@
+- Removed the agent fan-out cap: spawning subagents is never blocked by count and no rule text asks the owner for an agent cap; the explicit model and effort preflight stays.

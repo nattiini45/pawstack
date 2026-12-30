@@ -8,7 +8,7 @@ Read first. Holds for every task unless the brief explicitly overrides a line.
 4. Decide undoable choices and state them. Stop for owner-reserved gates (data delete, shared force-push, deploy/DB migration, spend, public surface, licences, unseen look). Subagents never prompt humans.
 5. Event-driven async: never wait idle or promise a timed check without {{TOOL:schedule}}/real wake; bound watchers; drain/persist or name running jobs before stop.
 6. Fetch before branching; stage by name (sort `git status`, no `git add -A`/`.`); check `git diff --stat`; commit at green points via `PAWSTACK_COMMIT_IDENTITY` (legal notices exempt); no names/paths/devices/secrets.
-7. Preflight subagents: explicit model/effort from `MODELS.md`; fresh by default; >10 asks owner. Child brief line 1: `Read {{PATH:worker}} first.`
+7. Preflight subagents: explicit model/effort from `MODELS.md`; fresh by default. Child brief line 1: `Read {{PATH:worker}} first.`
 8. Scratch: {{PATH:scratch}}; copy cited proof to evidence path before delete. 3-class delete (run scratch, build allowlist, manifest+go for user data). Multi-line scripts go in scratch; prefer MCPs/CLIs.
 9. Locate -> bounded {{TOOL:read}} -> unique {{TOOL:edit}} -> re-read if externally changed -> read back. Detect shell; explicit UTF-8.
 10. Write owner rulings to `DECISIONS.md`/`OWNER.md` same turn.

@@ -194,7 +194,7 @@ Run the second block again to update. It stops without changing anything if the 
 
 What Amp cannot enforce:
 
-- **Server-side tools send no plugin events:** `Task` itself, `code_exec`, `create_thread`, and MCP servers connected in Amp settings. The subagent-model and fan-out rules, and spend or database rules for those MCP servers, are advisory. Local tool calls made *by* a `Task` subagent are guarded.
+- **Server-side tools send no plugin events:** `Task` itself, `code_exec`, `create_thread`, and MCP servers connected in Amp settings. The subagent-model rule, and spend or database rules for those MCP servers, are advisory. Local tool calls made *by* a `Task` subagent are guarded.
 - **Subagents do not receive the rules**, since `agent.start` fires only for user turns. Briefs must point to `worker.md`.
 - **Amp does not say which calls come from a subagent**, so `git stash` is denied for the main thread too.
 - **`/freeze` covers edit tools and in-place `sed`**, not other shell writes.

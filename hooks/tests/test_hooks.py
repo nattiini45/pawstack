@@ -496,23 +496,70 @@ class TestAll29PRDefectRegressions(unittest.TestCase):
         self.assertEqual(v_weird.decision, Decision.BLOCK_ONCE)
         self.assertIn("src/b.py", v_weird.reason)
 
-    def test_reg_24_pr6_legacy_task_tool_and_fanout_over_10(self) -> None:
-        count = [0]
+    def test_reg_24_pr6_legacy_task_tool_and_no_fanout_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AgentContext(
+                cwd=tmp,
+                home_dir=Path(tmp) / "home",
+                config_dir=Path(tmp) / "cfg",
+                env={},
+                profile_pins_model=lambda _: False,
+            )
+            # Legacy `Task` without model denied.
+            self.assertEqual(check_agent_spawn("Task", {"prompt": "inspect"}, ctx).decision, Decision.DENY)
+            # `fork` allowed without model.
+            self.assertEqual(
+                check_agent_spawn("Agent", {"subagent_type": "fork", "prompt": "x"}, ctx).decision, Decision.ALLOW
+            )
+            # Spawning is never capped: the 11th, the 50th and the 500th agent all proceed.
+            for _ in range(500):
+                v = check_agent_spawn("Agent", {"model": "sonnet", "prompt": "x"}, ctx)
+                self.assertEqual(v.decision, Decision.ALLOW)
+                self.assertNotIn("fan-out", f"{v.rule_id} {v.reason} {v.fix}")
 
-        def bump(n: int) -> int:
-            count[0] += n
-            return count[0]
+    def test_no_fanout_cap_in_hooks_or_rule_text(self) -> None:
+        """Owner removed the fan-out cap: no spawn is blocked by count and no rule text asks for a cap."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = AgentContext(
+                cwd=tmp,
+                home_dir=Path(tmp) / "home",
+                config_dir=Path(tmp) / "cfg",
+                env={},
+                profile_pins_model=lambda _: False,
+            )
+            for i in range(200):
+                for tool, payload in (
+                    ("Agent", {"model": "sonnet", "prompt": "x"}),
+                    ("Task", {"model": "sonnet", "prompt": "x"}),
+                    ("invoke_subagent", {"Model": "sonnet", "prompt": "x"}),
+                    ("delegate_task", {"action": "spawn", "tasks": [{"goal": f"t{n}"} for n in range(25)]}),
+                    ("Workflow", {"script": 'agent(model="sonnet")\n' * 25}),
+                ):
+                    v = check_agent_spawn(tool, payload, ctx)
+                    self.assertEqual(v.decision, Decision.ALLOW, f"{tool} spawn #{i}: {v.decision} {v.reason}")
+                    self.assertNotIn("fan-out", f"{v.rule_id} {v.reason} {v.fix}")
 
-        ctx = AgentContext(cwd=tempfile.gettempdir(), fanout_limit=10, profile_pins_model=lambda _: False, bump_agents=bump)
-        # Legacy `Task` without model denied.
-        self.assertEqual(check_agent_spawn("Task", {"prompt": "inspect"}, ctx).decision, Decision.DENY)
-        # `fork` allowed without model.
-        self.assertEqual(check_agent_spawn("Agent", {"subagent_type": "fork", "prompt": "x"}, ctx).decision, Decision.ALLOW)
-        # Agents 2..10 allowed; 11th (> 10) asks!
-        for _ in range(9):
-            self.assertEqual(check_agent_spawn("Agent", {"model": "sonnet", "prompt": "x"}, ctx).decision, Decision.ALLOW)
-        v11 = check_agent_spawn("Agent", {"model": "sonnet", "prompt": "x"}, ctx)
-        self.assertEqual(v11.decision, Decision.ASK)
+        repo_root = _HOOKS_ROOT.parent
+        for rel in (
+            "hooks/core/guard_agent.py",
+            "hooks/shims/claude_code.py",
+            "hooks/shims/antigravity.py",
+            "hooks/shims/qoder.py",
+            "hooks/shims/hermes_plugin/__init__.py",
+        ):
+            text = (repo_root / rel).read_text(encoding="utf-8")
+            for banned in ("fanout_limit", "PAWSTACK_FANOUT_LIMIT", "E17:fan-out", "_crossed_exceeding"):
+                self.assertNotIn(banned, text, f"{rel} still carries `{banned}`")
+
+        for rel, banned_phrases in (
+            ("core/worker.md", (">10 asks owner",)),
+            ("skills/fanout-and-swarm/SKILL.md", ("More than ten agents",)),
+            ("hooks/README.md", ("`fan-out` (>10 ask)",)),
+            ("core/rules-table.md", ("`fan-out`",)),
+        ):
+            text = (repo_root / rel).read_text(encoding="utf-8")
+            for phrase in banned_phrases:
+                self.assertNotIn(phrase, text, f"{rel} still tells an agent to ask for a cap (`{phrase}`)")
 
     def test_reg_25_pr6_claude_pretool_warn_additional_context_and_cli_gate_no_sh(self) -> None:
         # Claude Code shim emits warn-only additionalContext without permissionDecision.
@@ -1152,7 +1199,7 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
             self.assertEqual(res_add["action"], "block")
             self.assertIn("E13:stage-by-name", res_add["message"])
 
-            # 6. Hermes delegate_task has no model parameter; non-spawn actions don't count; >10 tasks escalates.
+            # 6. Hermes delegate_task has no model parameter; non-spawn actions and big batches never ask for a cap.
             st_dir = t_path / "state"
             self.assertIsNone(
                 hermes_plugin.pre_tool_call(
@@ -1170,15 +1217,14 @@ class TestShimsAndEndToEndCLI(unittest.TestCase):
                     state_dir=st_dir,
                 )
             )
-            res_fan = hermes_plugin.pre_tool_call(
-                tool_name="delegate_task",
-                args={"action": "spawn", "tasks": [{"goal": f"t{i}"} for i in range(9)]},
-                session_id="live-del",
-                state_dir=st_dir,
+            self.assertIsNone(
+                hermes_plugin.pre_tool_call(
+                    tool_name="delegate_task",
+                    args={"action": "spawn", "tasks": [{"goal": f"t{i}"} for i in range(30)]},
+                    session_id="live-del",
+                    state_dir=st_dir,
+                )
             )
-            self.assertIsInstance(res_fan, dict)
-            self.assertEqual(res_fan["action"], "approve")
-            self.assertIn("E17:fan-out", res_fan["message"])
 
             # 7. read_file pagination and distinct patch edits must NOT false-positive E26:loop-guard;
             #    3 identical reads MUST still trigger E26:loop-guard.
