@@ -740,6 +740,10 @@ def render_plugin_manifest(root: Path, manifest: dict[str, Any], selected_skills
         if hooks_cfg:
             body["hooks"] = [hooks_cfg]
         out[spec["file"]] = (json.dumps(body, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    stepcode_spec = manifest.get("stepcode_plugin")
+    if stepcode_spec:
+        body = {k: v for k, v in stepcode_spec.items() if k not in ("file", "core_command")}
+        out[stepcode_spec["file"]] = (json.dumps(body, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     if manifest.get("bundle_notices"):
         for notice in ("LICENSE", "THIRD_PARTY.md"):
             out[notice] = (root / notice).read_bytes()
@@ -979,6 +983,9 @@ def build_host_bundle(
     python_cmd = format_python_cmd(resolve_install_python(manifest, install_root))
     files.update(render_hook_configs(host, hooks_root_ref, root, python_cmd, portable=install_root is None))
     files.update(render_plugin_manifest(root, manifest, selected_skills))
+    stepcode_plugin = manifest.get("stepcode_plugin")
+    if stepcode_plugin and stepcode_plugin.get("core_command"):
+        files[stepcode_plugin["core_command"]] = files[paths["rules_file"]]
     if manifest.get("skill_export"):
         files[manifest["skill_export"]["file"]] = render_skill_export(files, manifest, selected_skills, install_root)
 

@@ -1,0 +1,1 @@
+- **StepCode native plugin (`plugins/pawstack-stepcode/`)**: builds a user-level `step.plugin.json` package with the selected skills, a `/pawstack-core` command, helper scripts and advisory pre-PR gate; the existing `~/.agents` installer remains available for always-on rules, while native plugin paths resolve under `~/.stepcode/plugins/pawstack`, covered by `TestStepCodeAdapter`.

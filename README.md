@@ -65,7 +65,7 @@ python -B scripts/install.py --host workbuddy --pack dev                    # de
 python -B scripts/install.py --host mcode --pack dev                        # default: $MINIMAX_DATA_DIR/plugins/pawstack / ~/.minimax/plugins/pawstack
 python3 -B scripts/install.py --host hark --pack core                       # default: $HARK_WORKSPACE/pawstack / /workspace/pawstack
 python3 -B scripts/install.py --host vibe-code --pack core                  # default: $VIBE_HOME / ~/.vibe (user-level AGENTS.md + skills)
-python -B scripts/install.py --host stepcode --pack dev                     # default: ~/.agents
+python -B scripts/install.py --host stepcode --pack dev --target-dir ~/.stepcode/plugins/pawstack # native user plugin
 python3 -B scripts/install.py --host amp --pack dev                         # default: $XDG_CONFIG_HOME/amp/plugins/pawstack / ~/.config/amp/plugins/pawstack
 python -B scripts/install.py --host claude-code --pack audio                # audio work (core + audio-dev + verify-and-qa + ops-and-platform)
 # Devin installs from the repository itself (every host-compatible pack); see "Install in Devin" below
@@ -143,13 +143,16 @@ To update, rebuild with the desired packs, then remove and re-add `pawstack@paws
 
 ### Install in StepCode
 
-StepCode discovers personal skills from `~/.agents/skills`. Install Pawstack with:
+Pawstack builds a native StepCode plugin under `plugins/pawstack-stepcode/`. Install the selected packs into the user-level plugin directory:
 
 ```sh
-python -B scripts/install.py --host stepcode --pack dev
+python -B scripts/build.py --host stepcode --pack dev
+python -B scripts/install.py --host stepcode --pack dev --target-dir ~/.stepcode/plugins/pawstack
 ```
 
-Restart StepCode or start a new session after installing or updating. The installer writes the always-on rules to `~/.agents/AGENTS.md`, preserves existing skills under `~/.agents/skills`, and records every Pawstack-owned file in `~/.agents/.pawstack-manifest.json`. Pawstack hooks are advisory in StepCode; run `python -B "~/.agents/hooks/shims/cli_gate.py" pre-pr` explicitly before publishing.
+Restart StepCode or start a new session after installing or updating. StepCode discovers the plugin's skills from `~/.stepcode/plugins/pawstack/skills`; the installer records every Pawstack-owned file in `~/.stepcode/plugins/pawstack/.pawstack-manifest.json`. Run `/pawstack-core` to load the compiled core rules on demand. For always-on rules, merge the plugin's `AGENTS.md` into `~/.agents/AGENTS.md` between the `PAWSTACK:START` and `PAWSTACK:END` markers.
+
+Pawstack hooks are advisory in StepCode; run `python -B "~/.stepcode/plugins/pawstack/hooks/shims/cli_gate.py" pre-pr` explicitly before publishing. The older `python -B scripts/install.py --host stepcode --pack dev` layout remains supported for users who want always-on rules and loose skills under `~/.agents` instead of the native plugin.
 
 ### Install in Amp
 

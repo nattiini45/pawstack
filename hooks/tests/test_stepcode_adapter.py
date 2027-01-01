@@ -10,6 +10,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    import build as paw_build
+finally:
+    sys.path.pop(0)
 
 
 class TestStepCodeAdapter(unittest.TestCase):
@@ -27,6 +32,34 @@ class TestStepCodeAdapter(unittest.TestCase):
         self.assertEqual(manifest["frontmatter"]["description_limit"], 160)
         self.assertFalse(manifest["install"].get("descriptive_tokens"))
         self.assertLessEqual(len((ROOT / "adapters" / "stepcode" / "quirks.md").read_bytes()), 500)
+
+    def test_native_plugin_bundle_declares_real_resources_and_user_paths(self) -> None:
+        files = paw_build.build_host_bundle(ROOT, "stepcode", "dev")
+        self.assertIn("step.plugin.json", files)
+        plugin = json.loads(files["step.plugin.json"])
+        self.assertEqual(plugin["id"], "pawstack")
+        self.assertEqual(plugin["version"], "0.1.0")
+        self.assertEqual(plugin["skills"], ["skills"])
+        self.assertEqual(plugin["commands"], ["commands"])
+        self.assertTrue(files["commands/pawstack-core.md"].startswith(b"<!-- PAWSTACK:START -->\n"))
+        self.assertIn(b"~/.stepcode/plugins/pawstack/worker.md", files["AGENTS.md"])
+        self.assertIn(b"~/.stepcode/plugins/pawstack/hooks/shims/cli_gate.py", files["AGENTS.md"])
+        self.assertNotIn(b"~/.agents/worker.md", files["AGENTS.md"])
+        self.assertNotIn(b"~/.agents/hooks", files["AGENTS.md"])
+        self.assertNotIn(b"{{", files["skills/pickup/SKILL.md"])
+        for path in plugin["skills"] + plugin["commands"]:
+            self.assertTrue(any(name.startswith(f"{path}/") for name in files), path)
+
+    def test_native_plugin_is_committed_from_repo_files(self) -> None:
+        repo_files = paw_build.render_repo_files(ROOT, "stepcode")
+        self.assertIsNotNone(repo_files)
+        self.assertIn("plugins/pawstack-stepcode/step.plugin.json", repo_files)
+        self.assertIn("plugins/pawstack-stepcode/skills/pickup/SKILL.md", repo_files)
+        self.assertIn("plugins/pawstack-stepcode/commands/pawstack-core.md", repo_files)
+        self.assertNotIn("plugins/pawstack-stepcode/rules-table.md", repo_files)
+        committed = ROOT / "plugins" / "pawstack-stepcode" / "step.plugin.json"
+        self.assertTrue(committed.is_file())
+        self.assertEqual(committed.read_bytes(), repo_files["plugins/pawstack-stepcode/step.plugin.json"])
 
     def test_installer_concretizes_paths_and_preserves_existing_skills(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
