@@ -1,0 +1,12 @@
+{
+  "id": "pawstack",
+  "name": "Pawstack",
+  "description": "Failure-driven working rules and on-demand engineering playbooks for StepCode.",
+  "version": "0.1.0",
+  "skills": [
+    "skills"
+  ],
+  "commands": [
+    "commands"
+  ]
+}

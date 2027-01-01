@@ -477,7 +477,7 @@ def skill_drafts(d: Path, skill_dirs: list[Path], min_sessions: int = 2, min_ste
             sdir = d / "proposals" / "skills" / slug
             private_dir(sdir)
             body = "\n".join(f"{i}. Run `{s}` and confirm it succeeds before the next step." for i, s in enumerate(steps, 1))
-            private_write(sdir / "SKILL.md", 
+            private_write(sdir / "SKILL.md",
                 f"---\nname: {slug}\ndescription: Use when repeating the corroborated sequence {steps[0]} -> {steps[-1]}. Draft, rename before review.\n---\n"
                 f"<!-- DRAFT from {n} independent successful sessions; not installed; review before adding to skills/ and packs.json -->\n"
                 f"# {slug}\n{body}\n\n**Reply:** each step's command and result, and the first step that failed if any.\n")

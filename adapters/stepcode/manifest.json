@@ -34,8 +34,37 @@
   },
   "install": {
     "default_target": "~/.agents",
+    "portable_root": "~/.stepcode/plugins/pawstack",
     "python": "python",
-    "post_install_note": "Restart StepCode or start a new session so it rediscovers ~/.agents/skills."
+    "post_install_note": "Restart StepCode or start a new session so it rediscovers the native Pawstack plugin."
+  },
+  "stepcode_plugin": {
+    "file": "step.plugin.json",
+    "id": "pawstack",
+    "name": "Pawstack",
+    "description": "Failure-driven working rules and on-demand engineering playbooks for StepCode.",
+    "version": "0.1.0",
+    "skills": ["skills"],
+    "commands": ["commands"],
+    "core_command": "commands/pawstack-core.md"
+  },
+  "repo_files": {
+    "pack": "dev",
+    "map": {
+      "step.plugin.json": "plugins/pawstack-stepcode/step.plugin.json",
+      "AGENTS.md": "plugins/pawstack-stepcode/AGENTS.md",
+      "worker.md": "plugins/pawstack-stepcode/worker.md",
+      "bindings/stepcode.md": "plugins/pawstack-stepcode/bindings/stepcode.md",
+      "skills/": "plugins/pawstack-stepcode/skills/",
+      "commands/": "plugins/pawstack-stepcode/commands/",
+      "hooks/": "plugins/pawstack-stepcode/hooks/",
+      "scripts/": "plugins/pawstack-stepcode/scripts/",
+      "templates/": "plugins/pawstack-stepcode/templates/",
+      "models.example.md": "plugins/pawstack-stepcode/models.example.md",
+      "LICENSE": "plugins/pawstack-stepcode/LICENSE",
+      "THIRD_PARTY.md": "plugins/pawstack-stepcode/THIRD_PARTY.md",
+      "third_party/": "plugins/pawstack-stepcode/third_party/"
+    }
   },
   "tokens": {
     "LEAD": "StepCode agent",
@@ -47,13 +76,13 @@
     "TOOL:spawn": "subagent only when the user, project instructions, or a skill authorizes delegation",
     "TOOL:message": "agent_send for an existing authorized background lane",
     "TOOL:schedule": "cron_create only when the user explicitly requests scheduled work",
-    "PATH:worker": "~/.agents/worker.md",
+    "PATH:worker": "~/.stepcode/plugins/pawstack/worker.md",
     "PATH:scratch": "<repo>/.pawstack-tmp/<run>/",
-    "PATH:quirks": "~/.agents/bindings/stepcode.md",
-    "PATH:skills": "~/.agents/skills",
-    "PATH:rules": "~/.agents/AGENTS.md",
-    "PRE_PR_GATE": "python -B \"~/.agents/hooks/shims/cli_gate.py\" pre-pr",
-    "UPSTREAM_REFS": "python -B \"~/.agents/scripts/upstream_refs.py\"",
+    "PATH:quirks": "~/.stepcode/plugins/pawstack/bindings/stepcode.md",
+    "PATH:skills": "~/.stepcode/plugins/pawstack/skills",
+    "PATH:rules": "~/.stepcode/plugins/pawstack/AGENTS.md",
+    "PRE_PR_GATE": "python -B \"~/.stepcode/plugins/pawstack/hooks/shims/cli_gate.py\" pre-pr",
+    "UPSTREAM_REFS": "python -B \"~/.stepcode/plugins/pawstack/scripts/upstream_refs.py\"",
     "CAPABILITY:safety_banner": "> **Safety Advisory (StepCode):** Pawstack hooks are not auto-wired in StepCode; `/careful` and `/freeze` are advisory. Run the pre-PR gate explicitly.",
     "CAPABILITY:hook_runtime": "Advisory rules and on-demand skills; no native StepCode hook integration."
   }
